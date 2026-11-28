@@ -231,7 +231,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture docum
 
 ## Support and Sponsorship
 
-OmniMon is open-source software under the MIT license. Free to compile from source for personal use. To support development or get pre-built installers and premium support:
+OmniMon is open-source software under the MIT license. Free to compile from source for personal use, and the pre-built installers are free to download from [GitHub Releases](https://github.com/CAPDESIS/omnimon/releases/latest). To support development and get premium support:
 
 **[Sponsor OmniMon on GitHub Sponsors](https://github.com/sponsors/chochy2001)**
 
@@ -335,6 +335,6 @@ Guarda claves de forma segura: `omnimon apikey --ai <proveedor> <clave>` (almace
 
 ## Apoyo y Patrocinio
 
-OmniMon es software de codigo abierto bajo licencia MIT. Gratis para compilar desde la fuente. Para apoyar el desarrollo u obtener instaladores pre-compilados y soporte premium:
+OmniMon es software de codigo abierto bajo licencia MIT. Gratis para compilar desde la fuente, y los instaladores pre-compilados se descargan gratis desde [GitHub Releases](https://github.com/CAPDESIS/omnimon/releases/latest). Para apoyar el desarrollo y obtener soporte premium:
 
 **[Patrocina OmniMon en GitHub Sponsors](https://github.com/sponsors/chochy2001)**

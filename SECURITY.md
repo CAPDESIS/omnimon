@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
+Only the current release series (v6.8.x, latest: v6.8.1) receives security fixes. Fixes ship as a new release; they are not backported to older series. Please update to the [latest release](https://github.com/CAPDESIS/omnimon/releases/latest) before reporting.
+
 | Version | Supported          |
 | ------- | ------------------ |
-| v6.3.x  | :white_check_mark: |
-| v6.2.x  | :white_check_mark: |
-| v6.1.x  | :x:                |
-| < v6.0  | :x:                |
+| v6.8.x  | :white_check_mark: |
+| < v6.8  | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -67,12 +67,12 @@ Embedded Lua 5.4 plugins load only `coroutine`/`table`/`string`/`utf8`/`math`. `
 
 ## Versiones Soportadas
 
+Solo la serie de release actual (v6.8.x, última: v6.8.1) recibe correcciones de seguridad. Las correcciones se publican como un nuevo release y no se portan a series anteriores. Actualiza al [último release](https://github.com/CAPDESIS/omnimon/releases/latest) antes de reportar.
+
 | Versión | Soportada          |
 | ------- | ------------------ |
-| v6.3.x  | :white_check_mark: |
-| v6.2.x  | :white_check_mark: |
-| v6.1.x  | :x:                |
-| < v6.0  | :x:                |
+| v6.8.x  | :white_check_mark: |
+| < v6.8  | :x:                |
 
 ## Reportar una Vulnerabilidad
 
