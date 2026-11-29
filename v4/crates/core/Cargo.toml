@@ -19,7 +19,7 @@ aes-gcm = "0.10"
 base64 = "0.22"
 rand = "0.8"
 semver = "1"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 sha2 = "0.10"
 hkdf = "0.12"
 zeroize = { version = "1", features = ["derive"] }
