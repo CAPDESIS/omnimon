@@ -136,8 +136,10 @@ pub struct ReleaseSignature {
 }
 
 pub fn generate_ed25519_keypair() -> (SigningKey, VerifyingKey) {
-    let mut csprng = rand::thread_rng();
-    let signing_key = SigningKey::generate(&mut csprng);
+    let mut seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut seed);
+    let signing_key = SigningKey::from_bytes(&seed);
+    seed.zeroize();
     let verifying_key = signing_key.verifying_key();
     (signing_key, verifying_key)
 }
