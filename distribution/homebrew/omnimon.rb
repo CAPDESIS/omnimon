@@ -1,13 +1,13 @@
-# Tracks the latest published GitHub release (v6.8.0 Universal DMG,
-# 2026-10-26). Bump version and sha256 together, only from a published DMG.
+# Tracks the latest published GitHub release (v6.8.2 Universal DMG,
+# 2026-11-30). Bump version and sha256 together, only from a published DMG.
 cask "omnimon" do
-  version "6.8.0"
-  sha256 "1d2f3cd9f96b9f2f9ebd32c49a08951b6ad1aa0cb6e745f6a88ee3b7d249b03c"
+  version "6.8.2"
+  sha256 "e9df28b6e3b8f5810111d72133119b1c9571bb579f757b589ce171958fa10936"
 
-  url "https://github.com/chochy2001/omnimon/releases/download/v#{version}/OmniMon-#{version}-macOS-Universal.dmg"
+  url "https://github.com/CAPDESIS/omnimon/releases/download/v#{version}/OmniMon-#{version}-macOS-Universal.dmg"
   name "OmniMon"
   desc "Cross-platform system monitor, process manager, and AI assistant"
-  homepage "https://github.com/chochy2001/omnimon"
+  homepage "https://github.com/CAPDESIS/omnimon"
 
   depends_on macos: ">= :ventura"
 
