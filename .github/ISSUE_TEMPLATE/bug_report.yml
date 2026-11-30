@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report this bug!
+        This report will be public. Use example data to describe the problem.
   - type: dropdown
     id: os
     attributes:
@@ -35,6 +35,6 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Please provide any relevant logs, terminal outputs, or crash reports.
+      description: Share only the relevant excerpt after redacting credentials, private paths, and personal data.
     validations:
       required: false

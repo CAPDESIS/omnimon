@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke, isTauri } from "@tauri-apps/api/core";
   import { fade, scale } from "svelte/transition";
   import { fadeConfig, scaleConfig } from "../lib/transitions";
   import { onMount } from "svelte";
@@ -13,6 +14,19 @@
 
   let { onclose }: Props = $props();
   let modalEl: HTMLDivElement | undefined = $state();
+  let failedLink = $state<string | null>(null);
+  const isDesktop = isTauri();
+  const repositoryUrl = "https://github.com/CAPDESIS/omnimon";
+  const reportUrl = `${repositoryUrl}/issues/new?template=bug_report.yml`;
+
+  async function openExternalLink(url: string) {
+    failedLink = null;
+    try {
+      await invoke("plugin:shell|open", { path: url });
+    } catch {
+      failedLink = url;
+    }
+  }
 
   function closeWhenBackdropMatches(event: MouseEvent) {
     if (event.target === event.currentTarget) {
@@ -58,14 +72,34 @@
             <span class="about-version">OmniMon {APP_VERSION}</span>
             <span>{t("helpCenter.createdBy")}</span>
           </div>
-          <Button
-            href="https://github.com/chochy2001/omnimon"
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="secondary"
-          >
-            {t("helpCenter.moreInfo")}
-          </Button>
+          <div class="about-actions">
+            <Button
+              href={isDesktop ? undefined : repositoryUrl}
+              target={isDesktop ? undefined : "_blank"}
+              rel={isDesktop ? undefined : "noopener noreferrer"}
+              variant="secondary"
+              onclick={isDesktop ? () => openExternalLink(repositoryUrl) : undefined}
+            >
+              {t("helpCenter.moreInfo")}
+            </Button>
+            <Button
+              href={isDesktop ? undefined : reportUrl}
+              target={isDesktop ? undefined : "_blank"}
+              rel={isDesktop ? undefined : "noopener noreferrer"}
+              variant="secondary"
+              aria-describedby="help-center-report-description"
+              onclick={isDesktop ? () => openExternalLink(reportUrl) : undefined}
+            >
+              {t("helpCenter.reportProblem")}
+            </Button>
+          </div>
+          <p id="help-center-report-description">{t("helpCenter.reportDescription")}</p>
+          {#if failedLink}
+            <p class="external-link-error" role="alert">
+              {t("helpCenter.externalLinkError")}
+              <code>{failedLink}</code>
+            </p>
+          {/if}
         </div>
       </section>
 
@@ -230,6 +264,22 @@
     flex-wrap: wrap;
     gap: 10px 16px;
     color: var(--fg-dim);
+  }
+
+  .about-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .external-link-error {
+    color: var(--danger);
+  }
+
+  .external-link-error code {
+    display: block;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
   .about-version {
