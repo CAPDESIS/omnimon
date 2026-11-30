@@ -44,6 +44,7 @@ if (typeof Element.prototype.animate !== "function") {
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+  isTauri: vi.fn(() => false),
 }));
 
 // lightweight-charts uses Canvas APIs and color parsing not available in JSDOM

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke, isTauri } from "@tauri-apps/api/core";
   import { fade, scale } from "svelte/transition";
   import { fadeConfig, scaleConfig } from "../lib/transitions";
   import { onMount } from "svelte";
@@ -13,6 +14,20 @@
 
   let { onclose }: Props = $props();
   let modalEl: HTMLDivElement | undefined = $state();
+  let externalLinkError = $state(false);
+  const repositoryUrl = "https://github.com/CAPDESIS/omnimon";
+  const reportUrl = `${repositoryUrl}/issues/new?template=bug_report.yml`;
+
+  async function openExternalLink(event: MouseEvent, url: string) {
+    if (!isTauri()) return;
+    event.preventDefault();
+    externalLinkError = false;
+    try {
+      await invoke("plugin:shell|open", { path: url });
+    } catch {
+      externalLinkError = true;
+    }
+  }
 
   function closeWhenBackdropMatches(event: MouseEvent) {
     if (event.target === event.currentTarget) {
@@ -58,14 +73,31 @@
             <span class="about-version">OmniMon {APP_VERSION}</span>
             <span>{t("helpCenter.createdBy")}</span>
           </div>
-          <Button
-            href="https://github.com/chochy2001/omnimon"
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="secondary"
-          >
-            {t("helpCenter.moreInfo")}
-          </Button>
+          <div class="about-actions">
+            <Button
+              href={repositoryUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              variant="secondary"
+              onclick={(event) => openExternalLink(event, repositoryUrl)}
+            >
+              {t("helpCenter.moreInfo")}
+            </Button>
+            <Button
+              href={reportUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              variant="secondary"
+              aria-describedby="help-center-report-description"
+              onclick={(event) => openExternalLink(event, reportUrl)}
+            >
+              {t("helpCenter.reportProblem")}
+            </Button>
+          </div>
+          <p id="help-center-report-description">{t("helpCenter.reportDescription")}</p>
+          {#if externalLinkError}
+            <p role="alert">{t("helpCenter.externalLinkError")}</p>
+          {/if}
         </div>
       </section>
 
@@ -230,6 +262,12 @@
     flex-wrap: wrap;
     gap: 10px 16px;
     color: var(--fg-dim);
+  }
+
+  .about-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .about-version {

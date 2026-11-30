@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { writable, derived } from "svelte/store";
 import App from "../App.svelte";
@@ -240,6 +241,27 @@ describe("App AI Command Bar", () => {
     await fireEvent.click(screen.getByRole("button", { name: /Help Center/i }));
     await waitFor(() => {
       expect(screen.getByText("How OmniMon works")).toBeInTheDocument();
+    });
+    const reportLink = screen.getByRole("link", { name: "Report a problem" });
+    expect(reportLink).toHaveAttribute(
+      "href",
+      "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
+    );
+    expect(reportLink).toHaveAccessibleDescription(
+      "Reports are public. Include your OmniMon version, operating system, and steps that reproduce the problem.",
+    );
+  });
+
+  it("opens the public report in the desktop browser", async () => {
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /Help Center/i }));
+    const reportLink = await screen.findByRole("link", { name: "Report a problem" });
+
+    vi.mocked(isTauri).mockReturnValueOnce(true);
+    await fireEvent.click(reportLink);
+
+    expect(invoke).toHaveBeenCalledWith("plugin:shell|open", {
+      path: "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
     });
   });
 
