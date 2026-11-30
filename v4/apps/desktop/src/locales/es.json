@@ -628,7 +628,7 @@
     "moreInfo": "Más información",
     "reportProblem": "Reportar un problema",
     "reportDescription": "Los reportes son públicos. Incluye tu versión de OmniMon, el sistema operativo y los pasos para reproducir el problema.",
-    "externalLinkError": "Error al abrir el enlace. Copia su dirección para abrirla en tu navegador.",
+    "externalLinkError": "Error al abrir el enlace. Copia esta dirección para abrirla en tu navegador.",
     "aiTitle": "Zonas de IA",
     "aiActionsTitle": "Acciones IA",
     "aiActionsBody": "Usa este chat para preguntar por procesos, pestañas, memoria, CPU, y para ejecutar acciones soportadas como cerrar pestañas. Es el asistente orientado a acciones.",

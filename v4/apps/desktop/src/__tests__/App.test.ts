@@ -2,9 +2,12 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { writable, derived } from "svelte/store";
 import App from "../App.svelte";
+import HelpCenterModal from "../components/HelpCenterModal.svelte";
+import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext } from "../lib/ipc";
 import { startPolling } from "../stores/processes";
 import { loadPreferences } from "../stores/preferences";
+import tauriConfig from "../../src-tauri/tauri.conf.json";
 
 vi.mock("../lib/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/ipc")>();
@@ -219,6 +222,8 @@ const mockAnalyzeContext = vi.mocked(ipcAnalyzeContext);
 describe("App AI Command Bar", () => {
   beforeEach(() => {
     mockAnalyzeContext.mockReset();
+    vi.mocked(isTauri).mockReturnValue(false);
+    vi.mocked(invoke).mockClear();
   });
 
   it("renders the AI command bar with input", async () => {
@@ -250,19 +255,70 @@ describe("App AI Command Bar", () => {
     expect(reportLink).toHaveAccessibleDescription(
       "Reports are public. Include your OmniMon version, operating system, and steps that reproduce the problem.",
     );
+    expect(reportLink).toHaveAttribute("target", "_blank");
   });
 
-  it("opens the public report in the desktop browser", async () => {
+  it("opens the public report once per action in the desktop browser", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
     render(App);
     await fireEvent.click(screen.getByRole("button", { name: /Help Center/i }));
-    const reportLink = await screen.findByRole("link", { name: "Report a problem" });
+    const reportButton = await screen.findByRole("button", { name: "Report a problem" });
+    expect(reportButton).not.toHaveAttribute("href");
+    expect(reportButton).not.toHaveAttribute("target");
 
-    vi.mocked(isTauri).mockReturnValueOnce(true);
-    await fireEvent.click(reportLink);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      await fireEvent.click(reportButton);
+      await waitFor(() => expect(reportButton).not.toBeDisabled());
+      await fireEvent.click(reportButton);
+    } finally {
+      clock.mockRestore();
+    }
 
-    expect(invoke).toHaveBeenCalledWith("plugin:shell|open", {
-      path: "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
-    });
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "plugin:shell|open"))
+      .toEqual([["plugin:shell|open", {
+        path: "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
+      }]]);
+  });
+
+  it("shows the selectable report address when the desktop browser fails", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("synthetic shell error"));
+    locale.set("es");
+    try {
+      render(HelpCenterModal, { onclose: vi.fn() });
+      await fireEvent.click(screen.getByRole("button", { name: "Reportar un problema" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Error al abrir el enlace");
+      expect(alert.querySelector("code")).toHaveTextContent(
+        "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
+      );
+      await fireEvent.click(screen.getByRole("button", { name: "Más información" }));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(invoke).toHaveBeenCalledWith("plugin:shell|open", { path: "https://github.com/CAPDESIS/omnimon" });
+    } finally {
+      locale.set("en");
+    }
+  });
+
+  it("permits only the app's external destinations through the shell plugin", () => {
+    const scope = new RegExp(`^${tauriConfig.plugins.shell.open}$`);
+    for (const url of [
+      "https://github.com/CAPDESIS/omnimon",
+      "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
+      "https://github.com/sponsors/chochy2001",
+      "https://www.tradingview.com/",
+    ]) {
+      expect(scope.test(url)).toBe(true);
+    }
+    for (const url of [
+      "https://example.test/",
+      "https://github.com.example.test/CAPDESIS/omnimon",
+      "https://github.com/CAPDESIS/omnimon?unexpected=true",
+      "mailto:somebody@example.test",
+    ]) {
+      expect(scope.test(url)).toBe(false);
+    }
   });
 
   it("opens deep-dive modal from dashboard cards", async () => {

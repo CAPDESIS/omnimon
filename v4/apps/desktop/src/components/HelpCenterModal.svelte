@@ -14,18 +14,17 @@
 
   let { onclose }: Props = $props();
   let modalEl: HTMLDivElement | undefined = $state();
-  let externalLinkError = $state(false);
+  let failedLink = $state<string | null>(null);
+  const isDesktop = isTauri();
   const repositoryUrl = "https://github.com/CAPDESIS/omnimon";
   const reportUrl = `${repositoryUrl}/issues/new?template=bug_report.yml`;
 
-  async function openExternalLink(event: MouseEvent, url: string) {
-    if (!isTauri()) return;
-    event.preventDefault();
-    externalLinkError = false;
+  async function openExternalLink(url: string) {
+    failedLink = null;
     try {
       await invoke("plugin:shell|open", { path: url });
     } catch {
-      externalLinkError = true;
+      failedLink = url;
     }
   }
 
@@ -75,28 +74,31 @@
           </div>
           <div class="about-actions">
             <Button
-              href={repositoryUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={isDesktop ? undefined : repositoryUrl}
+              target={isDesktop ? undefined : "_blank"}
+              rel={isDesktop ? undefined : "noopener noreferrer"}
               variant="secondary"
-              onclick={(event) => openExternalLink(event, repositoryUrl)}
+              onclick={isDesktop ? () => openExternalLink(repositoryUrl) : undefined}
             >
               {t("helpCenter.moreInfo")}
             </Button>
             <Button
-              href={reportUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={isDesktop ? undefined : reportUrl}
+              target={isDesktop ? undefined : "_blank"}
+              rel={isDesktop ? undefined : "noopener noreferrer"}
               variant="secondary"
               aria-describedby="help-center-report-description"
-              onclick={(event) => openExternalLink(event, reportUrl)}
+              onclick={isDesktop ? () => openExternalLink(reportUrl) : undefined}
             >
               {t("helpCenter.reportProblem")}
             </Button>
           </div>
           <p id="help-center-report-description">{t("helpCenter.reportDescription")}</p>
-          {#if externalLinkError}
-            <p role="alert">{t("helpCenter.externalLinkError")}</p>
+          {#if failedLink}
+            <p class="external-link-error" role="alert">
+              {t("helpCenter.externalLinkError")}
+              <code>{failedLink}</code>
+            </p>
           {/if}
         </div>
       </section>
@@ -268,6 +270,16 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .external-link-error {
+    color: var(--danger);
+  }
+
+  .external-link-error code {
+    display: block;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
   .about-version {

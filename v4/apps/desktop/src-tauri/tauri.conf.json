@@ -32,6 +32,9 @@
     }
   },
   "plugins": {
+    "shell": {
+      "open": "https://(?:github\\.com/(?:CAPDESIS/omnimon(?:/issues/new\\?template=bug_report\\.yml)?|sponsors/chochy2001)|www\\.tradingview\\.com/)"
+    },
     "updater": {
       "endpoints": [
         "https://cdn.crabnebula.app/update/chochy2001/omnimon/{{target}}-{{arch}}/{{current_version}}"
