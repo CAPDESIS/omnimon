@@ -1,12 +1,12 @@
-# OmniMon v4.6.0 Roadmap
+# OmniMon Roadmap
 
-## Status Update (v4.6.0)
+## Status Update (v6.8.2)
 
-The sections below started as a v4.1 roadmap and include historical entries.
+The sections below started as a v4.1 roadmap and were reconciled against `origin/main` (v6.8.2).
 Current implementation status for core security/network stack:
 
-- [x] Native network telemetry backends: libpcap (macOS), WinDivert (Windows), eBPF/aya (Linux)
-- [x] Per-process network throughput and recent connection events (IP/port/protocol)
+- [x] Native network telemetry backends: `libpcap` (macOS) and `eBPF/aya` (Linux) with `network-capture` enabled; on Windows `network-capture` is disabled in `v4/apps/desktop/src-tauri/Cargo.toml` and `v4/crates/core/src/network.rs` reports `NetworkCaptureBackend::Unsupported` (aggregate RX/TX via `sysinfo::Networks` remains active; WinDivert is only behind an unenabled `cfg` stub)
+- [x] Per-process network throughput and recent connection events (IP/port/protocol) on macOS/Linux
 - [x] SuperProcess aggregation enriched with network throughput
 - [x] MITRE ATT&CK mapping for suspicious memory/network behavior
 - [x] NIST 800-53 Security Heartbeat generation + encrypted persistence (AES-256-GCM)
@@ -20,7 +20,7 @@ Reference files:
 - `v4/crates/core/src/network.rs`
 - `v4/crates/core/src/watcher.rs`
 
-## Implemented Features (v4.1.0)
+## Implemented Features
 
 ### Core Process Monitor
 - [x] Real-time process table with Name, Detail, Group, RAM, CPU, Uptime, PID, State columns
@@ -49,7 +49,7 @@ Reference files:
 - [x] Resize divider for tab panel height (persisted across restarts)
 
 ### AI Integration
-- [x] Multi-provider support: OpenAI, Anthropic, OpenRouter, Gemini
+- [x] Multi-provider support: OpenRouter (preferred fleet standard, including `openai/...` slugs), Anthropic, Gemini, Ollama (direct OpenAI API removed)
 - [x] AI Analyze button in toolbar (process optimization suggestions)
 - [x] AI profile selection: General, Developer, Gaming, Battery Saver
 - [x] Ask AI in process detail modal (contextual analysis with tab info)
@@ -57,6 +57,13 @@ Reference files:
 - [x] API key validation before saving (test request to provider)
 - [x] API key whitespace trimming
 - [x] Secure credential storage via native OS keychain
+
+### Network, UI & CLI (Implemented Since v4.1)
+- [x] Network traffic monitoring: `sysinfo::Networks` throughput cross-platform plus `NetworkDashboard.svelte`, `ProcessNetworkView.svelte`, and `omnimon network` CLI (packet capture enabled on macOS/Linux; `Unsupported` on Windows)
+- [x] Window resizing: main window configured with `resizable: true`, `minWidth: 800`, `minHeight: 400` in `v4/apps/desktop/src-tauri/tauri.conf.json`
+- [x] Text overflow / overlap prevention: `text-overflow: ellipsis` truncation in `ProcessTable.svelte` and `ChromeTabManager.svelte`
+- [x] Multi-language UI: English and Spanish UI localization via `v4/apps/desktop/src/lib/i18n.ts` (`locales/en.json`, `locales/es.json`) with `#locale-select` in settings
+- [x] CLI interactive TUI mode (`omnimon tui`, `v4/crates/tui/`) and JSON output (`--format json` on `status` and `network` in `v4/crates/cli/src/lib.rs`)
 
 ### Settings & Preferences (Persisted)
 - [x] Font size A+/A- with actual UI scaling (all components use calc())
@@ -76,18 +83,18 @@ Reference files:
 - [x] CDP WebSocket path traversal prevention
 - [x] User-space execution only (no sudo/root)
 - [x] MITRE ATT&CK compliance (T1059, T1552, T1548.002)
-- [x] Automated CVE scanning via cargo-audit and Dependabot
+- [x] Automated CVE scanning via `cargo-audit` and `bun audit` / `audit-ci` (no `.github/dependabot.yml` configured)
 
 ### Documentation
-- [x] Bilingual documentation (English + Spanish) for README, CONTRIBUTING, ARCHITECTURE, CHANGELOG, SECURITY
-- [x] License: MIT + Commons Clause (free to use, cannot sell)
+- [x] Bilingual documentation (English + Spanish) for `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `v4/docs/ROADMAP.md` (`CHANGELOG.md` is English-only; `AUDIT_ARCHITECTURE.md` is Spanish-only; no root `ARCHITECTURE.md`)
+- [x] License: pure MIT license (`LICENSE`; no Commons Clause)
 - [x] No AI attribution in repository
 
-### Testing
-- [x] 182 frontend tests (vitest + testing-library/svelte)
-- [x] 57 Rust tests (unit + integration + mock servers)
-- [x] Zero build warnings (vite build)
-- [x] CI/CD: cargo fmt, clippy, test on macOS/Windows/Linux
+### Testing & CI
+- [x] Frontend test suite (`vitest` + `@testing-library/svelte`)
+- [x] Rust test suite (unit + integration + `mockito` servers)
+- [x] Zero build warnings (`vite build`)
+- [x] CI/CD: `cargo fmt`, `clippy`, and test jobs on macOS/Windows/Linux
 
 ---
 
@@ -95,71 +102,68 @@ Reference files:
 
 ### High Priority
 
-#### Safari Tab Detection Debugging
-Safari tabs are fully implemented in the Rust backend (`browser.rs`) but may not appear in the frontend for some users. Error logging has been added to the tab cache refresh. Common causes: AppleScript permissions not granted (System Preferences > Privacy & Security > Automation), Safari's "Allow JavaScript from Apple Events" not enabled (Safari > Develop menu).
+#### [ ] PENDIENTE — Safari Tab Detection Debugging
+Safari tabs are implemented in the Rust backend (`v4/crates/core/src/browser.rs`) but may not appear in the frontend for some users without macOS Automation permissions (`System Settings > Privacy & Security > Automation`) or `Allow JavaScript from Apple Events` in Safari's Develop menu.
 
-#### AI-Powered Contextual Tab Closing
-Allow users to describe what they were working on (e.g., "I was studying React") and have the AI analyze all open tabs to suggest which ones to close. The AI sees tab titles and URLs, groups them by relevance, and presents a selectable list for user confirmation.
-
-#### Window Resizing
-Allow the main window to be resized horizontally so users can see truncated text (domains, URLs, process names) without text overlapping.
-
-#### Text Overlap Prevention
-Audit all UI components for text overflow issues. Ensure `text-overflow: ellipsis` and proper `min-width` constraints prevent text from overlapping adjacent elements, especially at small font sizes or narrow widths.
+#### [ ] PENDIENTE — AI-Powered Contextual Tab Closing
+Allow users to describe what they were working on (e.g., "I was studying React") and have the AI analyze all open tabs to suggest which ones to close, grouping them by relevance with a selectable confirmation list.
 
 ### Medium Priority
 
-#### Tab Enrichment
-- Show how long each tab has been open
-- Show if the tab is actively loading or idle
-- Show estimated memory usage per tab (when available via CDP)
+#### [ ] PENDIENTE — Tab Enrichment
+- [ ] PENDIENTE: Show how long each tab has been open
+- [ ] PENDIENTE: Show if the tab is actively loading or idle
+- [ ] PENDIENTE: Show estimated memory usage per tab (when available via CDP)
 
-#### Network Traffic Monitoring
-Add network I/O metrics per process (bytes sent/received). Similar to Activity Monitor's Network tab. Requires `sysinfo` network data or platform-specific APIs.
+#### [ ] PENDIENTE — Full Desktop Export Functionality
+Export full process lists and browser tab data as JSON or CSV from the desktop UI with historical/peak tracking (CLI `--format json` and `NetworkMap` snapshot export already exist).
 
-#### Multi-Language UI
-Extend bilingual support from documentation to the actual application UI. Start with English and Spanish, with a language selector in settings. Use i18n framework or simple key-value translations.
-
-#### Export Functionality
-Export process list and tab data as JSON or CSV for analysis. Include peak tracking and historical data.
-
-#### Custom Application Logo
-Design and implement a proper OmniMon logo to replace the default Tauri icon. Needed for app store submissions and branding.
+#### [ ] PENDIENTE — Custom Application Logo
+Design and implement a dedicated OmniMon brand logo replacing the existing Tauri bundle icon set (`v4/apps/desktop/src-tauri/icons/`).
 
 ### Low Priority / Future Releases
 
-#### SaaS Hosting
-- Hosted version where users pay a subscription instead of managing their own API keys
-- Domain and landing page for the service
-- Managed AI provider integration (user just pays monthly, no API key needed)
-- Self-hosting option for advanced users
+#### [ ] PENDIENTE — SaaS Hosting
+- [ ] PENDIENTE: Hosted version where users pay a subscription instead of managing their own API keys
+- [ ] PENDIENTE: Domain and landing page for the service
+- [ ] PENDIENTE: Managed AI provider integration (no user API key needed)
+- [ ] PENDIENTE: Self-hosting option for advanced users
 
-#### App Store Distribution
-- macOS App Store (requires Apple Developer account, notarization)
-- Microsoft Store (Windows)
-- Snap Store / Flathub (Linux)
-- Free download with optional subscription for premium features
+#### [ ] PENDIENTE — App Store Distribution
+- [ ] PENDIENTE: macOS App Store (Apple Developer account, notarization)
+- [ ] PENDIENTE: Microsoft Store (Windows)
+- [ ] PENDIENTE: Snap Store / Flathub (Linux)
 
-#### iOS / Android Support
-Tauri v2 supports mobile targets. Explore feasibility of a mobile companion app for remote system monitoring.
+#### [ ] PENDIENTE — iOS / Android Support
+Explore feasibility of a Tauri v2 mobile companion app for remote system monitoring.
 
-#### Deep Network Analysis
-Wireshark-like packet inspection integrated into the process view. Show which processes are sending data to the internet, to which endpoints, and how much traffic. AI can analyze patterns for suspicious activity.
+#### [ ] PENDIENTE — Full Cross-Platform Deep Network Analysis
+Wireshark-style packet inspection across all OSes, including Windows (currently `network-capture` is disabled on Windows and falls back to `NetworkCaptureBackend::Unsupported`).
 
-#### CLI Enhancements
-- Interactive TUI mode for headless servers
-- JSON output for scripting
-- Remote monitoring via SSH tunnel
-- Daemon mode with alerts
+#### [ ] PENDIENTE — Remaining CLI Enhancements
+- [ ] PENDIENTE: Remote monitoring via SSH tunnel
+- [ ] PENDIENTE: Daemon mode with alerts
 
-#### Linux Distribution Testing
-Verify compatibility across major distros: Ubuntu, Fedora, Arch, Debian. Document any distro-specific setup requirements (libwebkit2gtk versions, Secret Service availability).
+#### [ ] PENDIENTE — Linux Distribution Testing
+Verify compatibility across major distros (Ubuntu, Fedora, Arch, Debian) and document distro-specific setup requirements (`libwebkit2gtk` versions, Secret Service availability).
 
 ---
 
-# Hoja de Ruta de OmniMon v4.1.0 (Espanol)
+# Hoja de Ruta de OmniMon (Espanol)
 
-## Funcionalidades Implementadas (v4.1.0)
+## Actualizacion de Estado (v6.8.2)
+
+Las secciones siguientes comenzaron como hoja de ruta v4.1 y fueron conciliadas contra `origin/main` (v6.8.2):
+
+- [x] Backends nativos de telemetria de red: `libpcap` (macOS) y `eBPF/aya` (Linux) con `network-capture` habilitado; en Windows `network-capture` esta deshabilitado en `v4/apps/desktop/src-tauri/Cargo.toml` y `v4/crates/core/src/network.rs` reporta `NetworkCaptureBackend::Unsupported` (el trafico agregado RX/TX via `sysinfo::Networks` sigue activo; WinDivert solo existe detras de un `cfg` deshabilitado)
+- [x] Throughput de red por proceso y eventos de conexion recientes (IP/puerto/protocolo) en macOS/Linux
+- [x] Agregacion SuperProcess enriquecida con throughput de red
+- [x] Mapeo MITRE ATT&CK para comportamiento sospechoso de memoria/red
+- [x] Generacion de Heartbeat de Seguridad NIST 800-53 + persistencia cifrada (AES-256-GCM)
+- [x] Motor dinamico de reglas de IA con esquema JSON versionado (`schema_version: 1`)
+- [x] Puente IPC de Tauri: `apply_ai_rules`, `get_ai_rules_schema` y emision de eventos `security-alert`
+
+## Funcionalidades Implementadas
 
 ### Monitor de Procesos
 - [x] Tabla de procesos en tiempo real con columnas: Nombre, Detalle, Grupo, RAM, CPU, Tiempo, PID, Estado
@@ -188,7 +192,7 @@ Verify compatibility across major distros: Ubuntu, Fedora, Arch, Debian. Documen
 - [x] Divisor redimensionable para panel de pestanas (persistido entre reinicios)
 
 ### Integracion con IA
-- [x] Soporte multi-proveedor: OpenAI, Anthropic, OpenRouter, Gemini
+- [x] Soporte multi-proveedor: OpenRouter (estandar de la flota, incluyendo modelos `openai/...`), Anthropic, Gemini, Ollama (API directa de OpenAI eliminada)
 - [x] Boton "AI Analyze" en barra de herramientas (sugerencias de optimizacion)
 - [x] Seleccion de perfil de IA: General, Desarrollador, Gaming, Ahorro de Bateria
 - [x] "Ask AI" en modal de detalle (analisis contextual con info de pestanas)
@@ -196,6 +200,13 @@ Verify compatibility across major distros: Ubuntu, Fedora, Arch, Debian. Documen
 - [x] Validacion de API key antes de guardar (peticion de prueba al proveedor)
 - [x] Limpieza de espacios en API key
 - [x] Almacenamiento seguro de credenciales via keychain nativo del SO
+
+### Red, UI y CLI (Implementado Desde v4.1)
+- [x] Monitoreo de trafico de red: metricas de `sysinfo::Networks` multiplataforma mas `NetworkDashboard.svelte`, `ProcessNetworkView.svelte` y CLI `omnimon network` (captura de paquetes en macOS/Linux; `Unsupported` en Windows)
+- [x] Redimensionamiento de ventana: ventana principal configurada con `resizable: true`, `minWidth: 800`, `minHeight: 400` en `v4/apps/desktop/src-tauri/tauri.conf.json`
+- [x] Prevencion de superposicion de texto: truncado con `text-overflow: ellipsis` en `ProcessTable.svelte` y `ChromeTabManager.svelte`
+- [x] UI multi-idioma: interfaz localizada en ingles y espanol mediante `v4/apps/desktop/src/lib/i18n.ts` (`locales/en.json`, `locales/es.json`) con selector `#locale-select` en ajustes
+- [x] Modo TUI interactivo en CLI (`omnimon tui`, `v4/crates/tui/`) y salida JSON (`--format json` en `status` y `network` en `v4/crates/cli/src/lib.rs`)
 
 ### Ajustes y Preferencias (Persistidas)
 - [x] Tamano de fuente A+/A- con escalado real de UI (todos los componentes usan calc())
@@ -215,18 +226,18 @@ Verify compatibility across major distros: Ubuntu, Fedora, Arch, Debian. Documen
 - [x] Prevencion de Path Traversal en WebSocket CDP
 - [x] Ejecucion en espacio de usuario (sin sudo/root)
 - [x] Cumplimiento MITRE ATT&CK (T1059, T1552, T1548.002)
-- [x] Escaneo automatizado de CVEs via cargo-audit y Dependabot
+- [x] Escaneo automatizado de CVEs via `cargo-audit` y `bun audit` / `audit-ci` (sin `.github/dependabot.yml` configurado)
 
 ### Documentacion
-- [x] Documentacion bilingue (ingles + espanol) para README, CONTRIBUTING, ARCHITECTURE, CHANGELOG, SECURITY
-- [x] Licencia: MIT + Commons Clause (uso libre, no se puede vender)
+- [x] Documentacion bilingue (ingles + espanol) para `README.md`, `CONTRIBUTING.md`, `SECURITY.md` y `v4/docs/ROADMAP.md` (`CHANGELOG.md` solo en ingles; `AUDIT_ARCHITECTURE.md` solo en espanol; sin `ARCHITECTURE.md` raiz)
+- [x] Licencia: MIT pura (`LICENSE`; sin Commons Clause)
 - [x] Sin atribucion de IA en el repositorio
 
-### Pruebas
-- [x] 182 pruebas frontend (vitest + testing-library/svelte)
-- [x] 57 pruebas Rust (unitarias + integracion + servidores mock)
-- [x] Cero advertencias de build (vite build)
-- [x] CI/CD: cargo fmt, clippy, test en macOS/Windows/Linux
+### Pruebas y CI
+- [x] Suite de pruebas frontend (`vitest` + `@testing-library/svelte`)
+- [x] Suite de pruebas Rust (unitarias + integracion + servidores `mockito`)
+- [x] Cero advertencias de build (`vite build`)
+- [x] CI/CD: `cargo fmt`, `clippy` y pruebas en macOS/Windows/Linux
 
 ---
 
@@ -234,58 +245,47 @@ Verify compatibility across major distros: Ubuntu, Fedora, Arch, Debian. Documen
 
 ### Alta Prioridad
 
-#### Depuracion de Deteccion de Pestanas de Safari
-Las pestanas de Safari estan completamente implementadas en el backend Rust (`browser.rs`) pero pueden no aparecer para algunos usuarios. Se agrego registro de errores al refresco de cache de pestanas. Causas comunes: permisos de AppleScript no otorgados (Preferencias del Sistema > Privacidad y Seguridad > Automatizacion), "Permitir JavaScript de Apple Events" no habilitado en Safari (menu Desarrollador de Safari).
+#### [ ] PENDIENTE — Depuracion de Deteccion de Pestanas de Safari
+Las pestanas de Safari estan implementadas en el backend Rust (`v4/crates/core/src/browser.rs`) pero pueden no aparecer para algunos usuarios sin permisos de Automatizacion en macOS (`Ajustes del Sistema > Privacidad y Seguridad > Automatizacion`) o "Permitir JavaScript de Apple Events" en el menu Desarrollador de Safari.
 
-#### Cierre Contextual de Pestanas con IA
-Permitir a los usuarios describir en que estaban trabajando (ej. "Estaba estudiando React") y que la IA analice todas las pestanas abiertas para sugerir cuales cerrar. La IA ve titulos y URLs, los agrupa por relevancia, y presenta una lista seleccionable para confirmacion del usuario.
-
-#### Redimensionamiento de Ventana
-Permitir que la ventana principal se redimensione horizontalmente para que los usuarios puedan ver texto truncado (dominios, URLs, nombres de proceso) sin superposicion de texto.
-
-#### Prevencion de Superposicion de Texto
-Auditar todos los componentes de UI para problemas de desbordamiento de texto. Asegurar `text-overflow: ellipsis` y restricciones `min-width` adecuadas para prevenir que el texto se superponga a elementos adyacentes.
+#### [ ] PENDIENTE — Cierre Contextual de Pestanas con IA
+Permitir a los usuarios describir en que estaban trabajando (ej. "Estaba estudiando React") y que la IA analice todas las pestanas abiertas para sugerir cuales cerrar, agrupandolas por relevancia con una lista seleccionable para confirmacion.
 
 ### Prioridad Media
 
-#### Enriquecimiento de Pestanas
-- Mostrar cuanto tiempo lleva abierta cada pestana
-- Mostrar si la pestana esta cargando activamente o inactiva
-- Mostrar uso estimado de memoria por pestana (cuando este disponible via CDP)
+#### [ ] PENDIENTE — Enriquecimiento de Pestanas
+- [ ] PENDIENTE: Mostrar cuanto tiempo lleva abierta cada pestana
+- [ ] PENDIENTE: Mostrar si la pestana esta cargando activamente o inactiva
+- [ ] PENDIENTE: Mostrar uso estimado de memoria por pestana (cuando este disponible via CDP)
 
-#### Monitoreo de Trafico de Red
-Agregar metricas de I/O de red por proceso (bytes enviados/recibidos). Similar a la pestana Red del Monitor de Actividad. Requiere datos de red de `sysinfo` o APIs especificas de plataforma.
+#### [ ] PENDIENTE — Funcionalidad Completa de Exportacion en Desktop
+Exportar lista completa de procesos y datos de pestanas como JSON o CSV desde la interfaz desktop con historial y picos (la salida `--format json` del CLI y el snapshot de `NetworkMap` ya existen).
 
-#### UI Multi-Idioma
-Extender el soporte bilingue de la documentacion a la interfaz de la aplicacion. Comenzar con ingles y espanol, con selector de idioma en ajustes.
-
-#### Funcionalidad de Exportacion
-Exportar lista de procesos y datos de pestanas como JSON o CSV para analisis.
-
-#### Logo Personalizado
-Disenar e implementar un logo propio de OmniMon para reemplazar el icono predeterminado de Tauri. Necesario para tiendas de aplicaciones y branding.
+#### [ ] PENDIENTE — Logo Personalizado
+Disenar e implementar un logo propio de OmniMon para reemplazar el conjunto actual de iconos del bundle de Tauri (`v4/apps/desktop/src-tauri/icons/`).
 
 ### Baja Prioridad / Futuras Versiones
 
-#### Hosting SaaS
-- Version hosteada donde los usuarios pagan suscripcion en vez de gestionar sus propias API keys
-- Dominio y landing page del servicio
-- Opcion de auto-hosting para usuarios avanzados
+#### [ ] PENDIENTE — Hosting SaaS
+- [ ] PENDIENTE: Version hosteada donde los usuarios pagan suscripcion en vez de gestionar sus propias API keys
+- [ ] PENDIENTE: Dominio y landing page del servicio
+- [ ] PENDIENTE: Integracion administrada de proveedores de IA (sin API key del usuario)
+- [ ] PENDIENTE: Opcion de auto-hosting para usuarios avanzados
 
-#### Distribucion en Tiendas de Aplicaciones
-- macOS App Store, Microsoft Store, Snap Store / Flathub
-- Descarga gratuita con suscripcion opcional para funciones premium
+#### [ ] PENDIENTE — Distribucion en Tiendas de Aplicaciones
+- [ ] PENDIENTE: macOS App Store (requiere cuenta Apple Developer y notarizacion)
+- [ ] PENDIENTE: Microsoft Store (Windows)
+- [ ] PENDIENTE: Snap Store / Flathub (Linux)
 
-#### Soporte iOS / Android
-Tauri v2 soporta targets moviles. Explorar viabilidad de app companera movil.
+#### [ ] PENDIENTE — Soporte iOS / Android
+Explorar viabilidad de app companera movil con targets moviles de Tauri v2 para monitoreo remoto.
 
-#### Analisis Profundo de Red
-Inspeccion de paquetes estilo Wireshark integrada en la vista de procesos.
+#### [ ] PENDIENTE — Analisis Profundo de Red Multiplataforma
+Inspeccion de paquetes estilo Wireshark en todos los SO, incluyendo Windows (actualmente `network-capture` esta deshabilitado en Windows y reporta `NetworkCaptureBackend::Unsupported`).
 
-#### Mejoras del CLI
-- Modo TUI interactivo para servidores headless
-- Salida JSON para scripting
-- Monitoreo remoto via tunel SSH
+#### [ ] PENDIENTE — Mejoras Restantes del CLI
+- [ ] PENDIENTE: Monitoreo remoto via tunel SSH
+- [ ] PENDIENTE: Modo daemon con alertas
 
-#### Pruebas en Distribuciones Linux
-Verificar compatibilidad en distros principales: Ubuntu, Fedora, Arch, Debian.
+#### [ ] PENDIENTE — Pruebas en Distribuciones Linux
+Verificar compatibilidad en distros principales (Ubuntu, Fedora, Arch, Debian) y documentar requisitos especificos por distro (versiones de `libwebkit2gtk`, disponibilidad de Secret Service).
