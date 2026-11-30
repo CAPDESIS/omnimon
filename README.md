@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/CAPDESIS/omnimon/actions/workflows/omnimon-ci.yml/badge.svg)](https://github.com/CAPDESIS/omnimon/actions) [![Version](https://img.shields.io/badge/version-6.8.1-brightgreen)](#) [![Rust Core](https://img.shields.io/badge/core-Rust_1.97.1-orange)](#) [![Tauri UI](https://img.shields.io/badge/ui-Tauri_2.12.4_+_Svelte_5.57.3-blue)](#) [![Platform](https://img.shields.io/badge/platform-macOS_|_Windows_|_Linux-lightgray)](#) [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-ff69b4)](https://github.com/sponsors/chochy2001)
 
-> **Release status (2026-11-15):** Workspace manifests (`v4/Cargo.toml`, `v4/apps/desktop/package.json`, `v4/apps/desktop/src-tauri/tauri.conf.json`) are at **6.8.1**, and GitHub Release **[`v6.8.1`](https://github.com/CAPDESIS/omnimon/releases/tag/v6.8.1)** is **Latest** (published `2026-11-05`) with `OmniMon-6.8.1-macOS-Universal.dmg`, `OmniMon-6.8.1-Windows.msi`, Linux `.AppImage` / `.deb` / `.rpm`, `.sig.json` signatures, `releases.json`, and `SHA256SUMS.txt`. The Homebrew cask in [`distribution/homebrew/omnimon.rb`](distribution/homebrew/omnimon.rb) remains pinned at **6.8.0** pending the `6.8.1` Universal DMG `sha256` bump.
+> **Release status (2026-11-15):** Workspace manifests (`v4/Cargo.toml`, `v4/apps/desktop/package.json`, `v4/apps/desktop/src-tauri/tauri.conf.json`) are prepared for **6.8.2**, and GitHub Release **[`v6.8.1`](https://github.com/CAPDESIS/omnimon/releases/tag/v6.8.1)** is **Latest** (published `2026-11-05`) with `OmniMon-6.8.1-macOS-Universal.dmg`, `OmniMon-6.8.1-Windows.msi`, Linux `.AppImage` / `.deb` / `.rpm`, `.sig.json` signatures, `releases.json`, and `SHA256SUMS.txt`. The Homebrew cask in [`distribution/homebrew/omnimon.rb`](distribution/homebrew/omnimon.rb) remains pinned at **6.8.0** pending the `6.8.1` Universal DMG `sha256` bump.
 
 ```
   ___  __  __ _   _ ___ __  __  ___  _   _
@@ -20,8 +20,8 @@ OmniMon is a cross-platform system monitor built with Rust, Tauri, and Svelte. I
 
 ## Tech Stack
 
-- **Rust workspace (`v4/Cargo.toml`, `6.8.1`)**: Rust edition `2021` (CI toolchain `1.97.1`), `sysinfo 0.30`, `tokio 1`, `reqwest 0.13`, `keyring 3`, `aes-gcm 0.10`, `ed25519-dalek 2`, `pcap 1` (macOS), `aya 0.13` (Linux eBPF), `ratatui 0.30`, `clap 4.5`
-- **Desktop host & UI (`v4/apps/desktop/`, `6.8.1`)**: Tauri `2.12.4`, Svelte `5.57.3`, TypeScript `7.0.2`, Vite `8.3.8`, Bun `1.3.x` (`1.3.14` in CI), Vitest `4.1.12`, Playwright `1.65.1`
+- **Rust workspace (`v4/Cargo.toml`, `6.8.2`)**: Rust edition `2021` (CI toolchain `1.97.1`), `sysinfo 0.30`, `tokio 1`, `reqwest 0.13`, `keyring 3`, `aes-gcm 0.10`, `ed25519-dalek 3`, `pcap 1` (macOS), `aya 0.13` (Linux eBPF), `ratatui 0.30`, `clap 4.5`
+- **Desktop host & UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.0`, Svelte `5.57.3`, TypeScript `7.0.2`, Vite `8.3.8`, Bun `1.3.x` (`1.3.14` in CI), Vitest `4.1.12`, Playwright `1.65.1`
 - **AI standard**: **OpenRouter** preferred fleet AI standard (direct `api.openai.com` removed; enforced by `scripts/openrouter-only-validate.py`)
 
 ## Highlights
@@ -43,7 +43,7 @@ OmniMon is a cross-platform system monitor built with Rust, Tauri, and Svelte. I
 ```
 omnimon/
 ├── v4/
-│   ├── Cargo.toml                  # Workspace (core, cli, tui, omnimon-desktop; v6.8.1)
+│   ├── Cargo.toml                  # Workspace (core, cli, tui, omnimon-desktop; v6.8.2)
 │   ├── Makefile                    # Dev & release test shortcuts
 │   ├── crates/
 │   │   ├── core/                   # Shared Rust telemetry, network, AI, security, crypto
@@ -241,7 +241,7 @@ OmniMon is open-source software under the MIT license. Free to compile from sour
 
 OmniMon es un monitor de sistema multiplataforma construido con Rust, Tauri y Svelte. Proporciona telemetria de procesos en tiempo real, optimizacion asistida por IA, analisis de seguridad de red y gestion de pestanas del navegador desde una app de escritorio, CLI o TUI.
 
-> **Estado de release (2026-11-15):** Los manifiestos del workspace estan en **6.8.1** y el release **[`v6.8.1`](https://github.com/CAPDESIS/omnimon/releases/tag/v6.8.1)** esta publicado como **Latest** (`2026-11-05`) en GitHub Releases con instaladores para macOS (`.dmg` universal), Windows (`.msi`), Linux (`.AppImage`, `.deb`, `.rpm`), `releases.json`, `SHA256SUMS.txt` y firmas `.sig.json`. El cask de Homebrew en [`distribution/homebrew/omnimon.rb`](distribution/homebrew/omnimon.rb) sigue en **6.8.0** pendiente de actualizar el `sha256` del DMG `6.8.1`.
+> **Estado de release (2026-11-15):** Los manifiestos del workspace están preparados para **6.8.2** y el release **[`v6.8.1`](https://github.com/CAPDESIS/omnimon/releases/tag/v6.8.1)** esta publicado como **Latest** (`2026-11-05`) en GitHub Releases con instaladores para macOS (`.dmg` universal), Windows (`.msi`), Linux (`.AppImage`, `.deb`, `.rpm`), `releases.json`, `SHA256SUMS.txt` y firmas `.sig.json`. El cask de Homebrew en [`distribution/homebrew/omnimon.rb`](distribution/homebrew/omnimon.rb) sigue en **6.8.0** pendiente de actualizar el `sha256` del DMG `6.8.1`.
 
 ## Caracteristicas
 
