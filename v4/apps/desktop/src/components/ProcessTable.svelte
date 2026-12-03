@@ -126,15 +126,11 @@
       return _sortedPidsCache;
     }
 
+    const favSet = new Set(favs);
     const sorted = [...processes].sort((a, b) => {
-      const aIsFav = $favoriteProcesses.includes(a.name);
-      const bIsFav = $favoriteProcesses.includes(b.name);
-      if (aIsFav && !bIsFav) return -1;
-      if (!aIsFav && bIsFav) return 1;
-      const aFav = favs.includes(a.name) || favs.includes(a.exec_name);
-      const bFav = favs.includes(b.name) || favs.includes(b.exec_name);
-      if (aFav && !bFav) return -1;
-      if (!aFav && bFav) return 1;
+      const aFav = favSet.has(a.name) || favSet.has(a.exec_name);
+      const bFav = favSet.has(b.name) || favSet.has(b.exec_name);
+      if (aFav !== bFav) return aFav ? -1 : 1;
 
       const va = sortValue(a, sortKey);
       const vb = sortValue(b, sortKey);

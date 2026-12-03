@@ -721,22 +721,24 @@ async fn analyze_processes(
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     let api_key = get_api_key_with_fallback(&app, &provider)?;
 
-    let sys_state = macmon_core::watcher::get_cached_state();
-    let mut top_procs = sys_state.cached_process_info;
-    top_procs.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
-    top_procs.truncate(30);
+    let procs_to_send = macmon_core::watcher::with_cached_state(|sys_state| {
+        let mut refs: Vec<&macmon_core::watcher::CachedProcessInfo> =
+            sys_state.cached_process_info.iter().collect();
+        refs.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
+        refs.truncate(30);
 
-    let mut procs_to_send = Vec::new();
-
-    for p in &top_procs {
-        if !macmon_core::killer::is_immutable_blocked_process_name(&p.name) {
-            procs_to_send.push(serde_json::json!({
-                "pid": p.pid,
-                "name": p.name,
-                "memory_mb": p.memory_bytes / 1_048_576
-            }));
+        let mut out = Vec::with_capacity(refs.len());
+        for p in refs {
+            if !macmon_core::killer::is_immutable_blocked_process_name(&p.name) {
+                out.push(serde_json::json!({
+                    "pid": p.pid,
+                    "name": p.name,
+                    "memory_mb": p.memory_bytes / 1_048_576
+                }));
+            }
         }
-    }
+        out
+    });
 
     let processes_json = serde_json::to_string(&procs_to_send).map_err(|e| e.to_string())?;
 
@@ -812,14 +814,15 @@ where
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 fn get_network_data() -> Result<serde_json::Value, String> {
-    let state = macmon_core::watcher::get_cached_state();
-    Ok(serde_json::json!({
-        "top_processes": state.top_network_processes,
-        "recent_connections": state.recent_network_connections,
-        "net_rx_bytes_per_sec": state.net_rx_bytes_per_sec,
-        "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
-        "capture_backend": state.net_capture_backend,
-        "dpi_active": state.net_dpi_active,
+    Ok(macmon_core::watcher::with_cached_state(|state| {
+        serde_json::json!({
+            "top_processes": state.top_network_processes,
+            "recent_connections": state.recent_network_connections,
+            "net_rx_bytes_per_sec": state.net_rx_bytes_per_sec,
+            "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
+            "capture_backend": state.net_capture_backend,
+            "dpi_active": state.net_dpi_active,
+        })
     }))
 }
 
@@ -1150,11 +1153,15 @@ pub fn run() {
                     let mut dedupe = HashMap::<String, Instant>::new();
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(900));
-                        let state = macmon_core::watcher::get_cached_state();
+                        let (dynamic_rule_alerts, network_alerts) =
+                            macmon_core::watcher::get_cached_alerts();
+                        if dynamic_rule_alerts.is_empty() && network_alerts.is_empty() {
+                            continue;
+                        }
                         let now = Instant::now();
                         dedupe.retain(|_, seen| now.duration_since(*seen).as_secs() < 20);
 
-                        for alert in state.dynamic_rule_alerts {
+                        for alert in dynamic_rule_alerts {
                             let key = format!(
                                 "{}:{}:{}:{}",
                                 alert.rule_id, alert.pid, alert.dst_ip, alert.dst_port
@@ -1171,7 +1178,7 @@ pub fn run() {
                             // but requires frontend to handle the response via event listeners
                         }
 
-                        for alert in state.network_alerts {
+                        for alert in network_alerts {
                             if dedupe.contains_key(&alert.id) {
                                 continue;
                             }
@@ -1268,15 +1275,23 @@ pub fn run() {
             let app_for_tooltip = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(5));
-                if let Ok(metrics) = get_metrics(Some(1.0)) {
-                    let tooltip = tray_tooltip(
-                        read_ui_locale(&app_for_tooltip),
-                        metrics.stats.cpu_usage_pct,
-                        metrics.stats.ram_total_gb * (metrics.stats.ram_used_pct as f64 / 100.0),
-                        metrics.stats.ram_used_pct,
-                    );
-                    let _ = tray_for_tooltip.set_tooltip(Some(tooltip));
-                }
+                let summary = macmon_core::watcher::get_system_health_summary();
+                let cpu_pct = (summary.cpu_usage_percent as f64 * 10.0).round() / 10.0;
+                let ram_total_gb =
+                    (summary.total_memory_bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0;
+                let ram_used_pct = if summary.total_memory_bytes > 0 {
+                    ((summary.used_memory_bytes as f64 / summary.total_memory_bytes as f64) * 100.0)
+                        .min(100.0) as u32
+                } else {
+                    0
+                };
+                let tooltip = tray_tooltip(
+                    read_ui_locale(&app_for_tooltip),
+                    cpu_pct,
+                    ram_total_gb * (ram_used_pct as f64 / 100.0),
+                    ram_used_pct,
+                );
+                let _ = tray_for_tooltip.set_tooltip(Some(tooltip));
             });
 
             // --- Window close behavior: Windows exits, macOS hides to tray ---

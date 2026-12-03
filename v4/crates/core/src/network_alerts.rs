@@ -141,7 +141,19 @@ pub fn evaluate_active_network_alerts(
     history: &[NetworkSnapshot],
     state: &mut EvaluatorState,
 ) -> Vec<NetworkAlert> {
-    let rules = active_rules();
+    let rules = rules_state()
+        .read()
+        .map(|guard| {
+            if guard.iter().any(|r| r.enabled) {
+                guard.clone()
+            } else {
+                Vec::new()
+            }
+        })
+        .unwrap_or_default();
+    if rules.is_empty() {
+        return Vec::new();
+    }
     evaluate_network_alerts(snapshot, prev_snapshot, &rules, history, state)
 }
 
@@ -155,12 +167,21 @@ pub fn evaluate_network_alerts(
     history: &[NetworkSnapshot],
     state: &mut EvaluatorState,
 ) -> Vec<NetworkAlert> {
+    if !rules.iter().any(|rule| rule.enabled) {
+        return Vec::new();
+    }
+
     let mut alerts = Vec::new();
+    let track_external = rules.iter().any(|rule| {
+        rule.enabled && matches!(rule.condition, AlertCondition::NewExternalConnection { .. })
+    });
     let mut seen_external_destinations = HashSet::new();
 
-    for event in &snapshot.recent_connections {
-        if is_external_ip(&event.dst_ip) {
-            seen_external_destinations.insert(destination_key(event));
+    if track_external {
+        for event in &snapshot.recent_connections {
+            if is_external_ip(&event.dst_ip) {
+                seen_external_destinations.insert(destination_key(event));
+            }
         }
     }
 

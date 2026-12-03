@@ -295,15 +295,17 @@ pub fn start_watcher() {
 
                     let mut snapshot = collect_state(&mut system, &mut buffers);
 
-                    let process_name_by_pid = snapshot
-                        .cached_process_info
-                        .iter()
-                        .map(|process| (process.pid, process.name.clone()))
-                        .collect::<HashMap<u32, String>>();
-
                     let mut network_snapshot = sample.clone();
-                    for item in &mut network_snapshot.process_throughput {
-                        item.process_name = process_name_by_pid.get(&item.pid).cloned();
+                    if !network_snapshot.process_throughput.is_empty() {
+                        let process_name_by_pid = snapshot
+                            .cached_process_info
+                            .iter()
+                            .map(|process| (process.pid, process.name.as_str()))
+                            .collect::<HashMap<u32, &str>>();
+                        for item in &mut network_snapshot.process_throughput {
+                            item.process_name =
+                                process_name_by_pid.get(&item.pid).map(|&s| s.to_string());
+                        }
                     }
 
                     let dynamic_alerts = crate::rules_engine::evaluate_events_generic(
@@ -414,21 +416,71 @@ pub fn start_watcher() {
     });
 }
 
+/// Lightweight scalar snapshot of system health without cloning process lists.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemHealthSummary {
+    pub total_memory_bytes: u64,
+    pub free_memory_bytes: u64,
+    pub used_memory_bytes: u64,
+    pub free_percent: u32,
+    pub swap_used_mb: u64,
+    pub cpu_usage_percent: f32,
+    pub net_rx_bytes_per_sec: u64,
+    pub net_tx_bytes_per_sec: u64,
+    pub process_count: usize,
+    pub updated_at_unix_ms: u128,
+}
+
+/// Executes `f` with a shared borrow of the cached [`SystemState`] without
+/// cloning the process vector.
+pub fn with_cached_state<R>(f: impl FnOnce(&SystemState) -> R) -> R {
+    let cache = state_handle();
+    let guard = cache
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&guard)
+}
+
+/// Returns scalar system health metrics without cloning the cached process list.
+pub fn get_system_health_summary() -> SystemHealthSummary {
+    with_cached_state(|state| SystemHealthSummary {
+        total_memory_bytes: state.total_memory_bytes,
+        free_memory_bytes: state.free_memory_bytes,
+        used_memory_bytes: state.used_memory_bytes,
+        free_percent: state.free_percent,
+        swap_used_mb: state.swap_used_mb,
+        cpu_usage_percent: state.cpu_usage_percent,
+        net_rx_bytes_per_sec: state.net_rx_bytes_per_sec,
+        net_tx_bytes_per_sec: state.net_tx_bytes_per_sec,
+        process_count: state.cached_process_info.len(),
+        updated_at_unix_ms: state.updated_at_unix_ms,
+    })
+}
+
+/// Returns only the cached dynamic rule and network alerts without cloning
+/// the cached process list.
+pub fn get_cached_alerts() -> (
+    Vec<crate::rules_engine::DynamicAlert>,
+    Vec<crate::network_alerts::NetworkAlert>,
+) {
+    with_cached_state(|state| {
+        (
+            state.dynamic_rule_alerts.clone(),
+            state.network_alerts.clone(),
+        )
+    })
+}
+
 /// Returns the most recent [`SystemState`] snapshot from the watcher.
 ///
 /// If the watcher has not been started, returns a zeroed default state.
 pub fn get_cached_state() -> SystemState {
-    let cache = state_handle();
-    cache
-        .read()
-        .map(|guard| guard.clone())
-        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    with_cached_state(Clone::clone)
 }
 
 /// Returns the latest network analysis snapshot, if available.
 pub fn get_network_snapshot() -> Option<crate::network_analysis::NetworkSnapshot> {
-    let state = get_cached_state();
-    state.network_snapshot
+    with_cached_state(|state| state.network_snapshot.clone())
 }
 
 /// Returns network snapshots from the last `seconds` seconds.
@@ -537,5 +589,22 @@ mod tests {
         assert!(state.cached_process_info.is_empty());
         assert!(state.network_snapshot.is_none());
         assert!(state.security_heartbeat.is_none());
+    }
+
+    #[test]
+    fn zero_clone_accessors_match_cached_state() {
+        let state = get_cached_state();
+        let summary = get_system_health_summary();
+        assert_eq!(summary.total_memory_bytes, state.total_memory_bytes);
+        assert_eq!(summary.used_memory_bytes, state.used_memory_bytes);
+        assert_eq!(summary.free_memory_bytes, state.free_memory_bytes);
+        assert_eq!(summary.process_count, state.cached_process_info.len());
+
+        let (dyn_alerts, net_alerts) = get_cached_alerts();
+        assert_eq!(dyn_alerts.len(), state.dynamic_rule_alerts.len());
+        assert_eq!(net_alerts.len(), state.network_alerts.len());
+
+        let borrowed_count = with_cached_state(|s| s.cached_process_info.len());
+        assert_eq!(borrowed_count, state.cached_process_info.len());
     }
 }

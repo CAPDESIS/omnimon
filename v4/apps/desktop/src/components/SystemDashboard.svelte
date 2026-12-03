@@ -20,6 +20,13 @@
   }
 
   let cpuPct = $derived($stats?.cpu_usage_pct ?? 0);
+  let idleCount = $derived.by(() => {
+    let count = 0;
+    for (const p of $processes) {
+      if (p.idle) count++;
+    }
+    return count;
+  });
 
   import { formatNetworkRate } from "../lib/formatting";
   const formatRate = formatNetworkRate;
@@ -107,7 +114,7 @@
       {#if proMode}
         <button class="stat-row stat-button" onclick={() => handleOpenMetric("cpu")}>
           <span class="stat-label">{t("status.idle")}</span>
-          <span class="stat-value">{$processes.filter((p) => p.idle).length}</span>
+          <span class="stat-value">{idleCount}</span>
         </button>
       {/if}
     </div>

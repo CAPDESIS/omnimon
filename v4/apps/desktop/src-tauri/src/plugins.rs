@@ -309,34 +309,36 @@ fn truncate_string(value: Option<String>) -> Option<String> {
 }
 
 fn build_context() -> PluginContext {
-    let snapshot = macmon_core::watcher::get_cached_state();
-    let mut top_processes = snapshot.cached_process_info;
-    top_processes.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
-    top_processes.truncate(24);
+    macmon_core::watcher::with_cached_state(|snapshot| {
+        let mut top_processes: Vec<&macmon_core::watcher::CachedProcessInfo> =
+            snapshot.cached_process_info.iter().collect();
+        top_processes.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
+        top_processes.truncate(24);
 
-    PluginContext {
-        timestamp_ms: now_unix_ms(),
-        cpu_usage_percent: snapshot.cpu_usage_percent,
-        total_memory_bytes: snapshot.total_memory_bytes,
-        used_memory_bytes: snapshot.used_memory_bytes,
-        free_memory_bytes: snapshot.free_memory_bytes,
-        swap_used_mb: snapshot.swap_used_mb,
-        net_rx_bytes_per_sec: snapshot.net_rx_bytes_per_sec,
-        net_tx_bytes_per_sec: snapshot.net_tx_bytes_per_sec,
-        process_count: top_processes.len(),
-        top_processes: top_processes
-            .into_iter()
-            .map(|process| PluginProcessContext {
-                pid: process.pid,
-                name: process.name,
-                exec_name: process.exec_name,
-                cpu_pct: process.cpu_pct,
-                memory_mb: (process.memory_bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0,
-                net_rx_bytes_per_sec: process.net_rx_bytes_per_sec,
-                net_tx_bytes_per_sec: process.net_tx_bytes_per_sec,
-            })
-            .collect(),
-    }
+        PluginContext {
+            timestamp_ms: now_unix_ms(),
+            cpu_usage_percent: snapshot.cpu_usage_percent,
+            total_memory_bytes: snapshot.total_memory_bytes,
+            used_memory_bytes: snapshot.used_memory_bytes,
+            free_memory_bytes: snapshot.free_memory_bytes,
+            swap_used_mb: snapshot.swap_used_mb,
+            net_rx_bytes_per_sec: snapshot.net_rx_bytes_per_sec,
+            net_tx_bytes_per_sec: snapshot.net_tx_bytes_per_sec,
+            process_count: top_processes.len(),
+            top_processes: top_processes
+                .into_iter()
+                .map(|process| PluginProcessContext {
+                    pid: process.pid,
+                    name: process.name.clone(),
+                    exec_name: process.exec_name.clone(),
+                    cpu_pct: process.cpu_pct,
+                    memory_mb: (process.memory_bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0,
+                    net_rx_bytes_per_sec: process.net_rx_bytes_per_sec,
+                    net_tx_bytes_per_sec: process.net_tx_bytes_per_sec,
+                })
+                .collect(),
+        }
+    })
 }
 
 fn validate_metrics(metrics: Vec<PluginMetricInput>) -> Result<Vec<PluginMetric>, String> {

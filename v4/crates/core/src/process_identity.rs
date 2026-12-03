@@ -54,19 +54,13 @@ pub fn normalize_process_name(name: &str) -> String {
     out.trim().to_string()
 }
 
-pub fn browser_family(name: &str, exec_name: &str, exe_path: Option<&str>) -> Option<&'static str> {
-    let haystack = format!(
-        "{} {} {}",
-        name.to_ascii_lowercase(),
-        exec_name.to_ascii_lowercase(),
-        exe_path.unwrap_or_default().to_ascii_lowercase()
-    );
-
-    if haystack.contains("chrome") && !haystack.contains("chromium") {
-        return Some("Chrome");
-    }
+#[inline]
+fn match_browser_family_lower(haystack: &str) -> Option<&'static str> {
     if haystack.contains("chromium") {
         return Some("Chromium");
+    }
+    if haystack.contains("chrome") {
+        return Some("Chrome");
     }
     if haystack.contains("safari") || haystack.contains("webkit.webcontent") {
         return Some("Safari");
@@ -86,6 +80,54 @@ pub fn browser_family(name: &str, exec_name: &str, exe_path: Option<&str>) -> Op
     None
 }
 
+pub fn browser_family(name: &str, exec_name: &str, exe_path: Option<&str>) -> Option<&'static str> {
+    let exe = exe_path.unwrap_or_default();
+    let total_len = name.len() + exec_name.len() + exe.len() + 2;
+
+    if total_len <= 512 && name.is_ascii() && exec_name.is_ascii() && exe.is_ascii() {
+        let mut buf = [0u8; 512];
+        let mut idx = 0usize;
+        for &b in name.as_bytes() {
+            buf[idx] = b.to_ascii_lowercase();
+            idx += 1;
+        }
+        buf[idx] = b' ';
+        idx += 1;
+        for &b in exec_name.as_bytes() {
+            buf[idx] = b.to_ascii_lowercase();
+            idx += 1;
+        }
+        if !exe.is_empty() {
+            buf[idx] = b' ';
+            idx += 1;
+            for &b in exe.as_bytes() {
+                buf[idx] = b.to_ascii_lowercase();
+                idx += 1;
+            }
+        }
+        if let Ok(haystack) = std::str::from_utf8(&buf[..idx]) {
+            return match_browser_family_lower(haystack);
+        }
+    }
+
+    let haystack = format!(
+        "{} {} {}",
+        name.to_ascii_lowercase(),
+        exec_name.to_ascii_lowercase(),
+        exe.to_ascii_lowercase()
+    );
+    match_browser_family_lower(&haystack)
+}
+
+#[inline]
+fn non_browser_group(is_system: bool) -> String {
+    if is_system {
+        "System".to_string()
+    } else {
+        String::new()
+    }
+}
+
 pub fn classify_group(
     name: &str,
     exec_name: &str,
@@ -95,10 +137,7 @@ pub fn classify_group(
     if browser_family(name, exec_name, exe_path).is_some() {
         return "Browser".to_string();
     }
-    if is_system {
-        return "System".to_string();
-    }
-    String::new()
+    non_browser_group(is_system)
 }
 
 pub fn resolve_group_identity(
@@ -127,7 +166,7 @@ pub fn resolve_group_identity(
             key: format!("bundle:{}", bundle.to_ascii_lowercase()),
             identity_type: "bundle_id".to_string(),
             display_name,
-            group: classify_group(name, exec_name, exe_path, is_system),
+            group: non_browser_group(is_system),
         };
     }
 
@@ -146,7 +185,7 @@ pub fn resolve_group_identity(
             key: format!("exec:{}", basename),
             identity_type: "exec_name".to_string(),
             display_name,
-            group: classify_group(name, exec_name, exe_path, is_system),
+            group: non_browser_group(is_system),
         };
     }
 
@@ -155,7 +194,7 @@ pub fn resolve_group_identity(
         key: format!("name:{}", normalized),
         identity_type: "normalized_name".to_string(),
         display_name: name.to_string(),
-        group: classify_group(name, exec_name, exe_path, is_system),
+        group: non_browser_group(is_system),
     }
 }
 
@@ -182,5 +221,22 @@ mod tests {
         );
         assert_eq!(identity.key, "browser:chrome");
         assert_eq!(identity.display_name, "Chrome");
+    }
+
+    #[test]
+    fn browser_family_prefers_chromium_over_chrome_and_matches_case_insensitively() {
+        assert_eq!(
+            browser_family("CHROMIUM Helper", "chromium", None),
+            Some("Chromium")
+        );
+        assert_eq!(
+            browser_family("Chrome", "chrome", Some("/opt/chromium/chrome-wrapper")),
+            Some("Chromium")
+        );
+        assert_eq!(
+            browser_family("com.apple.WebKit.WebContent", "WebContent", None),
+            Some("Safari")
+        );
+        assert_eq!(browser_family("worker", "worker", None), None);
     }
 }

@@ -63,20 +63,26 @@ pub struct SystemMemory {
 /// Reads from the watcher cache when available, falling back to a fresh
 /// `System` scan only if the watcher has not been started yet.
 pub fn top_processes_by_memory(limit: usize) -> Vec<ProcessMemoryEntry> {
-    let state = crate::watcher::get_cached_state();
-    if !state.cached_process_info.is_empty() {
+    let cached = crate::watcher::with_cached_state(|state| {
+        if state.cached_process_info.is_empty() {
+            return None;
+        }
         let mut refs: Vec<&crate::watcher::CachedProcessInfo> =
             state.cached_process_info.iter().collect();
         refs.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
-        return refs
-            .into_iter()
-            .take(limit)
-            .map(|p| ProcessMemoryEntry {
-                pid: p.pid,
-                name: p.name.clone(),
-                memory_bytes: p.memory_bytes,
-            })
-            .collect();
+        Some(
+            refs.into_iter()
+                .take(limit)
+                .map(|p| ProcessMemoryEntry {
+                    pid: p.pid,
+                    name: p.name.clone(),
+                    memory_bytes: p.memory_bytes,
+                })
+                .collect(),
+        )
+    });
+    if let Some(entries) = cached {
+        return entries;
     }
 
     // Fallback: watcher not started (CLI cold-start, tests)
@@ -272,8 +278,7 @@ pub async fn aggregate_super_processes_async(limit: Option<usize>) -> Vec<SuperP
 pub async fn aggregate_super_processes_from_watcher_async(
     limit: Option<usize>,
 ) -> Vec<SuperProcess> {
-    let state = crate::watcher::get_cached_state();
-    let network = state.top_network_processes;
+    let network = crate::watcher::with_cached_state(|state| state.top_network_processes.clone());
     tokio::task::spawn_blocking(move || aggregate_super_processes_with_network(&network, limit))
         .await
         .unwrap_or_default()
@@ -284,12 +289,12 @@ pub async fn aggregate_super_processes_from_watcher_async(
 /// Reads from the watcher cache when available, falling back to native OS
 /// APIs or sysinfo only if the watcher has not been started yet.
 pub fn free_system_memory() -> SystemMemory {
-    let state = crate::watcher::get_cached_state();
-    if state.total_memory_bytes > 0 {
+    let summary = crate::watcher::get_system_health_summary();
+    if summary.total_memory_bytes > 0 {
         return SystemMemory {
-            total_memory_bytes: state.total_memory_bytes,
-            free_memory_bytes: state.free_memory_bytes,
-            used_memory_bytes: state.used_memory_bytes,
+            total_memory_bytes: summary.total_memory_bytes,
+            free_memory_bytes: summary.free_memory_bytes,
+            used_memory_bytes: summary.used_memory_bytes,
         };
     }
 
