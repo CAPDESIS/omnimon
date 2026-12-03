@@ -42,106 +42,87 @@ pub struct TelemetrySnapshot {
 }
 
 pub fn telemetry_snapshot(limit: Option<usize>) -> TelemetrySnapshot {
-    let state = crate::watcher::get_cached_state();
-    let super_processes = super_processes_from_state(&state, limit);
+    crate::watcher::with_cached_state(|state| {
+        let procs = &state.cached_process_info;
+        let (mut super_processes, group_idx_by_proc) = build_super_processes(procs);
 
-    let mut groups_by_pid = HashMap::new();
-    for super_process in &super_processes {
-        for pid in &super_process.pids {
-            groups_by_pid.insert(*pid, super_process.clone());
+        let mut ranked_indices: Vec<(usize, u64)> = procs
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| (idx, entry.memory_bytes))
+            .collect();
+        ranked_indices.sort_by_key(|(_, mem)| std::cmp::Reverse(*mem));
+        if let Some(max) = limit {
+            ranked_indices.truncate(max);
         }
-    }
 
-    let mut processes = state
-        .cached_process_info
-        .iter()
-        .map(|entry| {
-            let grouped = groups_by_pid.get(&entry.pid).cloned().unwrap_or_else(|| {
-                let identity = crate::process_identity::resolve_group_identity(
-                    &entry.name,
-                    &entry.exec_name,
-                    entry.exe_path.as_deref(),
-                    entry.bundle_id.as_deref(),
-                    entry.group_name == "System",
-                );
-                crate::metrics::SuperProcess {
-                    binary_key: identity.key,
-                    identity_type: identity.identity_type,
-                    display_name: identity.display_name,
-                    group: identity.group,
+        let processes = ranked_indices
+            .into_iter()
+            .map(|(idx, _)| {
+                let entry = &procs[idx];
+                let grouped = &super_processes[group_idx_by_proc[idx]];
+
+                ProcessTelemetryView {
+                    pid: entry.pid,
+                    name: entry.name.clone(),
+                    exec_name: entry.exec_name.clone(),
+                    group: grouped.group.clone(),
+                    group_key: grouped.binary_key.clone(),
+                    group_identity_type: grouped.identity_type.clone(),
+                    grouped_display_name: grouped.display_name.clone(),
+                    process_count: grouped.process_count,
                     bundle_id: entry.bundle_id.clone(),
-                    executable_path: entry.exe_path.clone(),
-                    process_count: 1,
-                    pids: vec![entry.pid],
-                    total_memory_bytes: entry.memory_bytes,
-                    total_virtual_memory_bytes: entry.virtual_memory_bytes,
-                    total_disk_read_bytes: entry.disk_read_bytes,
-                    total_disk_write_bytes: entry.disk_write_bytes,
-                    total_cpu_usage_percent: entry.cpu_pct,
-                    total_net_rx_bytes_per_sec: entry.net_rx_bytes_per_sec,
-                    total_net_tx_bytes_per_sec: entry.net_tx_bytes_per_sec,
+                    exe_path: entry.exe_path.clone(),
+                    icon_data_url: crate::app_icons::resolve_process_icon_data_url(
+                        entry.exe_path.as_deref(),
+                        entry.bundle_id.as_deref(),
+                        &entry.name,
+                        &entry.exec_name,
+                    ),
+                    memory_bytes: entry.memory_bytes,
+                    virtual_memory_bytes: entry.virtual_memory_bytes,
+                    disk_read_bytes: entry.disk_read_bytes,
+                    disk_write_bytes: entry.disk_write_bytes,
+                    net_rx_bytes_per_sec: entry.net_rx_bytes_per_sec,
+                    net_tx_bytes_per_sec: entry.net_tx_bytes_per_sec,
                     energy_impact_score: entry.energy_impact_score,
+                    cpu_usage_percent: entry.cpu_pct,
+                    start_time: entry.start_time,
+                    is_system: crate::killer::is_immutable_blocked_process_name(&entry.name),
                 }
-            });
+            })
+            .collect();
 
-            ProcessTelemetryView {
-                pid: entry.pid,
-                name: entry.name.clone(),
-                exec_name: entry.exec_name.clone(),
-                group: grouped.group.clone(),
-                group_key: grouped.binary_key.clone(),
-                group_identity_type: grouped.identity_type.clone(),
-                grouped_display_name: grouped.display_name.clone(),
-                process_count: grouped.process_count,
-                bundle_id: entry.bundle_id.clone(),
-                exe_path: entry.exe_path.clone(),
-                icon_data_url: crate::app_icons::resolve_process_icon_data_url(
-                    entry.exe_path.as_deref(),
-                    entry.bundle_id.as_deref(),
-                    &entry.name,
-                    &entry.exec_name,
-                ),
-                memory_bytes: entry.memory_bytes,
-                virtual_memory_bytes: entry.virtual_memory_bytes,
-                disk_read_bytes: entry.disk_read_bytes,
-                disk_write_bytes: entry.disk_write_bytes,
-                net_rx_bytes_per_sec: entry.net_rx_bytes_per_sec,
-                net_tx_bytes_per_sec: entry.net_tx_bytes_per_sec,
-                energy_impact_score: entry.energy_impact_score,
-                cpu_usage_percent: entry.cpu_pct,
-                start_time: entry.start_time,
-                is_system: crate::killer::is_immutable_blocked_process_name(&entry.name),
-            }
-        })
-        .collect::<Vec<_>>();
+        super_processes.sort_by_key(|v| std::cmp::Reverse(v.total_memory_bytes));
+        if let Some(max) = limit {
+            super_processes.truncate(max);
+        }
 
-    processes.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
-    if let Some(max) = limit {
-        processes.truncate(max);
-    }
-
-    TelemetrySnapshot {
-        total_memory_bytes: state.total_memory_bytes,
-        free_memory_bytes: state.free_memory_bytes,
-        used_memory_bytes: state.used_memory_bytes,
-        free_percent: state.free_percent,
-        swap_used_mb: state.swap_used_mb,
-        cpu_usage_percent: state.cpu_usage_percent,
-        net_rx_bytes_per_sec: state.net_rx_bytes_per_sec,
-        net_tx_bytes_per_sec: state.net_tx_bytes_per_sec,
-        total_processes: state.cached_process_info.len() as u32,
-        processes,
-        super_processes,
-    }
+        TelemetrySnapshot {
+            total_memory_bytes: state.total_memory_bytes,
+            free_memory_bytes: state.free_memory_bytes,
+            used_memory_bytes: state.used_memory_bytes,
+            free_percent: state.free_percent,
+            swap_used_mb: state.swap_used_mb,
+            cpu_usage_percent: state.cpu_usage_percent,
+            net_rx_bytes_per_sec: state.net_rx_bytes_per_sec,
+            net_tx_bytes_per_sec: state.net_tx_bytes_per_sec,
+            total_processes: procs.len() as u32,
+            processes,
+            super_processes,
+        }
+    })
 }
 
-fn super_processes_from_state(
-    state: &crate::watcher::SystemState,
-    limit: Option<usize>,
-) -> Vec<crate::metrics::SuperProcess> {
-    let mut grouped: HashMap<String, crate::metrics::SuperProcess> = HashMap::new();
+fn build_super_processes(
+    processes: &[crate::watcher::CachedProcessInfo],
+) -> (Vec<crate::metrics::SuperProcess>, Vec<usize>) {
+    let mut group_idx_by_key: HashMap<String, usize> =
+        HashMap::with_capacity(processes.len() / 2 + 1);
+    let mut groups: Vec<crate::metrics::SuperProcess> = Vec::with_capacity(processes.len() / 2 + 1);
+    let mut group_idx_by_proc = Vec::with_capacity(processes.len());
 
-    for process in &state.cached_process_info {
+    for process in processes {
         let identity = crate::process_identity::resolve_group_identity(
             &process.name,
             &process.exec_name,
@@ -150,28 +131,33 @@ fn super_processes_from_state(
             process.group_name == "System",
         );
 
-        let entry =
-            grouped
-                .entry(identity.key.clone())
-                .or_insert_with(|| crate::metrics::SuperProcess {
-                    binary_key: identity.key,
-                    identity_type: identity.identity_type,
-                    display_name: identity.display_name,
-                    group: identity.group,
-                    bundle_id: process.bundle_id.clone(),
-                    executable_path: process.exe_path.clone(),
-                    process_count: 0,
-                    pids: Vec::new(),
-                    total_memory_bytes: 0,
-                    total_virtual_memory_bytes: 0,
-                    total_disk_read_bytes: 0,
-                    total_disk_write_bytes: 0,
-                    total_cpu_usage_percent: 0.0,
-                    total_net_rx_bytes_per_sec: 0,
-                    total_net_tx_bytes_per_sec: 0,
-                    energy_impact_score: None,
-                });
+        let group_idx = if let Some(&existing_idx) = group_idx_by_key.get(&identity.key) {
+            existing_idx
+        } else {
+            let idx = groups.len();
+            group_idx_by_key.insert(identity.key.clone(), idx);
+            groups.push(crate::metrics::SuperProcess {
+                binary_key: identity.key,
+                identity_type: identity.identity_type,
+                display_name: identity.display_name,
+                group: identity.group,
+                bundle_id: process.bundle_id.clone(),
+                executable_path: process.exe_path.clone(),
+                process_count: 0,
+                pids: Vec::new(),
+                total_memory_bytes: 0,
+                total_virtual_memory_bytes: 0,
+                total_disk_read_bytes: 0,
+                total_disk_write_bytes: 0,
+                total_cpu_usage_percent: 0.0,
+                total_net_rx_bytes_per_sec: 0,
+                total_net_tx_bytes_per_sec: 0,
+                energy_impact_score: None,
+            });
+            idx
+        };
 
+        let entry = &mut groups[group_idx];
         entry.process_count += 1;
         entry.pids.push(process.pid);
         entry.total_memory_bytes = entry
@@ -197,12 +183,56 @@ fn super_processes_from_state(
             entry.energy_impact_score.unwrap_or(0.0)
                 + process.energy_impact_score.unwrap_or_default(),
         );
+        group_idx_by_proc.push(group_idx);
     }
 
-    let mut values: Vec<_> = grouped.into_values().collect();
-    values.sort_by_key(|v| std::cmp::Reverse(v.total_memory_bytes));
-    if let Some(max) = limit {
-        values.truncate(max);
+    (groups, group_idx_by_proc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::watcher::{CachedProcessInfo, SystemState};
+
+    #[test]
+    fn build_super_processes_groups_and_sums_metrics() {
+        let procs = vec![
+            CachedProcessInfo {
+                pid: 10,
+                name: "Google Chrome Helper (Renderer)".into(),
+                exec_name: "Google Chrome Helper".into(),
+                memory_bytes: 200,
+                cpu_pct: 12.5,
+                ..Default::default()
+            },
+            CachedProcessInfo {
+                pid: 11,
+                name: "Google Chrome".into(),
+                exec_name: "Google Chrome".into(),
+                memory_bytes: 300,
+                cpu_pct: 5.0,
+                ..Default::default()
+            },
+            CachedProcessInfo {
+                pid: 20,
+                name: "node".into(),
+                exec_name: "node".into(),
+                memory_bytes: 50,
+                cpu_pct: 1.0,
+                ..Default::default()
+            },
+        ];
+
+        let (groups, proc_map) = build_super_processes(&procs);
+        assert_eq!(proc_map.len(), 3);
+        assert_eq!(proc_map[0], proc_map[1]);
+        assert_ne!(proc_map[0], proc_map[2]);
+        assert_eq!(groups.len(), 2);
+        let chrome = &groups[proc_map[0]];
+        assert_eq!(chrome.process_count, 2);
+        assert_eq!(chrome.total_memory_bytes, 500);
+        assert_eq!(chrome.pids, vec![10, 11]);
+
+        let _ = SystemState::default();
     }
-    values
 }

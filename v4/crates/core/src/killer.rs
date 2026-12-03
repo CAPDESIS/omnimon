@@ -194,6 +194,17 @@ pub fn is_immutable_blocked_process_name(process_name: &str) -> bool {
         set
     });
 
+    let bytes = process_name.as_bytes();
+    if bytes.len() <= 64 && process_name.is_ascii() {
+        let mut buf = [0u8; 64];
+        for (dst, &src) in buf.iter_mut().zip(bytes.iter()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(lowered) = std::str::from_utf8(&buf[..bytes.len()]) {
+            return blocked.contains(lowered);
+        }
+    }
+
     let lowered_name = process_name.to_ascii_lowercase();
     blocked.contains(lowered_name.as_str())
 }
@@ -904,5 +915,14 @@ mod tests {
             refuse_if_identity_changed(&expected, Some(&live)),
             Err(KillError::IdentityMismatch { pid: 100 })
         ));
+    }
+
+    #[test]
+    fn immutable_blocklist_handles_short_long_and_non_ascii_names() {
+        assert!(is_immutable_blocked_process_name("LaunchD"));
+        assert!(!is_immutable_blocked_process_name("node"));
+        let long_name = "a".repeat(80);
+        assert!(!is_immutable_blocked_process_name(&long_name));
+        assert!(!is_immutable_blocked_process_name("núcleo_app"));
     }
 }

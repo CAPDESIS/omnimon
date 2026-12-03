@@ -665,13 +665,13 @@ pub fn start_engine(app: AppHandle) {
                 continue;
             }
 
-            let state = macmon_core::watcher::get_cached_state();
-            let procs = &state.cached_process_info;
-
             let now = Instant::now();
             let mut new_violations = HashMap::new();
+            let hits = macmon_core::watcher::with_cached_state(|state| {
+                evaluate_rule_hits(&rules, &state.cached_process_info)
+            });
 
-            for (rule, pid, proc_name, _value, start_time) in evaluate_rule_hits(&rules, procs) {
+            for (rule, pid, proc_name, _value, start_time) in hits {
                 let key = process_violation_key(&rule.id, pid, start_time);
                 let first_seen = violations.get(&key).copied().unwrap_or(now);
                 new_violations.insert(key.clone(), first_seen);

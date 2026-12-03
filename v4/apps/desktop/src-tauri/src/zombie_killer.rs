@@ -337,15 +337,16 @@ fn run_tick(
         return;
     }
 
-    let state = macmon_core::watcher::get_cached_state();
     let now = zombie_killer::now_unix_secs();
-    let confirmed = promote_confirmed_zombies(
-        &state.cached_process_info,
-        &config,
-        now,
-        first_seen,
-        notified,
-    );
+    let confirmed = macmon_core::watcher::with_cached_state(|state| {
+        promote_confirmed_zombies(
+            &state.cached_process_info,
+            &config,
+            now,
+            first_seen,
+            notified,
+        )
+    });
 
     let locale = read_ui_locale(app);
     let mut notifications_sent = 0usize;

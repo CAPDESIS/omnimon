@@ -278,6 +278,13 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
     events: &[crate::network::ProcessConnectionEvent],
     runtime: &[P],
 ) -> Vec<DynamicAlert> {
+    if let Ok(guard) = state().read() {
+        let has_enabled_rule = guard.rules.iter().any(|r| r.enabled);
+        if (events.is_empty() || !has_enabled_rule) && guard.last_matched.is_empty() {
+            return Vec::new();
+        }
+    }
+
     let Ok(mut guard) = state().write() else {
         return Vec::new();
     };
@@ -288,14 +295,23 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
         last_matched,
     } = &mut *guard;
 
+    // Evict stale entries from last_matched to prevent unbounded growth.
+    // Any entry older than 60 seconds is irrelevant for temporal correlation.
+    if !last_matched.is_empty() {
+        last_matched.retain(|_, instant| instant.elapsed().as_secs() < 60);
+    }
+
+    if events.is_empty() || !rules.iter().any(|r| r.enabled) {
+        return Vec::new();
+    }
+
     let runtime_by_pid = runtime
         .iter()
         .map(|r| (r.pid(), r))
         .collect::<HashMap<u32, &P>>();
-
-    // Evict stale entries from last_matched to prevent unbounded growth.
-    // Any entry older than 60 seconds is irrelevant for temporal correlation.
-    last_matched.retain(|_, instant| instant.elapsed().as_secs() < 60);
+    let needs_country = rules
+        .iter()
+        .any(|r| r.enabled && matches!(r.kind, RuleKind::ProcessCountry));
 
     let mut alerts = Vec::new();
     let mut fallback_name = String::new();
@@ -314,7 +330,11 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
             .map(|r| r.memory_bytes() / 1_048_576)
             .unwrap_or_default();
 
-        let country = country_for_ip(geo_db, &event.dst_ip);
+        let country = if needs_country {
+            country_for_ip(geo_db, &event.dst_ip)
+        } else {
+            None
+        };
 
         for rule in rules.iter().filter(|r| r.enabled) {
             if !matches_process(rule, process_name) {
@@ -328,8 +348,12 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
             let matched = match rule.kind {
                 RuleKind::ProcessCountry => rule
                     .country_code
-                    .as_ref()
-                    .map(|c| country.as_deref() == Some(&c.to_ascii_uppercase()))
+                    .as_deref()
+                    .map(|c| {
+                        country
+                            .as_deref()
+                            .is_some_and(|resolved| resolved.eq_ignore_ascii_case(c))
+                    })
                     .unwrap_or(false),
                 RuleKind::ProcessIp => rule
                     .destination_ip
@@ -388,11 +412,30 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
     alerts
 }
 
+#[inline]
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn matches_process(rule: &AlertRule, process_name: &str) -> bool {
-    match rule.process_contains.as_ref() {
-        Some(needle) => process_name
-            .to_ascii_lowercase()
-            .contains(&needle.to_ascii_lowercase()),
+    match rule.process_contains.as_deref() {
+        Some(needle) => {
+            if process_name.is_ascii() && needle.is_ascii() {
+                contains_ascii_icase(process_name, needle)
+            } else {
+                process_name
+                    .to_ascii_lowercase()
+                    .contains(&needle.to_ascii_lowercase())
+            }
+        }
         None => true,
     }
 }
