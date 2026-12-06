@@ -103,7 +103,7 @@ graph LR
 | `ai` | 2,300+ | Multi-provider LLM integration (OpenRouter, Anthropic, Gemini, Ollama). Tool calling, prompt injection detection, response caching |
 | `network_analysis` | 2,600+ | Cross-platform connection capture (lsof/proc/netstat), DNS caching, per-process summaries, snapshot history |
 | `network` | 1,200+ | Packet capture engine: eBPF (Linux), libpcap (macOS), WinDivert (Windows). Per-process throughput |
-| `browser` | 1,000 | Chrome DevTools Protocol + AppleScript for tab management across 6 browsers |
+| `browser` | 1,000 | Chrome DevTools Protocol + AppleScript for tab management across 5 browsers (Chrome, Safari, Brave, Edge, and Arc) |
 | `crypto` | 800+ | AES-256-GCM encryption, Ed25519 signing, SHA-256 hashing, HKDF key derivation |
 | `rules_engine` | 700 | AI-driven dynamic rules: GeoIP CIDR, temporal correlation, process memory thresholds |
 | `killer` | 580 | Safe process termination with immutable OS-specific blocklists |
