@@ -95,8 +95,12 @@ case "${1:-}" in
     python3 - "$MANIFEST" "$TMP_DIR/payload.bin" <<'PY'
 import json, sys
 manifest_path, payload_path = sys.argv[1], sys.argv[2]
-with open(manifest_path) as f:
+with open(manifest_path, encoding="utf-8") as f:
     manifest = json.load(f)
+if set(manifest) != {"schema_version", "version", "date", "artifacts", "manifest_signature"}:
+    raise SystemExit("unknown or missing manifest fields")
+if any(set(a) != {"filename", "platform", "arch", "sha256", "signature_b64", "size_bytes"} for a in manifest["artifacts"]):
+    raise SystemExit("unknown or missing artifact fields")
 if manifest.get("schema_version") != 2:
     raise SystemExit("--manifest only signs schema_version 2 releases")
 payload = bytearray(b"omnimon-manifest:v2\n")
