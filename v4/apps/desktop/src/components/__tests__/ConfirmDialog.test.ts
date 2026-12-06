@@ -12,6 +12,7 @@ const { mockConfirmDialogState, mockResolveConfirmDialog } = vi.hoisted(() => {
       message: "",
       items: [] as ConfirmItem[],
       resolve: null,
+      onAskAi: undefined as (() => void) | undefined,
     }),
     mockResolveConfirmDialog: vi.fn(),
   };
@@ -33,6 +34,7 @@ describe("ConfirmDialog", () => {
       message: "Delete process Chrome?",
       items: [],
       resolve: null,
+      onAskAi: undefined,
     });
     mockResolveConfirmDialog.mockClear();
   });
@@ -74,6 +76,23 @@ describe("ConfirmDialog", () => {
     render(ConfirmDialog);
     await fireEvent.keyDown(window, { key: "Enter" });
     expect(mockResolveConfirmDialog).not.toHaveBeenCalled();
+  });
+
+  it("mantiene la acción propia de Ask AI", async () => {
+    const onAskAi = vi.fn();
+    mockConfirmDialogState.set({
+      open: true,
+      message: "Delete process Chrome?",
+      items: [],
+      resolve: null,
+      onAskAi,
+    });
+    render(ConfirmDialog);
+
+    await fireEvent.click(screen.getByRole("button", { name: /ask ai first/i }));
+
+    expect(mockResolveConfirmDialog).toHaveBeenCalledWith(false);
+    expect(onAskAi).toHaveBeenCalledTimes(1);
   });
 
   it("pone el foco inicial en No y lo restaura al cerrar", async () => {

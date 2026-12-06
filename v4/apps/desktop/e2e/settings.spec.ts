@@ -24,8 +24,16 @@ test.describe("ajustes", () => {
 
     await page.locator("#locale-select").selectOption("es");
     await expect(page.locator("#locale-select")).toHaveValue("es");
-    // Note: live i18n re-render is currently non-reactive because lib/i18n.ts:57
-    // reads resolvedLocale with get(). The preference is still persisted to the
-    // store and applied on the next app start.
+    await expect(page.locator("html")).toHaveAttribute("lang", "es");
+
+    await page.locator("#locale-select").selectOption("en");
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+
+    const autoLocale = await page.evaluate(() => {
+      const language = navigator.language.slice(0, 2);
+      return language === "en" || language === "es" ? language : "en";
+    });
+    await page.locator("#locale-select").selectOption("auto");
+    await expect(page.locator("html")).toHaveAttribute("lang", autoLocale);
   });
 });
