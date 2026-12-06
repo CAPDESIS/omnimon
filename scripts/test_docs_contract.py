@@ -17,19 +17,24 @@ class DocumentationContracts(unittest.TestCase):
         security = read("v4/docs/SECURITY_KEYS.md")
         core = read("v4/crates/core/src/crypto.rs")
         signer = read("scripts/sign-release.sh")
-        match = re.search(r'include_str!\("([^"]+\.pub)"\)', core)
+        match = re.search(r'RELEASE_SIGNING_PUBLIC_KEY_B64: &str = include_str!\("([^"]+\.pub)"\)', core)
         self.assertIsNotNone(match)
         key_path = Path("v4/crates/core/src") / match.group(1)
         encoded = read(key_path).strip()
         decoded = base64.b64decode(encoded, validate=True)
         self.assertEqual(len(decoded), 32)
         self.assertEqual(base64.b64encode(decoded).decode(), encoded)
-        self.assertIn(str(key_path).replace("\\", "/"), doc)
-        self.assertIn(match.group(1), signer)
+        self.assertIn(key_path.as_posix(), doc)
+        self.assertIn("${ROOT_DIR}/" + key_path.as_posix(), signer)
         config_path = "v4/apps/desktop/src-tauri/tauri.conf.json"
         config = json.loads(read(config_path))
         updater = config["plugins"]["updater"]["pubkey"]
-        self.assertNotEqual(updater.strip(), encoded)
+        header, key_line = base64.b64decode(updater, validate=True).splitlines()
+        self.assertTrue(header.startswith(b"untrusted comment: minisign public key: "))
+        updater_key = base64.b64decode(key_line, validate=True)
+        self.assertEqual(updater_key[:2], b"Ed")
+        self.assertEqual(len(updater_key), 42)
+        self.assertNotEqual(updater_key[10:], decoded)
         self.assertIn(config_path, doc)
         self.assertIn("plugins.updater.pubkey", doc)
         self.assertIn("minisign", doc.lower())
@@ -42,16 +47,28 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIsNotNone(block)
         supported = re.findall(r"BrowserKind::(\w+)", block.group(1))
         self.assertTrue(supported)
-        enum = re.search(r"pub enum BrowserKind\s*\{(.*?)\}", source, re.S)
-        self.assertIsNotNone(enum)
-        kinds = re.findall(r"^\s*(\w+)\s*,", enum.group(1), re.M)
-        manual = read("docs/CLI_MANUAL.md")
-        line = next(line for line in manual.splitlines() if line.startswith("Manage browser tabs across "))
-        listed = line.split(".", 1)[0]
-        for kind in kinds:
-            with self.subTest(kind=kind):
-                self.assertEqual(bool(re.search(r"\b" + re.escape(kind) + r"\b", listed)), kind in supported)
-        self.assertIn("Firefox process detection does not provide tab management", line)
+        command = r"^\| `omnimon tabs list` \| List tabs in (?P<browsers>[^;|]+);"
+        docs = {
+            "README.md": r"^- \*\*Browser tab control\*\* .*? across (?P<browsers>.+?) via ",
+            "docs/CLI_MANUAL.md": r"^Manage browser tabs across (?P<browsers>[^.]+)\.",
+            "COMMANDS_REFERENCE.md": command,
+            "docs/audits/COMMANDS_REFERENCE.md": command,
+            "docs/ARCHITECTURE.md": (
+                r"^\| `browser` \| .*? across (?P<count>\d+) browsers \((?P<browsers>[^)]+)\)"
+            ),
+        }
+        for path, pattern in docs.items():
+            with self.subTest(path=path):
+                match = re.search(pattern, read(path), re.M)
+                self.assertIsNotNone(match)
+                listed = re.split(r",\s*(?:and\s+)?|\s+and\s+", match["browsers"])
+                self.assertCountEqual(listed, supported)
+                if "count" in match.groupdict():
+                    self.assertEqual(int(match["count"]), len(supported))
+        self.assertIn(
+            "Firefox process detection does not provide tab management",
+            read("docs/CLI_MANUAL.md"),
+        )
 
 if __name__ == "__main__":
     unittest.main()
