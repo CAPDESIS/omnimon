@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { trapFocus } from "../lib/focusTrap";
 
   interface Props {
     titleId: string;
@@ -49,8 +50,11 @@
   }
 
   function handleBackdropKeydown(event: KeyboardEvent) {
-    if (!closeOnEscape) return;
-    if (event.key === "Escape") {
+    if (event.key === "Tab") {
+      trapFocus(event, panelEl);
+      return;
+    }
+    if (closeOnEscape && event.key === "Escape") {
       event.preventDefault();
       triggerClose();
     }
@@ -92,7 +96,8 @@
   .ui-modal-panel {
     width: var(--modal-width);
     max-height: var(--modal-max-height);
-    min-width: 360px;
+    min-width: min(360px, calc(100vw - 32px));
+    max-width: calc(100vw - 16px);
     min-height: 200px;
     overflow: auto;
     resize: both;
@@ -102,6 +107,12 @@
     border-radius: var(--radius-lg, 12px);
     background: var(--bg-surface, var(--bg-alt, #121214));
     box-shadow: var(--shadow-lg, 0 8px 32px rgba(0, 0, 0, 0.5));
+  }
+
+  @media (max-width: 600px) {
+    .ui-modal-panel {
+      resize: none;
+    }
   }
 
   .ui-modal-panel > :global(*) {

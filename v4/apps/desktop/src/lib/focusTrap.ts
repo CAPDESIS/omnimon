@@ -1,6 +1,22 @@
 function isFocusable(element: HTMLElement): boolean {
   if (element.hasAttribute("disabled")) return false;
-  if (element.getAttribute("aria-hidden") === "true") return false;
+  if (element.closest('[hidden], [aria-hidden="true"]')) return false;
+  if (typeof getComputedStyle === "function") {
+    for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
+        return false;
+      }
+    }
+    // Happy DOM and jsdom report empty rectangles for every element. Use layout
+    // visibility checks only when the document itself has real geometry.
+    const hasLayout = document.documentElement.getClientRects().length > 0;
+    if (
+      hasLayout &&
+      (element.getClientRects().length === 0 ||
+        (element.offsetParent === null && getComputedStyle(element).position !== "fixed"))
+    ) return false;
+  }
   if (element.tabIndex < 0) return false;
   return element.tabIndex >= 0;
 }
@@ -34,17 +50,34 @@ export function restoreFocus(element: HTMLElement | null | undefined): void {
 export function trapFocus(event: KeyboardEvent, container: HTMLElement | null | undefined): void {
   if (event.key !== "Tab" || !container) return;
   const focusable = getFocusableElements(container);
-  if (focusable.length === 0) return;
+  if (focusable.length === 0) {
+    event.preventDefault();
+    container.focus();
+    return;
+  }
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
+  const activeElement = document.activeElement;
 
-  if (event.shiftKey && document.activeElement === first) {
+  if (!(activeElement instanceof HTMLElement) || !container.contains(activeElement)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
+
+  if (activeElement === container) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
+
+  if (event.shiftKey && activeElement === first) {
     event.preventDefault();
     last.focus();
     return;
   }
 
-  if (!event.shiftKey && document.activeElement === last) {
+  if (!event.shiftKey && activeElement === last) {
     event.preventDefault();
     first.focus();
   }

@@ -199,6 +199,9 @@
     }
 
     const token = ++requestToken;
+    pendingAction = null;
+    pendingTabs = [];
+    pendingTabsLoading = false;
 
     if (detectPromptInjection(trimmed)) {
       console.warn("[AIChat] Blocked prompt injection attempt");
@@ -649,8 +652,14 @@
   }
 
   function clearChat() {
+    requestToken++;
+    loading = false;
+    streamingMessage = "";
     messages = [];
     input = "";
+    pendingAction = null;
+    pendingTabs = [];
+    pendingTabsLoading = false;
   }
 
   function retryMessage(text: string) {
@@ -690,7 +699,7 @@
     <InfoPopover label={t("aiChat.title")} content={t("aiChat.helpTooltip")} />
     <span class="chat-provider">{get(aiProviderConfig).provider}</span>
     {#if messages.length > 0}
-      <Button class="clear-btn" variant="ghost" size="sm" onclick={clearChat}>{t("common.clear")}</Button>
+      <Button class="clear-btn" variant="ghost" size="sm" onclick={clearChat} disabled={confirmingAction}>{t("common.clear")}</Button>
     {/if}
   </div>
 

@@ -558,6 +558,30 @@ describe("AIChat", () => {
     });
   });
 
+  it("limpia una acción pendiente al usar Clear y enviar otro mensaje", async () => {
+    mockAiChat
+      .mockResolvedValueOnce({
+        reply: "I can stop Chrome.",
+        tool_call: { tool: "kill_process", success: true, details: "kill_process:101" },
+      })
+      .mockResolvedValueOnce({ reply: "Fresh answer", tool_call: null });
+
+    render(AIChat);
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Stop Chrome" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(screen.getByText(/Pending action/i)).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByText("Clear"));
+    expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument();
+    expect(mockKillProcess).not.toHaveBeenCalled();
+
+    await fireEvent.input(input, { target: { value: "What is new?" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(screen.getByText("Fresh answer")).toBeInTheDocument());
+    expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument();
+  });
+
   it("confirma close_tabs_except y deja abiertas solo coincidencias", async () => {
     mockAiChat.mockResolvedValueOnce({
       reply: "I can keep docs open.",

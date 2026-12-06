@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
 
 import ConfirmDialog from "../ConfirmDialog.svelte";
 
@@ -64,9 +65,42 @@ describe("ConfirmDialog", () => {
   it("se cierra con Escape", async () => {
     render(ConfirmDialog);
 
-    await fireEvent.keyDown(window, { key: "Escape" });
+    await fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
 
     expect(mockResolveConfirmDialog).toHaveBeenCalledWith(false);
+  });
+
+  it("no convierte cualquier Enter en una confirmación afirmativa", async () => {
+    render(ConfirmDialog);
+    await fireEvent.keyDown(window, { key: "Enter" });
+    expect(mockResolveConfirmDialog).not.toHaveBeenCalled();
+  });
+
+  it("pone el foco inicial en No y lo restaura al cerrar", async () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    const { unmount } = render(ConfirmDialog);
+
+    expect(document.activeElement).toBe(screen.getByText("No").closest("button"));
+    await fireEvent.click(screen.getByText("No"));
+    mockConfirmDialogState.set({ open: false, message: "", items: [], resolve: null });
+    await tick();
+    expect(document.activeElement).toBe(opener);
+    unmount();
+    opener.remove();
+  });
+
+  it("no confirma con Enter cuando el foco está fuera del diálogo", async () => {
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    render(ConfirmDialog);
+
+    await fireEvent.keyDown(window, { key: "Enter" });
+
+    expect(mockResolveConfirmDialog).not.toHaveBeenCalled();
+    outside.remove();
   });
 
   it("muestra lista de procesos cuando hay items", () => {
