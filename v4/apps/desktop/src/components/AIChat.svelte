@@ -262,7 +262,7 @@
           pendingAction = { tool: result.tool, details: result.details, result };
           // Load tabs for selection UI
           if (result.tool === "close_tabs") {
-            loadPendingTabs(result.details);
+            loadPendingTabs(result.details, token);
           }
         } else {
           messages = [
@@ -350,6 +350,7 @@
 
     try {
       const allTabs = await ipcGetBrowserTabs();
+      if (token !== requestToken) return;
       const patterns = raw.split("|").map(p => p.trim().toLowerCase());
 
       let toClose;
@@ -477,7 +478,7 @@
     }
   }
 
-  async function loadPendingTabs(details: string) {
+  async function loadPendingTabs(details: string, token: number) {
     pendingTabsLoading = true;
     pendingTabs = [];
     try {
@@ -514,9 +515,9 @@
         selected: true,
       }));
     } catch {
-      pendingTabs = [];
+      if (token === requestToken) pendingTabs = [];
     } finally {
-      pendingTabsLoading = false;
+      if (token === requestToken) pendingTabsLoading = false;
     }
   }
 
@@ -634,6 +635,8 @@
 
   function rejectAction() {
     if (!pendingAction || confirmingActionLock) return;
+    requestToken++;
+    pendingTabsLoading = false;
     messages = [
       ...messages,
       { role: "system", text: t("aiChat.cancelled") },
