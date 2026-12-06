@@ -9,7 +9,8 @@ test.describe("diálogos y atajos de teclado", () => {
 
     const processCheckbox = page.getByRole("checkbox", { name: /Chrome Helper/i });
     await processCheckbox.check();
-    await processCheckbox.focus();
+    const tableButton = page.locator('.table-wrap .sort-button').first();
+    await tableButton.focus();
     await page.keyboard.press("Delete");
 
     const dialog = page.getByRole("alertdialog");
@@ -26,13 +27,13 @@ test.describe("diálogos y atajos de teclado", () => {
     await expect(noButton).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await expect(processCheckbox).toBeFocused();
+    await expect(tableButton).toBeFocused();
 
     await page.keyboard.press("Delete");
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
-    await expect(processCheckbox).toBeFocused();
+    await expect(tableButton).toBeFocused();
 
     await page.keyboard.press("Delete");
     await expect(dialog).toBeVisible();
