@@ -558,6 +558,25 @@ describe("AIChat", () => {
     });
   });
 
+  it("descarta la lista de pestañas tardía después de Clear", async () => {
+    let resolveTabs!: (tabs: Awaited<ReturnType<typeof mockGetBrowserTabs>>) => void;
+    mockGetBrowserTabs.mockReturnValueOnce(new Promise(resolve => { resolveTabs = resolve; }));
+    mockAiChat.mockResolvedValueOnce({ reply: "Closing tabs", tool_call: { tool: "close_tabs", success: true, details: "close_tabs:old" } })
+      .mockResolvedValueOnce({ reply: "Fresh answer", tool_call: null });
+    render(AIChat);
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Close old tabs" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(mockGetBrowserTabs).toHaveBeenCalledTimes(1));
+    await fireEvent.click(screen.getByText("Clear"));
+    await fireEvent.input(input, { target: { value: "New conversation" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(screen.getByText("Fresh answer")).toBeInTheDocument());
+    resolveTabs([{ id: "old", title: "old", url: "https://old.example", browser: "Chrome" }]);
+    await waitFor(() => expect(screen.queryByText("https://old.example")).not.toBeInTheDocument());
+    expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument();
+  });
+
   it("limpia una acción pendiente al usar Clear y enviar otro mensaje", async () => {
     mockAiChat
       .mockResolvedValueOnce({
