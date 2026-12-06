@@ -350,7 +350,6 @@
 
     try {
       const allTabs = await ipcGetBrowserTabs();
-      if (token !== requestToken) return;
       const patterns = raw.split("|").map(p => p.trim().toLowerCase());
 
       let toClose;
@@ -483,6 +482,7 @@
     pendingTabs = [];
     try {
       const allTabs = await ipcGetBrowserTabs();
+      if (token !== requestToken) return;
       const isExcept = details.startsWith("close_tabs_except:");
       const raw = details.replace(/^close_tabs(_except)?:/, "").trim();
       const patterns = raw.split("|").map(p => p.trim().toLowerCase());
