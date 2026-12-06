@@ -84,9 +84,7 @@ individualmente y con una firma global del manifiesto.
 ### Verificar manifiesto
 
 ```bash
-omnimon release verify-manifest releases.json
-
-# Para una clave pública de confianza distinta de la fijada en OmniMon:
+# Pasa una clave pública Ed25519 de release obtenida de una fuente de confianza.
 omnimon release verify-manifest releases.json --pubkey "base64pubkey..."
 ```
 
