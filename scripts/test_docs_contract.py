@@ -38,7 +38,7 @@ class DocumentationContracts(unittest.TestCase):
 
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
-        block = re.search(r"pub fn all\(\).*?\[(.*?)\]", source, re.S)
+        block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)
         self.assertIsNotNone(block)
         supported = re.findall(r"BrowserKind::(\w+)", block.group(1))
         self.assertTrue(supported)
