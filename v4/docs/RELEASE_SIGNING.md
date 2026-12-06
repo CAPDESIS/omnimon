@@ -81,6 +81,14 @@ omnimon release manifest --version 6.0.1 --dir ./target/release/
 Genera `releases.json` con todos los artefactos del directorio, firmados
 individualmente y con una firma global del manifiesto.
 
+Los manifiestos nuevos usan `schema_version: 2`. La firma cubre versión, fecha
+y, para cada artefacto, `filename`, `platform`, `arch`, SHA-256, firma del
+artefacto y tamaño. Rust y `scripts/sign-release.sh` codifican esos campos con
+longitud UTF-8 en bytes (`longitud#valor`) y en un orden fijo, para producir los
+mismos bytes sin ambigüedad. Los manifiestos históricos sin `schema_version`
+se interpretan explícitamente como versión 1 y se verifican con el payload
+histórico; `schema_version` desconocido se rechaza.
+
 ### Verificar manifiesto
 
 ```bash

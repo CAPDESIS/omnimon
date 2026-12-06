@@ -238,6 +238,7 @@ class SigningScriptTests(unittest.TestCase):
         sig = json.loads(Path(str(self.artifact) + ".sig.json").read_text())
         manifest = self.tmp / "releases.json"
         manifest.write_text(json.dumps({
+            "schema_version": 2,
             "version": "6.8.0",
             "date": "2026-10-20",
             "artifacts": [{
@@ -256,12 +257,19 @@ class SigningScriptTests(unittest.TestCase):
         self.assertNotEqual(signed["manifest_signature"], "")
         self.assertNotIn("GENERATED_BY_CI", signed["manifest_signature"])
 
-        # Payload layout of crypto::manifest_signing_payload.
+        # Cross-language parity check for the canonical Rust v2 payload.
         a = signed["artifacts"][0]
         payload = f"omnimon-manifest:{signed['version']}:{signed['date']}\n" \
                   f"{a['filename']}:{a['sha256']}:{a['signature_b64']}:{a['size_bytes']}"
         payload_file = self.tmp / "payload.bin"
-        payload_file.write_bytes(payload.encode())
+        fields = [signed["version"], signed["date"], str(len(signed["artifacts"])),
+                  a["filename"], a["platform"], a["arch"], a["sha256"],
+                  a["signature_b64"], str(a["size_bytes"])]
+        payload = bytearray(b"omnimon-manifest:v2\n")
+        for field in fields:
+            encoded = field.encode("utf-8")
+            payload.extend(str(len(encoded)).encode("ascii") + b"#" + encoded)
+        payload_file.write_bytes(payload)
         sig_file = self.tmp / "manifest.sig"
         sig_file.write_bytes(base64.b64decode(signed["manifest_signature"]))
         pub_pem = self.tmp / "pinned.pem"

@@ -91,17 +91,26 @@ case "${1:-}" in
     MANIFEST="$2"
     [ -f "$MANIFEST" ] || die "manifest not found: $MANIFEST"
     load_signing_key
-    # Same payload as crypto::manifest_signing_payload in v4/crates/core/src/crypto.rs.
+    # Same length-prefixed v2 payload as crypto.rs. Lengths count UTF-8 bytes.
     python3 - "$MANIFEST" "$TMP_DIR/payload.bin" <<'PY'
 import json, sys
 manifest_path, payload_path = sys.argv[1], sys.argv[2]
 with open(manifest_path) as f:
     manifest = json.load(f)
-payload = f"omnimon-manifest:{manifest['version']}:{manifest['date']}"
+if manifest.get("schema_version") != 2:
+    raise SystemExit("--manifest only signs schema_version 2 releases")
+payload = bytearray(b"omnimon-manifest:v2\n")
+def field(value):
+    value = str(value).encode("utf-8")
+    payload.extend(str(len(value)).encode("ascii") + b"#" + value)
+field(manifest["version"])
+field(manifest["date"])
+field(len(manifest["artifacts"]))
 for a in manifest["artifacts"]:
-    payload += f"\n{a['filename']}:{a['sha256']}:{a['signature_b64']}:{a['size_bytes']}"
+    for key in ("filename", "platform", "arch", "sha256", "signature_b64", "size_bytes"):
+        field(a[key])
 with open(payload_path, "wb") as f:
-    f.write(payload.encode("utf-8"))
+    f.write(payload)
 PY
     openssl pkeyutl -sign -inkey "$TMP_DIR/key.pem" -rawin -in "$TMP_DIR/payload.bin" -out "$TMP_DIR/manifest.sig"
     openssl pkeyutl -verify -pubin -inkey "$TMP_DIR/pub.pem" -rawin -in "$TMP_DIR/payload.bin" -sigfile "$TMP_DIR/manifest.sig" >/dev/null \
