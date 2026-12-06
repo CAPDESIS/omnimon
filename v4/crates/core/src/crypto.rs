@@ -832,6 +832,17 @@ mod tests {
         let mut changed = manifest.clone();
         changed.version = "6.8.4".into();
         assert!(verify_release_manifest(&changed, &verifying_key).is_err());
+        for field in ["date", "filename", "sha256", "signature_b64"] {
+            let mut changed = manifest.clone();
+            match field {
+                "date" => changed.date.push('x'),
+                "filename" => changed.artifacts[0].filename.push('x'),
+                "sha256" => changed.artifacts[0].sha256.push('x'),
+                "signature_b64" => changed.artifacts[0].signature_b64.push('x'),
+                _ => unreachable!(),
+            }
+            assert!(verify_release_manifest(&changed, &verifying_key).is_err(), "{field}");
+        }
         let mut changed = manifest.clone();
         changed.schema_version = 3;
         assert!(verify_release_manifest(&changed, &verifying_key)
