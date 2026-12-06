@@ -781,9 +781,16 @@ mod tests {
 
     #[test]
     fn shared_manifest_vector_and_published_release() {
-        let fixture: ReleaseManifest = serde_json::from_str(include_str!("../tests/fixtures/manifest-v2.json")).unwrap();
-        assert_eq!(manifest_v2_signing_payload(&fixture.version, &fixture.date, &fixture.artifacts), include_bytes!("../tests/fixtures/manifest-v2.payload"));
-        let published: ReleaseManifest = serde_json::from_str(include_str!("../tests/fixtures/releases-6.8.2.json")).unwrap();
+        let fixture: ReleaseManifest =
+            serde_json::from_str(include_str!("../tests/fixtures/manifest-v2.json")).unwrap();
+        let payload =
+            manifest_v2_signing_payload(&fixture.version, &fixture.date, &fixture.artifacts);
+        assert_eq!(
+            payload.as_slice(),
+            include_bytes!("../tests/fixtures/manifest-v2.payload")
+        );
+        let published: ReleaseManifest =
+            serde_json::from_str(include_str!("../tests/fixtures/releases-6.8.2.json")).unwrap();
         let key = import_public_key(RELEASE_SIGNING_PUBLIC_KEY_B64.trim()).unwrap();
         assert!(verify_release_manifest(&published, &key).is_ok());
         let mut value = serde_json::to_value(&fixture).unwrap();
@@ -841,7 +848,10 @@ mod tests {
                 "signature_b64" => changed.artifacts[0].signature_b64.push('x'),
                 _ => unreachable!(),
             }
-            assert!(verify_release_manifest(&changed, &verifying_key).is_err(), "{field}");
+            assert!(
+                verify_release_manifest(&changed, &verifying_key).is_err(),
+                "{field}"
+            );
         }
         let mut changed = manifest.clone();
         changed.schema_version = 3;
