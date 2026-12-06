@@ -1,0 +1,47 @@
+{
+  "version": "6.8.2",
+  "date": "2026-11-30",
+  "artifacts": [
+    {
+      "filename": "OmniMon-6.8.2-Linux.AppImage",
+      "platform": "linux",
+      "arch": "unknown",
+      "sha256": "f08d357119b7132fa3f23a71ec4be80d696befaa79c89bba8e030e5dfd44a6a9",
+      "signature_b64": "2//AhShRc0POclG7RaSA/BLxO6ZiWjABZ6vtd4qFMaumfWm0XwNrXMJ9phXV1/XWF4kxiNAO/bMQUXMwRvKZCQ==",
+      "size_bytes": 89090552
+    },
+    {
+      "filename": "OmniMon-6.8.2-Linux.deb",
+      "platform": "linux",
+      "arch": "unknown",
+      "sha256": "ad5d9c7627f432b3a55279b0fe06dcdfca6d43584368fb2962d3196a6098eda3",
+      "signature_b64": "1PNyj5fnzONKX9aZjiIqD3jo7KrrEgqfTlotiZD5g/YmeMxL/BzqiUTC8uFjysmciBtFbJkK8Gg7BCP23DqZBg==",
+      "size_bytes": 5770234
+    },
+    {
+      "filename": "OmniMon-6.8.2-Linux.rpm",
+      "platform": "linux",
+      "arch": "unknown",
+      "sha256": "e7dd26a2fc659f019d411d47c1a026bdb6994d1c2c53dad07fb737f6b6c20b99",
+      "signature_b64": "hFBmbdCd/nFXARscqyoPMZLESAUyqagjT0JOEFIXubbxhsjzO+Wbqn7E4e6gC5WgPy8OkvcBSAtrryTz3ANZDA==",
+      "size_bytes": 5774519
+    },
+    {
+      "filename": "OmniMon-6.8.2-Windows.msi",
+      "platform": "windows",
+      "arch": "unknown",
+      "sha256": "ecc598ab2aec430e1d528f8ded69fd99f2c75848f288e8363b8206f71cbf39ab",
+      "signature_b64": "Me35bPIscNfCtFwIGKTmUiTmV9bADSdWqWkPnko0YdjZZHIaqvoBIQiGfitCyJVQru4HIOv2cCkvKQJAWomhCQ==",
+      "size_bytes": 4608000
+    },
+    {
+      "filename": "OmniMon-6.8.2-macOS-Universal.dmg",
+      "platform": "macos",
+      "arch": "universal",
+      "sha256": "e9df28b6e3b8f5810111d72133119b1c9571bb579f757b589ce171958fa10936",
+      "signature_b64": "WD/ul3kf+OMd96L8Qdaur3NOsSXxU2Vgana5A/SSNUS5obNkIU8PzuGjItIETn6bDL6aBGaX1aZ/jiNXk9ihDg==",
+      "size_bytes": 13579554
+    }
+  ],
+  "manifest_signature": "LF5cWMjp9yHQHqo8XDVR1iwxeVL50UG1Y/VUItMPFlZL3fCt2MhLxVG5fPo0lf7YyPu4hELfHRp26TFhwfa1Dw=="
+}
