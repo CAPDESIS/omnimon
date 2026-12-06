@@ -29,7 +29,7 @@ OmniMon is a cross-platform system monitor built with Rust, Tauri, and Svelte. I
 - **Real-time system monitoring** - CPU, memory, disk I/O, network throughput, and energy impact per process with 2-second refresh
 - **AI-powered optimization** - Prefer **OpenRouter** (Capdesis fleet product AI standard, incl. `openai/...` models); desktop also has optional BYO-key paths (Anthropic, Gemini, Ollama) that are not the fleet product standard
 - **Network intelligence** - Native packet capture (`pcap`/eBPF/Win32), connection analysis, DNS enrichment, and MITRE ATT&CK correlation
-- **Browser tab control** - List, close, and focus tabs across Chrome, Safari, Brave, Edge, Arc, and Firefox via CDP, AppleScript, and Windows UI Automation
+- **Browser tab control** - List, close, and focus tabs across Chrome, Safari, Brave, Edge, and Arc via CDP, AppleScript, and Windows UI Automation
 - **Security & compliance** - CVE auditing, NIST SP 800-53 heartbeats, AES-256-GCM audit helpers, Ed25519 release signing
 - **User profiles** - Preset configurations with customizable dashboard layouts, refresh intervals, and favorite processes
 - **SRE automations** - User-defined rules for alerts and auto-actions with native OS notifications
@@ -110,7 +110,7 @@ omnimon optimize --ai openrouter --target browsers # AI optimization
 omnimon network --top                             # Network throughput
 omnimon network --connections --filter tcp        # TCP connections
 omnimon network --alerts --watch                  # Live alert stream
-omnimon chat --ai openrouter "What is using the most RAM?"
+omnimon chat --ai openrouter "How can I reduce memory use in general?"
 omnimon security-scan --cve-db ./cves.json        # CVE audit
 omnimon rules list                                # Security rules
 omnimon release sign --version 6.8.1 ./omnimon    # Sign binary
