@@ -297,7 +297,7 @@ omnimon status                                     # Vista general del sistema
 omnimon status --format json                       # Salida estructurada
 omnimon optimize --ai openrouter --target browsers # Optimizacion con IA
 omnimon network --top                              # Throughput de red
-omnimon chat --ai openrouter "Que esta usando mas RAM?"
+omnimon chat --ai openrouter "Como puedo reducir el uso de memoria en general?"
 omnimon security-scan                              # Auditoria de seguridad
 omnimon doctor                                     # Diagnostico del sistema
 ```
