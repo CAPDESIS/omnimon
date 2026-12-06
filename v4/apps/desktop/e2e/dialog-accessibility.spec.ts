@@ -53,16 +53,16 @@ test.describe("diálogos y atajos de teclado", () => {
       await openSettingsModal(page);
       await page.keyboard.press("Backspace");
       await expect(page.getByRole("alertdialog")).toHaveCount(0);
-      await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible();
+      const settings = page.getByRole("dialog", { name: /Settings/i });
+      await expect(settings).toBeVisible();
 
-      const dimensions = await page.evaluate(() => {
-        const panel = document.querySelector<HTMLElement>(".ui-modal-panel");
-        const rect = panel?.getBoundingClientRect();
+      const dimensions = await settings.evaluate((panel) => {
+        const rect = panel.getBoundingClientRect();
         return {
           viewportWidth: window.innerWidth,
           documentWidth: document.documentElement.scrollWidth,
-          panelLeft: rect?.left ?? 0,
-          panelRight: rect?.right ?? 0,
+          panelLeft: rect.left,
+          panelRight: rect.right,
         };
       });
       expect(dimensions.documentWidth).toBeLessThanOrEqual(dimensions.viewportWidth);
