@@ -95,14 +95,32 @@ case "${1:-}" in
     python3 - "$MANIFEST" "$TMP_DIR/payload.bin" <<'PY'
 import json, sys
 manifest_path, payload_path = sys.argv[1], sys.argv[2]
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise SystemExit("duplicate manifest field")
+    return obj
+
 with open(manifest_path, encoding="utf-8") as f:
-    manifest = json.load(f)
-if set(manifest) != {"schema_version", "version", "date", "artifacts", "manifest_signature"}:
+    manifest = json.load(f, object_pairs_hook=unique_object)
+if not isinstance(manifest, dict) or set(manifest) != {"schema_version", "version", "date", "artifacts", "manifest_signature"}:
     raise SystemExit("unknown or missing manifest fields")
-if any(set(a) != {"filename", "platform", "arch", "sha256", "signature_b64", "size_bytes"} for a in manifest["artifacts"]):
-    raise SystemExit("unknown or missing artifact fields")
-if manifest.get("schema_version") != 2:
+if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 2:
     raise SystemExit("--manifest only signs schema_version 2 releases")
+if not all(isinstance(manifest[k], str) for k in ("version", "date", "manifest_signature")):
+    raise SystemExit("version, date and manifest_signature must be strings")
+if not isinstance(manifest["artifacts"], list):
+    raise SystemExit("artifacts must be an array")
+
+artifact_fields = ("filename", "platform", "arch", "sha256", "signature_b64")
+for artifact in manifest["artifacts"]:
+    if not isinstance(artifact, dict) or set(artifact) != set(artifact_fields) | {"size_bytes"}:
+        raise SystemExit("unknown or missing artifact fields")
+    if not all(isinstance(artifact[k], str) for k in artifact_fields):
+        raise SystemExit("artifact metadata fields must be strings")
+    size = artifact["size_bytes"]
+    if type(size) is not int or not 0 <= size < 2**64:
+        raise SystemExit("size_bytes must be an unsigned 64-bit integer")
 payload = bytearray(b"omnimon-manifest:v2\n")
 def field(value):
     value = str(value).encode("utf-8")
@@ -111,7 +129,7 @@ field(manifest["version"])
 field(manifest["date"])
 field(len(manifest["artifacts"]))
 for a in manifest["artifacts"]:
-    for key in ("filename", "platform", "arch", "sha256", "signature_b64", "size_bytes"):
+    for key in (*artifact_fields, "size_bytes"):
         field(a[key])
 with open(payload_path, "wb") as f:
     f.write(payload)
