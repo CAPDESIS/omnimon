@@ -87,7 +87,7 @@ artefacto y tamaño. Rust y `scripts/sign-release.sh` codifican esos campos con
 longitud UTF-8 en bytes (`longitud#valor`) y en un orden fijo, para producir los
 mismos bytes sin ambigüedad. Los manifiestos históricos sin `schema_version`
 se interpretan explícitamente como versión 1 y se verifican con el payload
-histórico; `schema_version` desconocido se rechaza.
+histórico; `schema_version` desconocido y campos adicionales se rechazan. En v1 `platform` y `arch` no están firmados y no deben considerarse autenticados.
 
 ### Verificar manifiesto
 
