@@ -58,10 +58,10 @@ Genera `<archivo>.sig.json` con la estructura:
 ### Verificar un artefacto
 
 ```bash
-# Usando la pubkey embebida en el .sig.json
+# Usando la clave pública de release fijada en OmniMon
 omnimon release verify ./omnimon --sig ./omnimon.sig.json
 
-# Usando una pubkey específica (más seguro)
+# Usando una clave pública Ed25519 obtenida de una fuente de confianza
 omnimon release verify ./omnimon --sig ./omnimon.sig.json --pubkey "base64pubkey..."
 ```
 
@@ -84,6 +84,9 @@ individualmente y con una firma global del manifiesto.
 ### Verificar manifiesto
 
 ```bash
+omnimon release verify-manifest releases.json
+
+# Para una clave pública de confianza distinta de la fijada en OmniMon:
 omnimon release verify-manifest releases.json --pubkey "base64pubkey..."
 ```
 
