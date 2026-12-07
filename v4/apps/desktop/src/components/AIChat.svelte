@@ -199,6 +199,9 @@
     }
 
     const token = ++requestToken;
+    pendingAction = null;
+    pendingTabs = [];
+    pendingTabsLoading = false;
 
     if (detectPromptInjection(trimmed)) {
       console.warn("[AIChat] Blocked prompt injection attempt");
@@ -259,7 +262,7 @@
           pendingAction = { tool: result.tool, details: result.details, result };
           // Load tabs for selection UI
           if (result.tool === "close_tabs") {
-            loadPendingTabs(result.details);
+            loadPendingTabs(result.details, token);
           }
         } else {
           messages = [
@@ -474,11 +477,12 @@
     }
   }
 
-  async function loadPendingTabs(details: string) {
+  async function loadPendingTabs(details: string, token: number) {
     pendingTabsLoading = true;
     pendingTabs = [];
     try {
       const allTabs = await ipcGetBrowserTabs();
+      if (token !== requestToken) return;
       const isExcept = details.startsWith("close_tabs_except:");
       const raw = details.replace(/^close_tabs(_except)?:/, "").trim();
       const patterns = raw.split("|").map(p => p.trim().toLowerCase());
@@ -511,9 +515,9 @@
         selected: true,
       }));
     } catch {
-      pendingTabs = [];
+      if (token === requestToken) pendingTabs = [];
     } finally {
-      pendingTabsLoading = false;
+      if (token === requestToken) pendingTabsLoading = false;
     }
   }
 
@@ -631,6 +635,8 @@
 
   function rejectAction() {
     if (!pendingAction || confirmingActionLock) return;
+    requestToken++;
+    pendingTabsLoading = false;
     messages = [
       ...messages,
       { role: "system", text: t("aiChat.cancelled") },
@@ -649,8 +655,14 @@
   }
 
   function clearChat() {
+    requestToken++;
+    loading = false;
+    streamingMessage = "";
     messages = [];
     input = "";
+    pendingAction = null;
+    pendingTabs = [];
+    pendingTabsLoading = false;
   }
 
   function retryMessage(text: string) {
@@ -690,7 +702,7 @@
     <InfoPopover label={t("aiChat.title")} content={t("aiChat.helpTooltip")} />
     <span class="chat-provider">{get(aiProviderConfig).provider}</span>
     {#if messages.length > 0}
-      <Button class="clear-btn" variant="ghost" size="sm" onclick={clearChat}>{t("common.clear")}</Button>
+      <Button class="clear-btn" variant="ghost" size="sm" onclick={clearChat} disabled={confirmingAction}>{t("common.clear")}</Button>
     {/if}
   </div>
 

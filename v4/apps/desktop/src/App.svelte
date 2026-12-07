@@ -84,10 +84,11 @@
   import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache } from "./lib/ipc";
   import { resolveConfirmDialog } from "./lib/confirm";
   import { listen } from "@tauri-apps/api/event";
-  import { t, locale, initI18n } from "./lib/i18n";
+  import { t, locale, initI18n, resolvedLocale } from "./lib/i18n";
   import { focusNetworkRequest, inspectProcessRequest, askAiRequest, closeModalsEpoch } from "./stores/uiActions";
   import type { LocaleCode } from "./lib/i18n";
   import { focusFirstFocusable, trapFocus, rememberActiveElement, restoreFocus } from "./lib/focusTrap";
+  import { shouldKillSelectedFromKeydown } from "./lib/keyboardShortcuts";
 
   let detailProcess: ProcessEntry | null = $state(null);
   let searchInput: HTMLInputElement | undefined = $state();
@@ -376,6 +377,10 @@
   });
 
   $effect(() => {
+    document.documentElement.lang = $resolvedLocale;
+  });
+
+  $effect(() => {
     if (showSettings) {
       settingsReturnFocusEl = rememberActiveElement();
       loadCloudSync();
@@ -609,7 +614,7 @@
         return;
       }
     }
-    if ((e.key === "Delete" || e.key === "Backspace") && !inInput) {
+    if (!inInput && shouldKillSelectedFromKeydown(e)) {
       e.preventDefault();
       killSelected();
       return;

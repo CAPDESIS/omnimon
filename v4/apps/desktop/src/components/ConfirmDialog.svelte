@@ -1,12 +1,15 @@
 <script lang="ts">
   import { confirmDialogState, resolveConfirmDialog } from "../lib/confirm";
   import { t } from "../lib/i18n";
+  import { rememberActiveElement, restoreFocus } from "../lib/focusTrap";
   import Button from "./Button.svelte";
   import ModalShell from "./ModalShell.svelte";
   import { fade, scale } from "svelte/transition";
   import { fadeConfig, scaleConfig } from "../lib/transitions";
 
   let dialogEl = $state<HTMLDivElement | undefined>();
+  let returnFocusEl: HTMLElement | null = null;
+  let wasOpen = false;
 
   const hasItems = $derived($confirmDialogState.items.length > 0);
   const hasAskAi = $derived(!!$confirmDialogState.onAskAi);
@@ -21,22 +24,17 @@
   }
 
   $effect(() => {
-    if ($confirmDialogState.open && dialogEl) {
-      const btn = dialogEl.querySelector<HTMLButtonElement>(".ui-button--primary");
+    if ($confirmDialogState.open && dialogEl && !wasOpen) {
+      wasOpen = true;
+      returnFocusEl = rememberActiveElement();
+      const btn = dialogEl.querySelector<HTMLButtonElement>(".ui-button--secondary");
       btn?.focus();
+    } else if (!$confirmDialogState.open && wasOpen) {
+      wasOpen = false;
+      restoreFocus(returnFocusEl);
+      returnFocusEl = null;
     }
   });
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (!$confirmDialogState.open) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      resolveConfirmDialog(false);
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      resolveConfirmDialog(true);
-    }
-  }
 
   function handleBackdropClick(e: MouseEvent) {
     if (e.target === e.currentTarget) {
@@ -44,8 +42,6 @@
     }
   }
 </script>
-
-<svelte:window onkeydown={handleKeydown} />
 
 {#if $confirmDialogState.open}
   <div transition:fade={fadeConfig}>

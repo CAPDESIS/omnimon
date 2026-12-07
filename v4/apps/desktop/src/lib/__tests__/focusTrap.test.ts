@@ -13,7 +13,7 @@ function buildContainer(): HTMLDivElement {
   const first = document.createElement("button");
   first.textContent = "first";
   const hidden = document.createElement("button");
-  hidden.setAttribute("aria-hidden", "true");
+    hidden.style.display = "none";
   const disabled = document.createElement("button");
   disabled.setAttribute("disabled", "true");
   const last = document.createElement("button");
@@ -32,6 +32,10 @@ describe("focusTrap", () => {
     expect(focusables).toHaveLength(2);
     expect(focusables[0].textContent).toBe("first");
     expect(focusables[1].textContent).toBe("last");
+    const ariaHidden = document.createElement("button");
+    ariaHidden.setAttribute("aria-hidden", "true");
+    container.append(ariaHidden);
+    expect(getFocusableElements(container)).toHaveLength(2);
     container.remove();
   });
 
@@ -83,5 +87,21 @@ describe("focusTrap", () => {
     expect(document.activeElement).toBe(last);
 
     container.remove();
+  });
+
+  it("devuelve el foco al modal si Tab inicia fuera de él", () => {
+    const container = buildContainer();
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    const event = new KeyboardEvent("keydown", { key: "Tab" });
+    Object.defineProperty(event, "preventDefault", { value: vi.fn() });
+
+    trapFocus(event, container);
+
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(document.activeElement).toBe(getFocusableElements(container)[0]);
+    container.remove();
+    outside.remove();
   });
 });
