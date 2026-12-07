@@ -1,6 +1,6 @@
 import { test, expect } from "./fixtures";
 
-import { disableGrouping, gotoApp, openSettingsModal } from "./helpers";
+import { disableGrouping, gotoApp } from "./helpers";
 
 test.describe("diálogos y atajos de teclado", () => {
   test("confirma con el botón enfocado, cancela con No y restaura el foco", async ({ page }) => {
@@ -50,7 +50,13 @@ test.describe("diálogos y atajos de teclado", () => {
 
     for (const width of [360, 390, 768, 1280, 1440]) {
       await page.setViewportSize({ width, height: 740 });
-      await openSettingsModal(page);
+      // The toolbar button ignores clicks for its 500 ms action cooldown, so a
+      // reopen right after Escape can be swallowed: retry the click until the
+      // dialog is actually there instead of sleeping.
+      await expect(async () => {
+        await page.locator('button[title="AI Settings"], button[title="Ajustes de IA"]').first().click();
+        await expect(page.getByRole("dialog", { name: /Settings|Ajustes/i })).toBeVisible({ timeout: 1_000 });
+      }).toPass({ timeout: 10_000 });
       await page.keyboard.press("Backspace");
       await expect(page.getByRole("alertdialog")).toHaveCount(0);
       const settings = page.getByRole("dialog", { name: /Settings/i });

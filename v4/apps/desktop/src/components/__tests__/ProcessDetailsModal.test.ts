@@ -370,16 +370,33 @@ describe("focus trap", () => {
 
   it("does not wrap focus when tabbing from non-edge position", async () => {
     render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn() } });
-    const modal = screen.getByRole("dialog") as HTMLDivElement;
     const dialog = screen.getByRole("dialog");
-    const first = document.createElement("button");
-    const last = document.createElement("button");
-    modal.append(first, last);
-    first.focus();
-    vi.spyOn(modal, "querySelectorAll").mockReturnValue([first, last] as unknown as NodeListOf<HTMLElement>);
+    // The trap container is the content div inside the panel; add one extra
+    // focusable so a real middle element exists.
+    const content = dialog.querySelector(".header")!.parentElement!;
+    content.append(document.createElement("button"));
+    const focusables = getFocusableElements(content);
+    expect(focusables.length).toBeGreaterThan(2);
+    const middle = focusables[1];
 
+    middle.focus();
+    await fireEvent.keyDown(middle, { key: "Tab" });
+    expect(document.activeElement).toBe(middle);
+  });
+
+  it("pulls focus back to the first focusable when it sits outside the modal content", async () => {
+    render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn() } });
+    const dialog = screen.getByRole("dialog");
+    const focusables = getFocusableElements(dialog);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+
+    await fireEvent.keyDown(outside, { key: "Tab", bubbles: true });
     await fireEvent.keyDown(dialog, { key: "Tab" });
-    expect(document.activeElement).toBe(first);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(focusables[0]);
+    outside.remove();
   });
 
   it("wraps Tab from last focusable back to first", async () => {
