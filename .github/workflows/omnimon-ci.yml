@@ -791,6 +791,7 @@ jobs:
           if not artifacts:
               raise SystemExit("no signed artifacts to manifest")
           manifest = {
+              "schema_version": 2,
               "version": version,
               "date": date,
               "artifacts": artifacts,

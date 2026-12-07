@@ -237,31 +237,17 @@ class SigningScriptTests(unittest.TestCase):
         self.assertEqual(sign.returncode, 0, sign.stderr)
         sig = json.loads(Path(str(self.artifact) + ".sig.json").read_text())
         manifest = self.tmp / "releases.json"
-        manifest.write_text(json.dumps({
-            "version": "6.8.0",
-            "date": "2026-10-20",
-            "artifacts": [{
-                "filename": self.artifact.name,
-                "platform": "linux",
-                "arch": "unknown",
-                "sha256": sig["sha256"],
-                "signature_b64": sig["signature_b64"],
-                "size_bytes": self.artifact.stat().st_size,
-            }],
-            "manifest_signature": "",
-        }))
+        fixtures = Path(__file__).resolve().parents[1] / "v4/crates/core/tests/fixtures"
+        manifest.write_bytes((fixtures / "manifest-v2.json").read_bytes())
         result = run_sign(["--manifest", str(manifest)], {**self.env, "ED25519_SIGNING_KEY": self.seed}, self.tmp)
         self.assertEqual(result.returncode, 0, result.stderr)
         signed = json.loads(manifest.read_text())
         self.assertNotEqual(signed["manifest_signature"], "")
         self.assertNotIn("GENERATED_BY_CI", signed["manifest_signature"])
 
-        # Payload layout of crypto::manifest_signing_payload.
-        a = signed["artifacts"][0]
-        payload = f"omnimon-manifest:{signed['version']}:{signed['date']}\n" \
-                  f"{a['filename']}:{a['sha256']}:{a['signature_b64']}:{a['size_bytes']}"
+        # Verify the shell signature against bytes shared with the Rust test.
         payload_file = self.tmp / "payload.bin"
-        payload_file.write_bytes(payload.encode())
+        payload_file.write_bytes((fixtures / "manifest-v2.payload").read_bytes())
         sig_file = self.tmp / "manifest.sig"
         sig_file.write_bytes(base64.b64decode(signed["manifest_signature"]))
         pub_pem = self.tmp / "pinned.pem"

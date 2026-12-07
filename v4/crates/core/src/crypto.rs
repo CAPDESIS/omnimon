@@ -276,14 +276,22 @@ pub fn verify_update(
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReleaseManifest {
+    #[serde(default = "legacy_manifest_version")]
+    pub schema_version: u32,
     pub version: String,
     pub date: String,
     pub artifacts: Vec<ReleaseArtifact>,
     pub manifest_signature: String,
 }
 
+fn legacy_manifest_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReleaseArtifact {
     pub filename: String,
     pub platform: String,
@@ -295,8 +303,12 @@ pub struct ReleaseArtifact {
 
 /// Builds the canonical bytes used for signing a [`ReleaseManifest`].
 /// The signature covers version + date + every artifact hash/signature so that
-/// any modification to the manifest is detectable.
-fn manifest_signing_payload(version: &str, date: &str, artifacts: &[ReleaseArtifact]) -> Vec<u8> {
+/// signed field modifications are detectable; v1 does not cover platform or arch.
+fn legacy_manifest_signing_payload(
+    version: &str,
+    date: &str,
+    artifacts: &[ReleaseArtifact],
+) -> Vec<u8> {
     let mut payload = format!("omnimon-manifest:{}:{}", version, date);
     for a in artifacts {
         payload.push_str(&format!(
@@ -307,6 +319,33 @@ fn manifest_signing_payload(version: &str, date: &str, artifacts: &[ReleaseArtif
     payload.into_bytes()
 }
 
+/// V2 uses UTF-8 byte-length-prefixed fields, so delimiters in metadata cannot
+/// create ambiguous encodings. Field order is part of the format contract.
+pub fn manifest_v2_signing_payload(
+    version: &str,
+    date: &str,
+    artifacts: &[ReleaseArtifact],
+) -> Vec<u8> {
+    let mut out = b"omnimon-manifest:v2\n".to_vec();
+    fn field(out: &mut Vec<u8>, value: &str) {
+        out.extend_from_slice(value.len().to_string().as_bytes());
+        out.push(b'#');
+        out.extend_from_slice(value.as_bytes());
+    }
+    field(&mut out, version);
+    field(&mut out, date);
+    field(&mut out, &artifacts.len().to_string());
+    for a in artifacts {
+        field(&mut out, &a.filename);
+        field(&mut out, &a.platform);
+        field(&mut out, &a.arch);
+        field(&mut out, &a.sha256);
+        field(&mut out, &a.signature_b64);
+        field(&mut out, &a.size_bytes.to_string());
+    }
+    out
+}
+
 /// Creates a [`ReleaseManifest`] from a list of artifacts, signing the whole
 /// manifest with the provided Ed25519 key.
 pub fn build_release_manifest(
@@ -315,9 +354,10 @@ pub fn build_release_manifest(
     date: &str,
     artifacts: Vec<ReleaseArtifact>,
 ) -> ReleaseManifest {
-    let payload = manifest_signing_payload(version, date, &artifacts);
+    let payload = manifest_v2_signing_payload(version, date, &artifacts);
     let sig = signing_key.sign(&payload);
     ReleaseManifest {
+        schema_version: 2,
         version: version.to_string(),
         date: date.to_string(),
         artifacts,
@@ -330,7 +370,13 @@ pub fn verify_release_manifest(
     manifest: &ReleaseManifest,
     trusted_public_key: &VerifyingKey,
 ) -> Result<(), String> {
-    let payload = manifest_signing_payload(&manifest.version, &manifest.date, &manifest.artifacts);
+    let payload = match manifest.schema_version {
+        1 => {
+            legacy_manifest_signing_payload(&manifest.version, &manifest.date, &manifest.artifacts)
+        }
+        2 => manifest_v2_signing_payload(&manifest.version, &manifest.date, &manifest.artifacts),
+        n => return Err(format!("unsupported release manifest schema_version: {n}")),
+    };
     let sig_bytes = STANDARD
         .decode(&manifest.manifest_signature)
         .map_err(|e| format!("invalid manifest signature base64: {e}"))?;
@@ -734,6 +780,28 @@ mod tests {
     // --- Release Manifest Tests ---
 
     #[test]
+    fn shared_manifest_vector_and_published_release() {
+        let fixture: ReleaseManifest =
+            serde_json::from_str(include_str!("../tests/fixtures/manifest-v2.json")).unwrap();
+        let payload =
+            manifest_v2_signing_payload(&fixture.version, &fixture.date, &fixture.artifacts);
+        assert_eq!(
+            payload.as_slice(),
+            include_bytes!("../tests/fixtures/manifest-v2.payload")
+        );
+        let published: ReleaseManifest =
+            serde_json::from_str(include_str!("../tests/fixtures/releases-6.8.2.json")).unwrap();
+        let key = import_public_key(RELEASE_SIGNING_PUBLIC_KEY_B64.trim()).unwrap();
+        assert!(verify_release_manifest(&published, &key).is_ok());
+        let mut value = serde_json::to_value(&fixture).unwrap();
+        value["extra"] = json!(1);
+        assert!(serde_json::from_value::<ReleaseManifest>(value).is_err());
+        let mut value = serde_json::to_value(&fixture).unwrap();
+        value["artifacts"][0]["extra"] = json!(1);
+        assert!(serde_json::from_value::<ReleaseManifest>(value).is_err());
+    }
+
+    #[test]
     fn build_and_verify_manifest() {
         let (signing_key, verifying_key) = generate_ed25519_keypair();
         let data1 = b"binary-linux";
@@ -749,6 +817,58 @@ mod tests {
         assert_eq!(manifest.artifacts.len(), 2);
 
         assert!(verify_release_manifest(&manifest, &verifying_key).is_ok());
+    }
+
+    #[test]
+    fn manifest_v2_covers_platform_and_arch_and_legacy_v1_remains_verifiable() {
+        let (signing_key, verifying_key) = generate_ed25519_keypair();
+        let artifact = sign_artifact(&signing_key, b"binary", "file-ü", "linux", "x86_64");
+        let manifest = build_release_manifest(&signing_key, "6.8.3", "2026-12-06", vec![artifact]);
+        assert_eq!(manifest.schema_version, 2);
+        assert!(verify_release_manifest(&manifest, &verifying_key).is_ok());
+
+        let mut changed = manifest.clone();
+        changed.artifacts[0].platform = "windows".into();
+        assert!(verify_release_manifest(&changed, &verifying_key).is_err());
+        let mut changed = manifest.clone();
+        changed.artifacts[0].arch = "aarch64".into();
+        assert!(verify_release_manifest(&changed, &verifying_key).is_err());
+        let mut changed = manifest.clone();
+        changed.artifacts[0].size_bytes += 1;
+        assert!(verify_release_manifest(&changed, &verifying_key).is_err());
+        let mut changed = manifest.clone();
+        changed.version = "6.8.4".into();
+        assert!(verify_release_manifest(&changed, &verifying_key).is_err());
+        for field in ["date", "filename", "sha256", "signature_b64"] {
+            let mut changed = manifest.clone();
+            match field {
+                "date" => changed.date.push('x'),
+                "filename" => changed.artifacts[0].filename.push('x'),
+                "sha256" => changed.artifacts[0].sha256.push('x'),
+                "signature_b64" => changed.artifacts[0].signature_b64.push('x'),
+                _ => unreachable!(),
+            }
+            assert!(
+                verify_release_manifest(&changed, &verifying_key).is_err(),
+                "{field}"
+            );
+        }
+        let mut changed = manifest.clone();
+        changed.schema_version = 3;
+        assert!(verify_release_manifest(&changed, &verifying_key)
+            .unwrap_err()
+            .contains("unsupported release manifest schema_version"));
+
+        // Historical releases omitted schema_version and signed this exact v1 payload.
+        let legacy_artifact = manifest.artifacts.clone();
+        let payload = legacy_manifest_signing_payload("6.8.2", "2026-11-05", &legacy_artifact);
+        let legacy_json = serde_json::json!({
+            "version": "6.8.2", "date": "2026-11-05", "artifacts": legacy_artifact,
+            "manifest_signature": STANDARD.encode(signing_key.sign(&payload).to_bytes())
+        });
+        let legacy: ReleaseManifest = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.schema_version, 1);
+        assert!(verify_release_manifest(&legacy, &verifying_key).is_ok());
     }
 
     #[test]
