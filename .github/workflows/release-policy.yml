@@ -5,8 +5,8 @@ on:
 
   schedule:
     # Local-first policy: PR/push validation runs on the developer machine.
-    # Remote CI is manual or staggered daily to avoid runner bottlenecks.
-    - cron: '13 12 * * *'
+    # Remote CI is manual or weekly Sunday to avoid runner bottlenecks.
+    - cron: '13 12 * * 0'
 
 permissions:
   contents: read
