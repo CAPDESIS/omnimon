@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { tick } from "svelte";
 import AIChat from "../AIChat.svelte";
 import type { ToolResult } from "../../lib/types";
 import type { ChatResponse, ProcessEntry } from "../../lib/types";
@@ -556,6 +557,73 @@ describe("AIChat", () => {
       expect(screen.getByText(/Closed 1 tab\(s\)/i)).toBeInTheDocument();
       expect(mockToast.success).toHaveBeenCalledWith("Action", "Closed 1 tab(s)");
     });
+  });
+
+  it("descarta la lista de pestañas tardía después de Clear", async () => {
+    const oldTab = { id: "old", title: "Old tab", url: "https://old.example", browser: "Chrome" };
+    const newTab = { id: "new", title: "New tab", url: "https://new.example", browser: "Chrome" };
+    const oldTabs = deferred<typeof oldTab[]>();
+    mockGetBrowserTabs
+      .mockReturnValueOnce(oldTabs.promise)
+      .mockResolvedValueOnce([newTab]);
+    mockAiChat
+      .mockResolvedValueOnce({
+        reply: "I can close the old tab.",
+        tool_call: { tool: "close_tabs", success: true, details: "close_tabs:old" },
+      })
+      .mockResolvedValueOnce({
+        reply: "I can close the new tab.",
+        tool_call: { tool: "close_tabs", success: true, details: "close_tabs:new" },
+      });
+    mockCloseBrowserTab.mockResolvedValueOnce(true);
+
+    render(AIChat);
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Close old tabs" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(mockGetBrowserTabs).toHaveBeenCalledTimes(1));
+    await fireEvent.click(screen.getByText("Clear"));
+    await fireEvent.input(input, { target: { value: "Close new tabs" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await screen.findByText(newTab.url);
+
+    oldTabs.resolve([oldTab]);
+    await oldTabs.promise;
+    await tick();
+
+    expect(screen.queryByText(oldTab.url)).not.toBeInTheDocument();
+    expect(screen.getByText(newTab.url)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: /Confirm/i }));
+    await waitFor(() => {
+      expect(mockCloseBrowserTab).toHaveBeenCalledTimes(1);
+      expect(mockCloseBrowserTab).toHaveBeenCalledWith(newTab.id, newTab.url, newTab.browser);
+      expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it("limpia una acción pendiente al usar Clear y enviar otro mensaje", async () => {
+    mockAiChat
+      .mockResolvedValueOnce({
+        reply: "I can stop Chrome.",
+        tool_call: { tool: "kill_process", success: true, details: "kill_process:101" },
+      })
+      .mockResolvedValueOnce({ reply: "Fresh answer", tool_call: null });
+
+    render(AIChat);
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Stop Chrome" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(screen.getByText(/Pending action/i)).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByText("Clear"));
+    // The message list leaves with a 200 ms slide outro, so wait for it to unmount.
+    await waitFor(() => expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument());
+    expect(mockKillProcess).not.toHaveBeenCalled();
+
+    await fireEvent.input(input, { target: { value: "What is new?" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(screen.getByText("Fresh answer")).toBeInTheDocument());
+    expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument();
   });
 
   it("confirma close_tabs_except y deja abiertas solo coincidencias", async () => {

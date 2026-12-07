@@ -21,10 +21,10 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `omnimon status [--format text|json]` | Show current system state and top processes | `omnimon status --format json` |
 | `omnimon kill <PID>` | Kill one process safely by PID | `omnimon kill 4242` |
 | `omnimon optimize --ai <provider> [--target <profile>]` | Ask an AI provider for process optimization suggestions | `omnimon optimize --ai openai --target browsers` |
-| `omnimon tabs list` | List open browser tabs | `omnimon tabs list` |
+| `omnimon tabs list` | List tabs in Chrome, Safari, Brave, Edge, and Arc; Firefox tab management is unsupported | `omnimon tabs list` |
 | `omnimon tabs close --browser <BROWSER> [--id <ID>] [--url <URL>]` | Close one browser tab | `omnimon tabs close --browser Chrome --url "https://example.com"` |
 | `omnimon tabs focus --browser <BROWSER> [--id <ID>] [--url <URL>]` | Focus one browser tab | `omnimon tabs focus --browser Arc --url "https://github.com"` |
-| `omnimon chat --ai <provider> <prompt>` | Send free-form context to the AI assistant | `omnimon chat --ai gemini "What is using the most RAM?"` |
+| `omnimon chat --ai <provider> <prompt>` | Send the prompt text to the AI provider (no live system state is attached) | `omnimon chat --ai gemini "How can I reduce memory use in general?"` |
 | `omnimon apikey --ai <provider> <key>` | Validate and save an AI API key | `omnimon apikey --ai anthropic "sk-ant-..."` |
 | `omnimon settings get` | Read saved settings | `omnimon settings get` |
 | `omnimon settings set <key> <value>` | Update one setting | `omnimon settings set idle-threshold 2.5` |

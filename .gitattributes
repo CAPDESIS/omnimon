@@ -5,3 +5,6 @@ v4/apps/desktop/dist/** linguist-generated
 
 # Lock files
 *.lock linguist-generated
+
+# This fixture is compared byte-for-byte with the signed manifest payload.
+/v4/crates/core/tests/fixtures/manifest-v2.payload -text

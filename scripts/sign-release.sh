@@ -91,17 +91,48 @@ case "${1:-}" in
     MANIFEST="$2"
     [ -f "$MANIFEST" ] || die "manifest not found: $MANIFEST"
     load_signing_key
-    # Same payload as crypto::manifest_signing_payload in v4/crates/core/src/crypto.rs.
+    # Same length-prefixed v2 payload as crypto.rs. Lengths count UTF-8 bytes.
     python3 - "$MANIFEST" "$TMP_DIR/payload.bin" <<'PY'
 import json, sys
 manifest_path, payload_path = sys.argv[1], sys.argv[2]
-with open(manifest_path) as f:
-    manifest = json.load(f)
-payload = f"omnimon-manifest:{manifest['version']}:{manifest['date']}"
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise SystemExit("duplicate manifest field")
+    return obj
+
+with open(manifest_path, encoding="utf-8") as f:
+    manifest = json.load(f, object_pairs_hook=unique_object)
+if not isinstance(manifest, dict) or set(manifest) != {"schema_version", "version", "date", "artifacts", "manifest_signature"}:
+    raise SystemExit("unknown or missing manifest fields")
+if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 2:
+    raise SystemExit("--manifest only signs schema_version 2 releases")
+if not all(isinstance(manifest[k], str) for k in ("version", "date", "manifest_signature")):
+    raise SystemExit("version, date and manifest_signature must be strings")
+if not isinstance(manifest["artifacts"], list):
+    raise SystemExit("artifacts must be an array")
+
+artifact_fields = ("filename", "platform", "arch", "sha256", "signature_b64")
+for artifact in manifest["artifacts"]:
+    if not isinstance(artifact, dict) or set(artifact) != set(artifact_fields) | {"size_bytes"}:
+        raise SystemExit("unknown or missing artifact fields")
+    if not all(isinstance(artifact[k], str) for k in artifact_fields):
+        raise SystemExit("artifact metadata fields must be strings")
+    size = artifact["size_bytes"]
+    if type(size) is not int or not 0 <= size < 2**64:
+        raise SystemExit("size_bytes must be an unsigned 64-bit integer")
+payload = bytearray(b"omnimon-manifest:v2\n")
+def field(value):
+    value = str(value).encode("utf-8")
+    payload.extend(str(len(value)).encode("ascii") + b"#" + value)
+field(manifest["version"])
+field(manifest["date"])
+field(len(manifest["artifacts"]))
 for a in manifest["artifacts"]:
-    payload += f"\n{a['filename']}:{a['sha256']}:{a['signature_b64']}:{a['size_bytes']}"
+    for key in (*artifact_fields, "size_bytes"):
+        field(a[key])
 with open(payload_path, "wb") as f:
-    f.write(payload.encode("utf-8"))
+    f.write(payload)
 PY
     openssl pkeyutl -sign -inkey "$TMP_DIR/key.pem" -rawin -in "$TMP_DIR/payload.bin" -out "$TMP_DIR/manifest.sig"
     openssl pkeyutl -verify -pubin -inkey "$TMP_DIR/pub.pem" -rawin -in "$TMP_DIR/payload.bin" -sigfile "$TMP_DIR/manifest.sig" >/dev/null \
