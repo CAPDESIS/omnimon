@@ -103,7 +103,7 @@ describe("ConfirmDialog", () => {
 
     expect(document.activeElement).toBe(screen.getByText("No").closest("button"));
     await fireEvent.click(screen.getByText("No"));
-    mockConfirmDialogState.set({ open: false, message: "", items: [], resolve: null });
+    mockConfirmDialogState.set({ open: false, message: "", items: [], resolve: null, onAskAi: undefined });
     await tick();
     expect(document.activeElement).toBe(opener);
     unmount();
@@ -131,6 +131,7 @@ describe("ConfirmDialog", () => {
         { label: "Firefox", detail: "PID 5678 · 3.1% CPU · 200 MB", icon: null },
       ],
       resolve: null,
+      onAskAi: undefined,
     });
 
     render(ConfirmDialog);

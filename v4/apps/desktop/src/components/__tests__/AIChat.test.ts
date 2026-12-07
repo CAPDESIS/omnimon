@@ -616,7 +616,8 @@ describe("AIChat", () => {
     await waitFor(() => expect(screen.getByText(/Pending action/i)).toBeInTheDocument());
 
     await fireEvent.click(screen.getByText("Clear"));
-    expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument();
+    // The message list leaves with a 200 ms slide outro, so wait for it to unmount.
+    await waitFor(() => expect(screen.queryByText(/Pending action/i)).not.toBeInTheDocument());
     expect(mockKillProcess).not.toHaveBeenCalled();
 
     await fireEvent.input(input, { target: { value: "What is new?" } });
