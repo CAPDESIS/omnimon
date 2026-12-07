@@ -58,10 +58,10 @@ Genera `<archivo>.sig.json` con la estructura:
 ### Verificar un artefacto
 
 ```bash
-# Usando la pubkey embebida en el .sig.json
+# Usando la clave pública de release fijada en OmniMon
 omnimon release verify ./omnimon --sig ./omnimon.sig.json
 
-# Usando una pubkey específica (más seguro)
+# Usando una clave pública Ed25519 obtenida de una fuente de confianza
 omnimon release verify ./omnimon --sig ./omnimon.sig.json --pubkey "base64pubkey..."
 ```
 
@@ -84,6 +84,7 @@ individualmente y con una firma global del manifiesto.
 ### Verificar manifiesto
 
 ```bash
+# Pasa una clave pública Ed25519 de release obtenida de una fuente de confianza.
 omnimon release verify-manifest releases.json --pubkey "base64pubkey..."
 ```
 
@@ -91,9 +92,11 @@ omnimon release verify-manifest releases.json --pubkey "base64pubkey..."
 
 | Componente | Ubicación | Acceso |
 |------------|-----------|--------|
-| Clave privada (desarrollo) | OS Keyring (`omnimon_release/ed25519_signing_key`) | Solo el usuario local |
-| Clave privada (CI) | GitHub Secret `ED25519_SIGNING_KEY` (base64) | Solo CI runners |
-| Clave pública | `tauri.conf.json` → `plugins.updater.pubkey` | Embebida en el binario |
+| Tauri Updater: clave privada | GitHub Secret `TAURI_SIGNING_PRIVATE_KEY` (clave minisign generada por Tauri; no PEM) | Solo CI runners |
+| Tauri Updater: clave pública | `v4/apps/desktop/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (minisign) | Embebida en la configuración de la app |
+| Artefactos de release: clave privada (desarrollo) | OS Keyring (`omnimon_release/ed25519_signing_key`) | Solo el usuario local |
+| Artefactos de release: clave privada (CI) | GitHub Secret `ED25519_SIGNING_KEY` (base64) | Solo CI runners |
+| Artefactos de release: clave pública | `v4/crates/core/src/release-signing.pub` (base64 de 32 bytes Ed25519) | Fijada en el código de `core` (`RELEASE_SIGNING_PUBLIC_KEY_B64`), no en `tauri.conf.json` |
 
 ## Integración CI/CD
 
@@ -156,8 +159,10 @@ El workflow `.github/workflows/omnimon-ci.yml` referencia estos secrets en:
 
 #### 4. Rotación de claves
 
-- Para rotar: generar nuevo keypair, actualizar `pubkey` en `tauri.conf.json`,
-  actualizar el secret correspondiente en GitHub
+- Las claves son independientes: rotar la clave del updater requiere actualizar
+  `TAURI_SIGNING_PRIVATE_KEY` y `plugins.updater.pubkey`; rotar la clave de
+  artefactos requiere actualizar `ED25519_SIGNING_KEY` y el pin
+  `v4/crates/core/src/release-signing.pub` en el código.
 - Los usuarios con versiones antiguas recibirán error de verificación de firma
   y deberán descargar manualmente la nueva versión
 - Documentar la rotación en el changelog del release

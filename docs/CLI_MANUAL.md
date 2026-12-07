@@ -62,7 +62,7 @@ omnimon optimize --ai openrouter --target all
 
 ### 4. `tabs`
 
-Manage browser tabs across Chrome, Safari, Brave, Edge, Arc, and Firefox.
+Manage browser tabs across Chrome, Safari, Brave, Edge, and Arc. Firefox process detection does not provide tab management.
 
 **Subcommands:**
 - `list` — List all open browser tabs.
@@ -78,7 +78,7 @@ omnimon tabs focus --browser Arc --url "https://github.com"
 
 ### 5. `chat`
 
-Send a prompt to the AI assistant with live system context.
+Send a prompt to the AI provider. The CLI sends your prompt as text and does not attach live process or browser-tab state.
 
 ```bash
 omnimon chat --ai <PROVIDER> <PROMPT>
@@ -87,7 +87,7 @@ omnimon chat --ai <PROVIDER> <PROMPT>
 **Examples:**
 ```bash
 omnimon chat --ai anthropic "How do I clear my DNS cache?"
-omnimon chat --ai openrouter "What is using the most RAM?"
+omnimon chat --ai openrouter "How can I reduce memory use in general?"
 ```
 
 ### 6. `apikey`

@@ -134,7 +134,9 @@ jobs:
         run: python3 -c "import yaml" 2>/dev/null || sudo apt-get install -y python3-yaml
 
       - name: Run release pipeline regression tests
-        run: python3 scripts/test_release_pipeline.py -v
+        run: |
+          python3 scripts/test_release_pipeline.py -v
+          python3 scripts/test_docs_contract.py -v
 
       - name: Lint release scripts
         run: shellcheck scripts/sign-release.sh scripts/release-checksums.sh scripts/release-assets.sh

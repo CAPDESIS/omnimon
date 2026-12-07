@@ -1,6 +1,6 @@
 # Generación de claves de firma para auto-update (Tauri Updater)
 
-OmniMon usa CrabNebula CDN para distribuir actualizaciones firmadas con Ed25519.
+OmniMon usa el Tauri Updater para distribuir actualizaciones firmadas con claves minisign. Esta clave es independiente de la clave Ed25519 que verifica los artefactos de release.
 
 ## Generar par de claves
 
@@ -45,7 +45,7 @@ con Ed25519 para verificación independiente. Consultar
 
 | Propósito | Secret en CI | Formato |
 |-----------|-------------|---------|
-| Firma de updates Tauri | `TAURI_SIGNING_PRIVATE_KEY` | PEM (tauri signer) |
+| Firma de updates Tauri | `TAURI_SIGNING_PRIVATE_KEY` | Clave privada minisign generada por `tauri signer`; no PEM |
 | Firma de releases Ed25519 | `ED25519_SIGNING_KEY` | Base64 (32 bytes) |
 
 Ambas claves son independientes y deben configurarse por separado.
