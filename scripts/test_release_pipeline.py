@@ -149,6 +149,35 @@ class WorkflowGraphTests(unittest.TestCase):
                 condition = str(step.get("if", ""))
                 self.assertNotIn("ED25519", condition, f"{job_name}: {step.get('name')}")
 
+    def test_public_repo_avoids_pull_request_target_and_guards_fork_prs(self) -> None:
+        self.assertNotIn("pull_request_target", self.triggers)
+        self.assertNotIn("fork-policy", self.jobs)
+        for job_name, job in self.jobs.items():
+            if job.get("needs"):
+                continue
+            condition = str(job.get("if", ""))
+            if RELEASE_IF in condition:
+                continue
+            self.assertIn(
+                "github.event.pull_request.head.repo.full_name == github.repository",
+                condition,
+                f"Root job {job_name!r} must guard pull_request against forks",
+            )
+
+    def test_coverage_uses_rust_cache_and_single_llvm_cov_pass(self) -> None:
+        steps = self.jobs["coverage"]["steps"]
+        self.assertTrue(
+            any(str(s.get("uses", "")).startswith("Swatinem/rust-cache@") for s in steps),
+            "coverage job must cache Rust artifacts with Swatinem/rust-cache",
+        )
+        cov_step = next(s for s in steps if "Rust coverage check" in str(s.get("name", "")))
+        run_script = str(cov_step.get("run", ""))
+        self.assertEqual(run_script.count("cargo llvm-cov --workspace"), 1)
+        self.assertIn("cargo llvm-cov report --summary-only", run_script)
+
+    def test_security_is_not_serialized_behind_coverage(self) -> None:
+        self.assertNotIn("coverage", self.needs("security"))
+
 
 class SigningScriptTests(unittest.TestCase):
     def setUp(self) -> None:

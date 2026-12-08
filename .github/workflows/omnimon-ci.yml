@@ -24,13 +24,6 @@ on:
   push:
     branches: [main]
 
-  # Base-controlled policy signal only. This event never checks out or runs
-  # pull-request code; it makes unsupported fork PRs explicitly red instead
-  # of all-skipped green (fail-closed, mirrored from CapGym ci.yml).
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened]
-
   schedule:
     # Local-first policy: PR/push validation runs on the developer machine.
     # Remote CI is manual or staggered daily to avoid runner bottlenecks.
@@ -48,25 +41,9 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  fork-policy:
-    name: Fork policy (no untrusted code)
-    if: github.event_name == 'pull_request_target'
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      # Deliberately no checkout and no repository script invocation here.
-      - name: Reject fork PRs without executing their code
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
-            echo "::error::Fork PR code is not executed by this workflow. A maintainer must review and bring the commits onto a trusted repository branch."
-            exit 1
-          fi
-          echo "Same-repository PR; pull_request jobs provide the executable validation."
-
   lint:
     name: Lint (fmt + clippy)
-    if: github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -102,7 +79,7 @@ jobs:
 
   memory-guard:
     name: Memory Guard prove
-    if: github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -112,7 +89,7 @@ jobs:
 
   openrouter-only:
     name: OpenRouter-only guard (no direct OpenAI)
-    if: github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -122,7 +99,7 @@ jobs:
 
   release-pipeline-contract:
     name: Release pipeline contract (signing, checksums, publish gates)
-    if: github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -210,11 +187,8 @@ jobs:
         run: bun install --frozen-lockfile
         working-directory: ./v4/apps/desktop
 
-      - name: Run Cargo Check
-        run: cargo check --workspace
-        working-directory: ./v4
-
       - name: Run Clippy
+        if: matrix.platform != 'linux'
         run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: ./v4
 
@@ -250,6 +224,11 @@ jobs:
         uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
         with:
           toolchain: "1.97.1"
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2
+        with:
+          workspaces: "v4"
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@03e268b84870ac3cfa58a44d9b504511b732a857 # cargo-llvm-cov
@@ -313,13 +292,13 @@ jobs:
           cargo llvm-cov --workspace --fail-under-lines "${MIN_RAW}" -- --test-threads=1
           echo "Rust gate: RAW workspace lines >= ${MIN_RAW}%"
           echo "--- Legacy regex-filtered view (informational only, NOT the gate) ---"
-          cargo llvm-cov --workspace --summary-only \
+          cargo llvm-cov report --summary-only \
             --ignore-filename-regex "(ai\.rs|src-tauri|cli/src/main\.rs|os_native\.rs|network\.rs|tui/src/)" \
-            -- --test-threads=1 | grep -E '^TOTAL' || true
+            | grep -E '^TOTAL' || true
 
   security:
     name: Security Audit
-    needs: [coverage]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -454,7 +433,7 @@ jobs:
 
   e2e:
     name: E2E (Playwright, desktop)
-    if: github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
