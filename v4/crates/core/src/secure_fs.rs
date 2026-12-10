@@ -19,6 +19,7 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// when this call created it. Pre-existing directories (for example the
 /// system temp dir) are never re-permissioned.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
     let existed = dir.is_dir();
     fs::create_dir_all(dir)?;
     #[cfg(unix)]

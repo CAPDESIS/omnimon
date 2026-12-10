@@ -77,6 +77,10 @@ fn resolve_native_icon_data_url(
 /// Largest icon file accepted before it is base64-encoded into IPC payloads.
 const MAX_ICON_BYTES: u64 = 512 * 1024;
 
+/// Longest side, in pixels, of icons exported from macOS `.icns` bundles.
+#[cfg(target_os = "macos")]
+const MACOS_ICON_MAX_PX: u32 = 256;
+
 /// Detect the image type from magic bytes. The file extension is never
 /// trusted, and SVG (script-capable) is intentionally not accepted.
 fn sniff_icon_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -122,16 +126,29 @@ fn macos_icon_data_url(exe_path: Option<&str>, bundle_id: Option<&str>) -> Optio
         .or_else(|| first_matching_file(&app_root.join("Contents/Resources"), &["icns", "png"]))?;
 
     if icon_source.extension().and_then(|ext| ext.to_str()) == Some("png") {
-        return file_to_data_url(&icon_source);
+        if let Some(data) = file_to_data_url(&icon_source) {
+            return Some(data);
+        }
+        // Oversized PNG: fall through and let sips downscale it.
     }
 
     let mut hasher = DefaultHasher::new();
     icon_source.hash(&mut hasher);
-    let output_path = std::env::temp_dir().join(format!("omnimon-icon-{}.png", hasher.finish()));
+    // `-Z` caps the longest side so the PNG stays well under
+    // MAX_ICON_BYTES (a full 1024px icns export often exceeds 512 KiB).
+    // The size is part of the cache name so older full-size exports are
+    // not reused.
+    let output_path = std::env::temp_dir().join(format!(
+        "omnimon-icon-{}-{MACOS_ICON_MAX_PX}.png",
+        hasher.finish()
+    ));
 
     if !output_path.exists() {
+        let max_px = MACOS_ICON_MAX_PX.to_string();
         let status = Command::new("sips")
             .args([
+                "-Z",
+                &max_px,
                 "-s",
                 "format",
                 "png",
@@ -338,6 +355,59 @@ mod tests {
         for p in [svg, png, svg2] {
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    /// A full-size macOS app icon (1024px) routinely exports to a PNG larger
+    /// than MAX_ICON_BYTES; it must be downscaled, not dropped.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_oversized_bundle_icon_is_downscaled_not_dropped() {
+        use rand::RngCore;
+        let root =
+            std::env::temp_dir().join(format!("omnimon-icon-bundle-{}.app", std::process::id()));
+        let res = root.join("Contents/Resources");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&res).unwrap();
+        // 1024x1024 24-bit BMP of noise: incompressible, so the PNG is ~3 MiB.
+        let (w, h) = (1024u32, 1024u32);
+        let pixels = (w * h * 3) as usize;
+        let mut bmp = Vec::with_capacity(54 + pixels);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&(54 + pixels as u32).to_le_bytes());
+        bmp.extend_from_slice(&[0, 0, 0, 0]);
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&w.to_le_bytes());
+        bmp.extend_from_slice(&h.to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&24u16.to_le_bytes());
+        bmp.extend_from_slice(&[0u8; 24]);
+        let mut noise = vec![0u8; pixels];
+        rand::thread_rng().fill_bytes(&mut noise);
+        bmp.extend_from_slice(&noise);
+        let bmp_path = root.join("noise.bmp");
+        std::fs::write(&bmp_path, &bmp).unwrap();
+        let png_path = res.join("AppIcon.png");
+        let ok = std::process::Command::new("sips")
+            .args(["-s", "format", "png"])
+            .arg(&bmp_path)
+            .arg("--out")
+            .arg(&png_path)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok);
+        assert!(std::fs::metadata(&png_path).unwrap().len() > MAX_ICON_BYTES);
+
+        let exe = root.join("Contents/MacOS/demo");
+        let url = macos_icon_data_url(Some(&exe.to_string_lossy()), None);
+        assert!(
+            url.as_deref()
+                .is_some_and(|u| u.starts_with("data:image/png;base64,")),
+            "oversized bundle icon must be downscaled, got none"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
