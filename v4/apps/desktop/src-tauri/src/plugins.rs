@@ -355,7 +355,12 @@ fn truncate_string(value: Option<String>) -> Option<String> {
 }
 
 fn build_context() -> PluginContext {
-    macmon_core::watcher::with_cached_state(|snapshot| {
+    macmon_core::watcher::with_cached_state(build_context_from)
+}
+
+fn build_context_from(snapshot: &macmon_core::watcher::SystemState) -> PluginContext {
+    {
+        let process_count = snapshot.cached_process_info.len();
         let mut top_processes: Vec<&macmon_core::watcher::CachedProcessInfo> =
             snapshot.cached_process_info.iter().collect();
         top_processes.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
@@ -370,7 +375,7 @@ fn build_context() -> PluginContext {
             swap_used_mb: snapshot.swap_used_mb,
             net_rx_bytes_per_sec: snapshot.net_rx_bytes_per_sec,
             net_tx_bytes_per_sec: snapshot.net_tx_bytes_per_sec,
-            process_count: top_processes.len(),
+            process_count,
             top_processes: top_processes
                 .into_iter()
                 .map(|process| PluginProcessContext {
@@ -384,7 +389,7 @@ fn build_context() -> PluginContext {
                 })
                 .collect(),
         }
-    })
+    }
 }
 
 fn validate_metrics(metrics: Vec<PluginMetricInput>) -> Result<Vec<PluginMetric>, String> {
@@ -1102,6 +1107,24 @@ mod tests {
         // Should be after 2020-01-01 and before 2100-01-01
         assert!(ms > 1_577_836_800_000);
         assert!(ms < 4_102_444_800_000);
+    }
+
+    #[test]
+    fn build_context_process_count_is_total_not_top_n() {
+        let mut state = macmon_core::watcher::SystemState::default();
+        for pid in 0..100u32 {
+            state
+                .cached_process_info
+                .push(macmon_core::watcher::CachedProcessInfo {
+                    pid,
+                    memory_bytes: pid as u64,
+                    ..Default::default()
+                });
+        }
+        let ctx = build_context_from(&state);
+        assert_eq!(ctx.process_count, 100);
+        assert_eq!(ctx.top_processes.len(), 24);
+        assert_eq!(ctx.top_processes[0].pid, 99);
     }
 
     #[test]

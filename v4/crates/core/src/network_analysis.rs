@@ -1615,6 +1615,8 @@ pub struct SnapshotHistory {
 impl SnapshotHistory {
     /// Create a new history buffer with the given capacity.
     pub fn new(capacity: usize) -> Self {
+        // A zero capacity would divide by zero in `push`; keep at least one slot.
+        let capacity = capacity.max(1);
         Self {
             buffer: Vec::with_capacity(capacity),
             capacity,
@@ -1962,6 +1964,15 @@ mod tests {
         let result = filter.apply(&[matching.clone(), wrong_pid, localhost]);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].pid, matching.pid);
+    }
+
+    #[test]
+    fn snapshot_history_zero_capacity_does_not_panic() {
+        let mut history = SnapshotHistory::new(0);
+        history.push(make_test_snapshot(1));
+        history.push(make_test_snapshot(2));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.latest().unwrap().timestamp, 2);
     }
 
     #[test]
