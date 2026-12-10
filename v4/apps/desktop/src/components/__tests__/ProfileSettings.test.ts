@@ -78,7 +78,7 @@ describe("ProfileSettings", () => {
     expect(get(displayName)).toBe("");
     expect(get(profilePreset)).toBe("balanced");
     expect(get(dashboardLayout)).toBe("standard");
-    expect(get(refreshInterval)).toBe(500);
+    expect(get(refreshInterval)).toBe(3000);
     expect(get(favoriteProcesses)).toEqual([]);
     expect(get(notificationLevel)).toBe("all");
     expect(get(aiPrivacyMode)).toBe(false);

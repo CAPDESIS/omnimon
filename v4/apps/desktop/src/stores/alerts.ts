@@ -370,10 +370,9 @@ export async function initSecurityAlertListener(): Promise<() => void> {
         return next.length > MAX_DYNAMIC ? next.slice(-MAX_DYNAMIC) : next;
       });
       const level = get(notificationLevel);
-      const severity = typeof (alert as { severity?: unknown }).severity === "string"
-        ? (alert as { severity?: string }).severity
-        : undefined;
-      if (level === "all" || (level === "critical" && severity === "critical")) {
+      // The rules engine (`DynamicAlert`) carries no severity: every security
+      // alert is a MITRE rule hit, so treat it as critical for notification gating.
+      if (level === "all" || level === "critical") {
         toast.warning(formatDynamicAlertTitle(alert), formatDynamicAlertMessage(alert));
       }
     });

@@ -209,7 +209,9 @@ export const profilePreset = writable<"minimal" | "balanced" | "power">("balance
 export const dashboardLayout = writable<"compact" | "standard" | "expanded">("standard");
 export const layoutModeStore = writable<"tabs" | "split">("tabs");
 
-export const refreshInterval = writable(3000);
+/** Canonical default polling interval (ms); also what Reset to Defaults restores. */
+export const DEFAULT_REFRESH_INTERVAL_MS = 3000;
+export const refreshInterval = writable(DEFAULT_REFRESH_INTERVAL_MS);
 
 export const favoriteProcesses = writable<string[]>([]);
 export const notificationLevel = writable<"off" | "critical" | "all">("all");
