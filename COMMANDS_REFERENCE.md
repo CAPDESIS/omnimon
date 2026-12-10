@@ -13,6 +13,12 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `close_tabs` | Close browser tabs that match a title or URL | Supports `pattern` mode and `except` mode for selective multi-tab control | "Cierra YouTube y Netflix" / "Deja solo GitHub y Gemini" | Human-readable tab summary; no raw JSON shown to the end user |
 | `add_automation_rule` | Create an alert or auto-action rule | Adds an automation rule with `id`, `process_pattern`, `metric`, `threshold`, `duration_secs`, and `action` | "Avísame si node supera 2 GB por 60 segundos" | Readable confirmation such as `Added automation rule successfully` |
 | `remove_automation_rule` | Remove a saved automation rule | Deletes a rule by stable identifier | "Elimina la regla node-memory" | Readable confirmation such as `Removed automation rule successfully` |
+| `get_process_details` | Show details of one process | Read-only lookup by `pid` or `name` in the cached state | "Dame detalles del PID 1234" | Readable process summary |
+| `get_network_details` | Show the connections of one process | Read-only lookup by `process` name | "Que conexiones tiene Chrome" | Readable connection list |
+| `run_security_scan` | Run a local security scan | Read-only scan over the cached state | "Escanea mi sistema" | Readable scan findings |
+| `get_system_summary` | Summarize CPU, memory and network | Read-only snapshot of scalar health metrics | "Como esta mi sistema" | Readable summary |
+| `close_connection` | Close one network connection after confirmation | Requires `pid`, `dst_ip` and `dst_port`; confirmation flow in the frontend | "Cierra la conexion a 1.2.3.4:443 de PID 99" | Readable confirmation or failure text |
+| `explain_process` | Explain what a process is | Read-only explanation by `name` | "Que es launchd" | Readable explanation |
 
 ## CLI Commands
 

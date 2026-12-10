@@ -31,7 +31,7 @@ omnimon network --filter tcp --port 443
 - `--connections` prints the latest analyzed socket snapshot.
 - `--filter` narrows by protocol: `tcp`, `udp`, `icmp`, or `other`.
 - `--port` matches either the local or remote port.
-- Filtered output is backed by `NetworkFilter`, which can also be driven from Tauri IPC.
+- Filtered output is backed by `NetworkFilter`, which is used by the CLI only; the Tauri `get_network_data` command does not accept a filter.
 
 ### Alert review
 
@@ -123,15 +123,16 @@ If hostnames are missing, the connection data is still valid; only enrichment is
 Recommended checks for network-analysis changes:
 
 ```bash
-cargo test --workspace -- --test-threads=1
-cd v4/apps/desktop && bun run test && bun run build
+cd v4 && cargo test --workspace -- --test-threads=1
+cd apps/desktop && bun run test && bun run build
 ```
 
 For narrower iteration:
 
 ```bash
+cd v4
 cargo test -p core network_analysis -- --test-threads=1
 cargo test -p core network_alerts -- --test-threads=1
 cargo test -p cli -- --test-threads=1
-cd v4/apps/desktop && bun run test src/stores/__tests__/network.test.ts
+cd apps/desktop && bun run test src/stores/__tests__/network.test.ts
 ```
