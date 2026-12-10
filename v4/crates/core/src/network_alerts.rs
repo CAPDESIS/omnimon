@@ -1,7 +1,7 @@
 use crate::network::{NetworkFlowSample, ProcessConnectionEvent};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -216,7 +216,12 @@ pub struct EvaluatorState {
     consecutive_matches: HashMap<String, u32>,
     last_triggered_ms: HashMap<String, u128>,
     known_destinations: HashSet<String>,
+    /// Insertion order of `known_destinations`, used for FIFO eviction.
+    known_destinations_order: VecDeque<String>,
 }
+
+/// Upper bound for remembered destinations so a 24/7 watcher stays bounded.
+const MAX_KNOWN_DESTINATIONS: usize = 10_000;
 
 impl EvaluatorState {
     /// Build a fresh evaluator with empty counters and no known destinations.
@@ -229,6 +234,24 @@ impl EvaluatorState {
         self.consecutive_matches.clear();
         self.last_triggered_ms.clear();
         self.known_destinations.clear();
+        self.known_destinations_order.clear();
+    }
+
+    /// Remember destinations, evicting the oldest once the cap is reached.
+    fn remember_destinations(&mut self, destinations: impl IntoIterator<Item = String>) {
+        for destination in destinations {
+            if self.known_destinations.insert(destination.clone()) {
+                self.known_destinations_order.push_back(destination);
+            }
+        }
+        while self.known_destinations.len() > MAX_KNOWN_DESTINATIONS {
+            match self.known_destinations_order.pop_front() {
+                Some(oldest) => {
+                    self.known_destinations.remove(&oldest);
+                }
+                None => break,
+            }
+        }
     }
 }
 
@@ -362,7 +385,7 @@ pub fn evaluate_network_alerts(
         });
     }
 
-    state.known_destinations.extend(seen_external_destinations);
+    state.remember_destinations(seen_external_destinations);
     alerts
 }
 
@@ -995,6 +1018,21 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].rule_id, "new-external");
         reset_network_alert_state_for_tests();
+    }
+
+    #[test]
+    fn known_destinations_are_bounded_and_evict_oldest() {
+        let mut state = EvaluatorState::new();
+        state.remember_destinations(
+            (0..MAX_KNOWN_DESTINATIONS + 500).map(|i| format!("10.0.{}:{}", i, i)),
+        );
+        assert_eq!(state.known_destinations.len(), MAX_KNOWN_DESTINATIONS);
+        assert_eq!(state.known_destinations_order.len(), MAX_KNOWN_DESTINATIONS);
+        assert!(!state.known_destinations.contains("10.0.0:0"));
+        let newest = MAX_KNOWN_DESTINATIONS + 499;
+        assert!(state
+            .known_destinations
+            .contains(&format!("10.0.{}:{}", newest, newest)));
     }
 
     #[test]

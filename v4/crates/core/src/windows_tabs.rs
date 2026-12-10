@@ -52,8 +52,10 @@ fn process_exe_name(pid: u32) -> Option<String> {
         let mut buf = [0u16; 260];
         let mut len = buf.len() as u32;
         let pwstr = PWSTR(buf.as_mut_ptr());
-        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, pwstr, &mut len).ok()?;
+        let queried = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, pwstr, &mut len);
+        // Always release the handle, including when the query fails.
         let _ = windows::Win32::Foundation::CloseHandle(handle);
+        queried.ok()?;
         let path = OsString::from_wide(&buf[..len as usize])
             .to_string_lossy()
             .to_string();

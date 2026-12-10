@@ -68,11 +68,8 @@ fn match_browser_family_lower(haystack: &str) -> Option<&'static str> {
     if haystack.contains("brave") {
         return Some("Brave");
     }
-    if haystack.contains("edge") || haystack.contains("msedge") {
+    if haystack.contains("msedge") {
         return Some("Edge");
-    }
-    if haystack.contains("arc") {
-        return Some("Arc");
     }
     if haystack.contains("firefox") {
         return Some("Firefox");
@@ -80,7 +77,62 @@ fn match_browser_family_lower(haystack: &str) -> Option<&'static str> {
     None
 }
 
+/// True when `needle` is a whole word of `text` (split on non-alphanumerics),
+/// so `edge` matches "Microsoft Edge Helper" but not "knowledge" or "ledger".
+fn has_word(text: &str, needle: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token == needle)
+}
+
+/// True when the executable path has a component that is exactly the
+/// product (optionally with `.app`/`.exe`), e.g. `/Applications/Arc.app/...`.
+fn path_has_component(exe_path: &str, product: &str) -> bool {
+    exe_path.split(['/', '\\']).any(|component| {
+        let component = component.to_ascii_lowercase();
+        let stem = component
+            .strip_suffix(".app")
+            .or_else(|| component.strip_suffix(".exe"))
+            .unwrap_or(&component);
+        stem == product
+    })
+}
+
+/// Edge and Arc are short words that appear inside unrelated names, so they
+/// are matched on word boundaries instead of as substrings.
+fn match_short_browser_family(
+    name: &str,
+    exec_name: &str,
+    exe_path: Option<&str>,
+) -> Option<&'static str> {
+    let lower_name = name.to_ascii_lowercase();
+    let lower_exec = exec_name.to_ascii_lowercase();
+    let path = exe_path.unwrap_or_default();
+    for (word, family) in [("edge", "Edge"), ("arc", "Arc")] {
+        if has_word(&lower_name, word)
+            || has_word(&lower_exec, word)
+            || path_has_component(path, word)
+        {
+            return Some(family);
+        }
+    }
+    None
+}
+
 pub fn browser_family(name: &str, exec_name: &str, exe_path: Option<&str>) -> Option<&'static str> {
+    if let Some(family) = browser_family_substring(name, exec_name, exe_path) {
+        return Some(family);
+    }
+    if let Some(family) = match_short_browser_family(name, exec_name, exe_path) {
+        return Some(family);
+    }
+    None
+}
+
+fn browser_family_substring(
+    name: &str,
+    exec_name: &str,
+    exe_path: Option<&str>,
+) -> Option<&'static str> {
     let exe = exe_path.unwrap_or_default();
     let total_len = name.len() + exec_name.len() + exe.len() + 2;
 
@@ -238,5 +290,49 @@ mod tests {
             Some("Safari")
         );
         assert_eq!(browser_family("worker", "worker", None), None);
+    }
+
+    #[test]
+    fn short_browser_names_match_on_word_boundaries_only() {
+        for (name, exec, path) in [
+            ("searchd", "searchd", None),
+            ("searchindexer", "searchindexer", None),
+            ("knowledge", "knowledge", None),
+            ("ledger-daemon", "ledger-daemon", None),
+            ("agent", "agent", Some("/opt/edge-agent/bin/agent")),
+            (
+                "Research",
+                "Research",
+                Some("/Applications/Research.app/Contents/MacOS/Research"),
+            ),
+        ] {
+            assert_eq!(browser_family(name, exec, path), None, "{name}");
+            assert_eq!(classify_group(name, exec, path, false), "", "{name}");
+        }
+        assert_eq!(browser_family("Arc", "Arc", None), Some("Arc"));
+        assert_eq!(
+            browser_family(
+                "Arc Helper",
+                "Arc Helper",
+                Some("/Applications/Arc.app/Contents/MacOS/Arc")
+            ),
+            Some("Arc")
+        );
+        assert_eq!(
+            browser_family("Microsoft Edge Helper", "msedge", None),
+            Some("Edge")
+        );
+        assert_eq!(
+            browser_family("msedge.exe", "msedge.exe", None),
+            Some("Edge")
+        );
+        assert_eq!(
+            browser_family(
+                "x",
+                "x",
+                Some("C:\\Program Files\\Microsoft\\Edge\\edge.exe")
+            ),
+            Some("Edge")
+        );
     }
 }

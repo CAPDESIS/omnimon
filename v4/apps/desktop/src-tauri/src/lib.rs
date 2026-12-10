@@ -152,6 +152,24 @@ fn format_uptime(secs: u64) -> String {
     }
 }
 
+fn system_stats_from(snapshot: &macmon_core::telemetry::TelemetrySnapshot) -> SystemStats {
+    SystemStats {
+        cpu_usage_pct: (snapshot.cpu_usage_percent as f64 * 10.0).round() / 10.0,
+        ram_total_gb: (snapshot.total_memory_bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0,
+        ram_used_pct: if snapshot.total_memory_bytes > 0 {
+            ((snapshot.used_memory_bytes as f64 / snapshot.total_memory_bytes as f64) * 100.0)
+                .min(100.0) as u32
+        } else {
+            0
+        },
+        swap_used_mb: snapshot.swap_used_mb,
+        // Real OS-wide count, not the length of the truncated top-N list.
+        total_processes: snapshot.total_processes,
+        net_rx_bytes_per_sec: snapshot.net_rx_bytes_per_sec,
+        net_tx_bytes_per_sec: snapshot.net_tx_bytes_per_sec,
+    }
+}
+
 /// IPC: Return real processes + system stats in a single call.
 ///
 /// All data is read from caches populated by background threads — no heavy OS
@@ -216,22 +234,7 @@ fn get_metrics(idle_threshold: Option<f64>) -> Result<Metrics, String> {
         })
         .collect();
 
-    let total_procs = processes.len() as u32;
-
-    let stats = SystemStats {
-        cpu_usage_pct: (snapshot.cpu_usage_percent as f64 * 10.0).round() / 10.0,
-        ram_total_gb: (snapshot.total_memory_bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0,
-        ram_used_pct: if snapshot.total_memory_bytes > 0 {
-            ((snapshot.used_memory_bytes as f64 / snapshot.total_memory_bytes as f64) * 100.0)
-                .min(100.0) as u32
-        } else {
-            0
-        },
-        swap_used_mb: snapshot.swap_used_mb,
-        total_processes: total_procs,
-        net_rx_bytes_per_sec: snapshot.net_rx_bytes_per_sec,
-        net_tx_bytes_per_sec: snapshot.net_tx_bytes_per_sec,
-    };
+    let stats = system_stats_from(&snapshot);
 
     Ok(Metrics { processes, stats })
 }
@@ -1414,6 +1417,24 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_stats_reports_real_total_processes_not_truncated_list() {
+        let snapshot = macmon_core::telemetry::TelemetrySnapshot {
+            total_memory_bytes: 0,
+            free_memory_bytes: 0,
+            used_memory_bytes: 0,
+            free_percent: 0,
+            swap_used_mb: 0,
+            cpu_usage_percent: 0.0,
+            net_rx_bytes_per_sec: 0,
+            net_tx_bytes_per_sec: 0,
+            total_processes: 834,
+            processes: Vec::new(),
+            super_processes: Vec::new(),
+        };
+        assert_eq!(super::system_stats_from(&snapshot).total_processes, 834);
+    }
+
     use super::*;
     use serde_json::json;
 
