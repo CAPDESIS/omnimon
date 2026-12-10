@@ -74,6 +74,8 @@ pub fn save_cloud_key(key: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("Cloud API key cannot be empty".to_string());
     }
+    // Same format rules as validation, so a malformed key never reaches the keyring.
+    validate_key_format(trimmed)?;
     let entry =
         Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))?;
     entry
@@ -372,6 +374,23 @@ fn detect_tier_from_response(body: &serde_json::Value) -> CloudTier {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn save_cloud_key_rejects_malformed_keys_before_keyring() {
+        let too_long = "a".repeat(513);
+        for bad in [
+            "has space inside",
+            "tab\tinside",
+            "ñandú",
+            too_long.as_str(),
+        ] {
+            let err = super::save_cloud_key(bad).expect_err("malformed key must be rejected");
+            assert!(
+                err.contains("invalid characters") || err.contains("maximum length"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
     use super::*;
 
     /// Serializes tests that override the shared `OMNIMON_CN_API_BASE` env var
