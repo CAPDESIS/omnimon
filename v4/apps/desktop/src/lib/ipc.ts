@@ -204,7 +204,7 @@ export async function ipcGetMetrics(idleThreshold?: number): Promise<Metrics> {
 
 /** Sends a kill signal to a process identified by PID + startTime. Returns true if successful. */
 export async function ipcKillProcess(pid: number, startTime: number): Promise<boolean> {
-  assertIntegerInRange("kill_process args.pid", pid, 1, 0x7fffffff);
+  assertIntegerInRange("kill_process args.pid", pid, 1, 0xffffffff);
   assertIntegerInRange("kill_process args.startTime", startTime, 1, Number.MAX_SAFE_INTEGER);
   const result: unknown = await loggedInvoke("kill_process", { pid, startTime });
   assertBoolean("kill_process result", result);
@@ -223,7 +223,7 @@ export async function ipcKillProcesses(targets: KillTarget[]): Promise<KillProce
     if (target == null || typeof target !== "object") {
       throw new IPCValidationError(`kill_processes args.targets[${i}]`, target, "Expected { pid, startTime }");
     }
-    assertIntegerInRange(`kill_processes args.targets[${i}].pid`, target.pid, 1, 0x7fffffff);
+    assertIntegerInRange(`kill_processes args.targets[${i}].pid`, target.pid, 1, 0xffffffff);
     assertIntegerInRange(`kill_processes args.targets[${i}].startTime`, target.startTime, 1, Number.MAX_SAFE_INTEGER);
   }
   const result: unknown = await loggedInvoke("kill_processes", { targets });

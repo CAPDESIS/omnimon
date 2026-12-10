@@ -113,6 +113,7 @@
           <input
             class="network-filter-input"
             placeholder={t("alerts.searchPlaceholder")}
+            aria-label={t("alerts.searchPlaceholder")}
             value={$networkAlertFilter.query}
             oninput={(event: Event) => {
               const value = (event.target as HTMLInputElement).value;
@@ -121,6 +122,7 @@
           />
           <select
             class="network-filter-select"
+            aria-label={t("alerts.severityFilter")}
             value={$networkAlertFilter.severity}
             onchange={(event: Event) => {
               const value = (event.target as HTMLSelectElement).value as "all" | "info" | "warning" | "critical";

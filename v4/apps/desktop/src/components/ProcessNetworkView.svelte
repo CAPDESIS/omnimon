@@ -4,8 +4,6 @@
     getPerProcessSummary,
   } from "../stores/network.svelte";
 
-  let expandedRow: string | null = $state(null);
-
   import { formatNetworkRate as formatSpeed } from "../lib/formatting";
   import { donutSegments } from "../lib/networkChart";
   const segments = $derived(donutSegments(getPerProcessSummary(), 70));
@@ -21,14 +19,14 @@
           <tr>
             <th>{t("processNetwork.process")}</th>
             <th>{t("processNetwork.connections")}</th>
-            <th>↑ Total</th>
-            <th>↓ Total</th>
+            <th>{t("processNetwork.totalUp")}</th>
+            <th>{t("processNetwork.totalDown")}</th>
             <th>{t("processNetwork.topDestination")}</th>
           </tr>
         </thead>
         <tbody>
           {#each getPerProcessSummary() as proc}
-            <tr onclick={() => expandedRow = expandedRow === proc.name ? null : proc.name}>
+            <tr>
               <td>{proc.name}</td>
               <td>{proc.connectionsCount}</td>
               <td class="up">{formatSpeed(proc.totalUp)}</td>
@@ -113,7 +111,6 @@
 
   .process-table tr:hover td {
     background: var(--bg-hover, #f0f0f0);
-    cursor: pointer;
   }
 
   .empty-state {

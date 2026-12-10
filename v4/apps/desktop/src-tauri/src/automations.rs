@@ -26,6 +26,10 @@ const NOTIFICATION_TITLE_ALERT: &str = "Automations Engine Alert";
 const BYTES_PER_MB: f64 = 1_048_576.0;
 const MIN_DURATION_SECS: u64 = 1;
 const MAX_DURATION_SECS: u64 = 86_400;
+/// Upper bound on stored rules: the engine is O(rules x processes) per tick.
+pub const MAX_RULES: usize = 100;
+const MAX_RULE_ID_LEN: usize = 128;
+const MAX_PATTERN_LEN: usize = 256;
 
 fn sanitize_rule(mut rule: AutomationRule) -> AutomationRule {
     rule.duration_secs = rule
@@ -43,8 +47,14 @@ fn validate_rule(rule: &AutomationRule) -> Result<(), String> {
     if rule.id.trim().is_empty() {
         return Err("error_rule_id_empty".to_string());
     }
+    if rule.id.len() > MAX_RULE_ID_LEN {
+        return Err("error_rule_id_too_long".to_string());
+    }
     if rule.process_pattern.trim().is_empty() {
         return Err("error_rule_pattern_empty".to_string());
+    }
+    if rule.process_pattern.len() > MAX_PATTERN_LEN {
+        return Err("error_rule_pattern_too_long".to_string());
     }
     if rule.metric != METRIC_RAM && rule.metric != "cpu" {
         return Err("error_rule_metric_invalid".to_string());
@@ -54,6 +64,17 @@ fn validate_rule(rule: &AutomationRule) -> Result<(), String> {
     }
     if !rule.threshold.is_finite() || rule.threshold < 0.0 {
         return Err("error_rule_threshold_invalid".to_string());
+    }
+    Ok(())
+}
+
+/// Rejects a new rule when the store is full or its id already exists.
+fn check_capacity(existing: &[AutomationRule], rule: &AutomationRule) -> Result<(), String> {
+    if existing.iter().any(|r| r.id == rule.id) {
+        return Err("error_rule_id_duplicate".to_string());
+    }
+    if existing.len() >= MAX_RULES {
+        return Err("error_rule_limit_reached".to_string());
     }
     Ok(())
 }
@@ -201,12 +222,14 @@ fn save_rules(app: &AppHandle, rules: &[AutomationRule]) {
     }
 }
 
-pub fn add_rule(app: &AppHandle, rule: AutomationRule) {
+pub fn add_rule(app: &AppHandle, rule: AutomationRule) -> Result<(), String> {
     let arc = get_rules();
     let mut rules = write_lock_or_recover(&arc);
+    check_capacity(&rules, &rule)?;
     let rule = sanitize_rule(rule);
-    rules.push(rule.clone());
+    rules.push(rule);
     save_rules(app, &rules);
+    Ok(())
 }
 
 pub fn remove_rule(app: &AppHandle, id: &str) {
@@ -251,8 +274,7 @@ pub fn add_automation_rule(app: AppHandle, rule: AutomationRule) -> Result<(), S
     )?;
     validate_rule(&rule)?;
     let _ = get_automation_rules(app.clone()); // Ensure init
-    add_rule(&app, rule);
-    Ok(())
+    add_rule(&app, rule)
 }
 
 #[tauri::command]
@@ -572,6 +594,40 @@ mod tests {
             }];
             assert!(evaluate_rule_hits(&[rule], &procs).is_empty());
         }
+    }
+
+    #[test]
+    fn validate_rule_rejects_oversized_id_and_pattern() {
+        let long_id = "x".repeat(MAX_RULE_ID_LEN + 1);
+        assert_eq!(
+            validate_rule(&make_rule(&long_id, "node", "cpu", 1.0)).unwrap_err(),
+            "error_rule_id_too_long"
+        );
+        let long_pat = "p".repeat(MAX_PATTERN_LEN + 1);
+        assert_eq!(
+            validate_rule(&make_rule("r", &long_pat, "cpu", 1.0)).unwrap_err(),
+            "error_rule_pattern_too_long"
+        );
+        let ok_pat = "p".repeat(MAX_PATTERN_LEN);
+        assert!(validate_rule(&make_rule("r", &ok_pat, "cpu", 1.0)).is_ok());
+    }
+
+    #[test]
+    fn check_capacity_rejects_duplicate_ids_and_full_store() {
+        let mut rules: Vec<AutomationRule> = (0..MAX_RULES - 1)
+            .map(|i| make_rule(&format!("r{i}"), "node", "cpu", 1.0))
+            .collect();
+        let fresh = make_rule("fresh", "node", "cpu", 1.0);
+        assert!(check_capacity(&rules, &fresh).is_ok());
+        assert_eq!(
+            check_capacity(&rules, &make_rule("r0", "node", "cpu", 1.0)).unwrap_err(),
+            "error_rule_id_duplicate"
+        );
+        rules.push(fresh);
+        assert_eq!(
+            check_capacity(&rules, &make_rule("another", "node", "cpu", 1.0)).unwrap_err(),
+            "error_rule_limit_reached"
+        );
     }
 
     #[test]

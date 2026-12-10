@@ -105,6 +105,21 @@ describe("AlertPanel", () => {
     expect(screen.getByText("1")).toBeInTheDocument();
   });
 
+  it("labels the network alert filter controls for assistive tech", async () => {
+    mockAlertRules.set([{ metric: "cpu", operator: ">", threshold: 80, action: "toast" }]);
+    mockNetworkAlerts.set([
+      {
+        id: "n1", rule_id: "r1", rule_name: "Burst", severity: "warning", condition_kind: "bandwidth",
+        message: "m", triggered_at_unix_ms: 1, notify_ai: false, process_name: null, pid: null,
+        destination: null, bandwidth_mbps: null, connection_count: null, details: [],
+      },
+    ]);
+    render(AlertPanel);
+    await fireEvent.click(screen.getByTitle(/^Alerts \(/));
+    expect(screen.getByLabelText("Search process, destination, or rule")).toBeInTheDocument();
+    expect(screen.getByLabelText("Filter by severity")).toBeInTheDocument();
+  });
+
   it("opens panel on button click", async () => {
     mockAlertRules.set([
       { metric: "cpu", operator: ">", threshold: 80, action: "toast" },

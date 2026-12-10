@@ -217,4 +217,16 @@ describe("Automations", () => {
       expect(screen.getByText(/python >/)).toBeInTheDocument();
     });
   });
+
+  it("gives every form control an accessible name", async () => {
+    render(Automations, { onclose: vi.fn() });
+    await screen.findByRole("dialog");
+    await waitFor(() => expect(document.querySelector(".builder")).not.toBeNull());
+    const controls = document.querySelectorAll<HTMLElement>(".builder input, .builder select");
+    expect(controls.length).toBe(5);
+    for (const c of controls) {
+      expect(c.getAttribute("aria-label")?.trim()).toBeTruthy();
+    }
+    expect(document.querySelector<HTMLInputElement>(".builder input[type=text]")?.maxLength).toBe(256);
+  });
 });

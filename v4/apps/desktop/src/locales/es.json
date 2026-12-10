@@ -129,6 +129,7 @@
     "recentAlerts": "Alertas recientes",
     "networkAlerts": "Alertas de red",
     "removeRule": "Eliminar regla",
+    "severityFilter": "Filtrar por severidad",
     "searchPlaceholder": "Buscar proceso, destino o regla",
     "investigate": "Investigar",
     "askAi": "Preguntarle a IA",
@@ -855,11 +856,15 @@
     "connections": "Conexiones",
     "topDestination": "Destino principal",
     "chartPlaceholder": "Gráfica Pie/Donut: distribución de ancho de banda",
-    "emptyState": "Sin procesos con actividad de red"
+    "emptyState": "Sin procesos con actividad de red",
+    "totalUp": "↑ Total",
+    "totalDown": "↓ Total"
   },
   "automations": {
     "title": "Motor de automatizaciones",
     "processNameRegex": "Nombre del proceso (subcadena)",
+    "metricLabel": "Métrica",
+    "actionLabel": "Acción",
     "ramMb": "RAM (MB)",
     "cpuPct": "CPU (%)",
     "threshold": "Umbral",
