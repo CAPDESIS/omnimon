@@ -7,6 +7,18 @@ if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 Write-Host "✅ cargo detectado: $(cargo --version)"
 
+# 1b. Verificar MSVC Build Tools (el enlazador link.exe lo necesita Rust en Windows)
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$msvc = $null
+if (Test-Path $vswhere) {
+    $msvc = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+}
+if (-not $msvc) {
+    Write-Error "❌ Error: faltan las Visual Studio Build Tools con 'Desktop development with C++'. Instálalas desde https://visualstudio.microsoft.com/visual-cpp-build-tools/"
+    exit 1
+}
+Write-Host "✅ MSVC Build Tools detectadas."
+
 # 2. Verificar Node.js / NPM
 if (!(Get-Command npm -ErrorAction SilentlyContinue)) {
     Write-Error "❌ Error: 'npm' no está instalado. Instala Node.js."

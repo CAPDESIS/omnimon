@@ -4,6 +4,18 @@
 set -euo pipefail
 
 REPO="chochy2001/omnimon"
+DRY_RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help)
+            echo "Usage: install-web.sh [--dry-run]"
+            echo "  --dry-run  Resolve the asset URL, download and verify its SHA256, but do not install."
+            exit 0
+            ;;
+        *) printf 'Unknown argument: %s\n' "$arg" >&2; exit 2 ;;
+    esac
+done
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 
 # --- Colors ---
@@ -52,6 +64,20 @@ get_asset_url() {
     printf '%s' "$release_json" | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*'"${ext}"'"' | head -1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"//;s/"//'
 }
 
+# Picks the macOS DMG for this machine: the Universal build runs on both
+# architectures; otherwise fall back to a build named for the detected arch.
+get_dmg_url() {
+    local url
+    url=$(get_asset_url "[^\"]*[Uu]niversal[^\"]*\.dmg")
+    if [[ -z "$url" ]]; then
+        case "$ARCH" in
+            arm64|aarch64) url=$(get_asset_url "[^\"]*\(aarch64\|arm64\|Apple-Silicon\)[^\"]*\.dmg") ;;
+            x86_64) url=$(get_asset_url "[^\"]*\(x64\|x86_64\|Intel\)[^\"]*\.dmg") ;;
+        esac
+    fi
+    printf '%s' "$url"
+}
+
 # Downloads SHA256SUMS.txt from the release and verifies the given artifact
 # against it. Fails closed: any missing piece (checksum file, entry, or
 # checksum tool) aborts the install instead of running unverified binaries.
@@ -93,10 +119,10 @@ trap 'rm -rf "$TMPDIR_INSTALL"' EXIT
 
 if [[ "$OS" == "Darwin" ]]; then
     info "macOS Environment. Looking for .dmg artifact..."
-    asset_url=$(get_asset_url "\.dmg")
+    asset_url=$(get_dmg_url)
     
     if [[ -z "$asset_url" ]]; then
-        error "Could not find .dmg in latest release. Visit: https://github.com/$REPO/releases"
+        error "Could not find a .dmg for ${ARCH} in latest release. Visit: https://github.com/$REPO/releases"
     fi
     
     dmg_path="${TMPDIR_INSTALL}/${asset_url##*/}"
@@ -104,6 +130,7 @@ if [[ "$OS" == "Darwin" ]]; then
     curl -fSL -o "$dmg_path" "$asset_url" || error "Failed to download DMG"
     verify_artifact "$dmg_path"
     
+    if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${dmg_path##*/}; not mounting."; exit 0; fi
     info "Mounting DMG. Please drag OmniMon to your Applications folder."
     hdiutil attach "$dmg_path"
 
@@ -123,6 +150,7 @@ elif [[ "$OS" == "Linux" ]]; then
         info "Downloading $asset_url ..."
         curl -fSL -o "$rpm_path" "$asset_url" || error "Failed to download RPM"
         verify_artifact "$rpm_path"
+        if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${rpm_path##*/}; not installing."; exit 0; fi
         info "Installing rpm package (requires sudo)..."
         sudo rpm -Uvh "$rpm_path"
         info "OmniMon installed successfully."
@@ -133,6 +161,7 @@ elif [[ "$OS" == "Linux" ]]; then
     info "Downloading $asset_url ..."
     curl -fSL -o "$deb_path" "$asset_url" || error "Failed to download DEB"
     verify_artifact "$deb_path"
+    if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${deb_path##*/}; not installing."; exit 0; fi
     
     info "Installing deb package (requires sudo)..."
     sudo dpkg -i "$deb_path" || sudo apt-get install -f -y
@@ -150,6 +179,7 @@ elif [[ "$OS" == *"MINGW"* ]] || [[ "$OS" == *"CYGWIN"* ]] || [[ "$OS" == *"MSYS
     info "Downloading $asset_url ..."
     curl -fSL -o "$exe_path" "$asset_url" || error "Failed to download EXE"
     verify_artifact "$exe_path"
+    if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${exe_path##*/}; not installing."; exit 0; fi
     
     info "Launching installer..."
     start msiexec /i "$exe_path"

@@ -1,6 +1,6 @@
 # OmniMon Commands Reference
 
-Version: `6.8.0` (latest published release `v6.8.0`, 2026-10-26)
+Version: `6.8.2` (latest published release `v6.8.2`, 2026-11-30)
 
 ## AI Chat Actions
 

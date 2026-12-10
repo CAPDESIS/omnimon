@@ -53,15 +53,16 @@ class DocumentationContracts(unittest.TestCase):
             "docs/CLI_MANUAL.md": r"^Manage browser tabs across (?P<browsers>[^.]+)\.",
             "COMMANDS_REFERENCE.md": command,
             "docs/audits/COMMANDS_REFERENCE.md": command,
+            "README.md#es": r"^- \*\*Control de pestanas\*\* .*? en (?P<browsers>.+?) \(Firefox",
             "docs/ARCHITECTURE.md": (
                 r"^\| `browser` \| .*? across (?P<count>\d+) browsers \((?P<browsers>[^)]+)\)"
             ),
         }
         for path, pattern in docs.items():
             with self.subTest(path=path):
-                match = re.search(pattern, read(path), re.M)
+                match = re.search(pattern, read(path.split("#")[0]), re.M)
                 self.assertIsNotNone(match)
-                listed = re.split(r",\s*(?:and\s+)?|\s+and\s+", match["browsers"])
+                listed = re.split(r",\s*(?:and\s+)?|\s+(?:and|y)\s+", match["browsers"])
                 self.assertCountEqual(listed, supported)
                 if "count" in match.groupdict():
                     self.assertEqual(int(match["count"]), len(supported))

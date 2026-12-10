@@ -1236,7 +1236,14 @@ pub fn run() {
 
             let menu = Menu::with_items(app, &[&show, &settings, &sep, &quit])?;
 
-            let tray_icon = TrayIconBuilder::new()
+            // The icon is set here (not via `app.trayIcon` in tauri.conf.json):
+            // Tauri auto-creates a tray from that config, which produced a
+            // second, menu-less icon next to this one.
+            let mut tray_builder = TrayIconBuilder::new();
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let tray_icon = tray_builder
                 .menu(&menu)
                 .tooltip(tr(locale, "tray.tooltip_idle"))
                 .on_menu_event(|app, event| match event.id.as_ref() {

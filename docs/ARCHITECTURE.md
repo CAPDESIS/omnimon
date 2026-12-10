@@ -1,6 +1,6 @@
 # OmniMon Architecture
 
-Version: 6.8.0 (latest published release `v6.8.0`, 2026-10-26)
+Version: 6.8.2 (latest published release `v6.8.2`, 2026-11-30)
 
 This document describes the high-level architecture of OmniMon, covering the Cargo workspace layout, data flow, key subsystems, and security design.
 

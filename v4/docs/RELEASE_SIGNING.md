@@ -38,17 +38,17 @@ omnimon release generate-keypair
 
 ```bash
 # Usando clave del keyring
-omnimon release sign ./target/release/omnimon --version 6.0.1
+omnimon release sign ./target/release/omnimon --version 6.8.2
 
 # Usando archivo de clave
-omnimon release sign ./target/release/omnimon --version 6.0.1 --key-file signing.key
+omnimon release sign ./target/release/omnimon --version 6.8.2 --key-file signing.key
 ```
 
 Genera `<archivo>.sig.json` con la estructura:
 
 ```json
 {
-  "version": "6.0.1",
+  "version": "6.8.2",
   "sha256": "abc123...",
   "signature_b64": "def456...",
   "public_key_b64": "ghi789..."
@@ -75,7 +75,7 @@ omnimon release checksum ./target/release/omnimon
 ### Generar manifiesto de release
 
 ```bash
-omnimon release manifest --version 6.0.1 --dir ./target/release/
+omnimon release manifest --version 6.8.2 --dir ./target/release/
 ```
 
 Genera `releases.json` con todos los artefactos del directorio, firmados
@@ -182,8 +182,8 @@ Los usuarios pueden verificar la integridad de un download:
 ```bash
 # 1. Descargar el binario y su archivo .sig.json desde GitHub Releases
 # 2. Verificar con la clave pública del proyecto:
-omnimon release verify OmniMon-6.0.1-macOS-Universal.dmg \
-  --sig OmniMon-6.0.1-macOS-Universal.dmg.sig.json \
+omnimon release verify OmniMon-6.8.2-macOS-Universal.dmg \
+  --sig OmniMon-6.8.2-macOS-Universal.dmg.sig.json \
   --pubkey "CLAVE_PUBLICA_BASE64"
 ```
 

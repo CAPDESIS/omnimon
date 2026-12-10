@@ -112,6 +112,20 @@ class WorkflowGraphTests(unittest.TestCase):
         steps = self.jobs["signing-key-preflight"]["steps"]
         self.assertTrue(any("--check-key" in str(s.get("run", "")) for s in steps))
 
+    def test_release_waits_for_the_test_job(self) -> None:
+        self.assertIn("test", self.needs("release"))
+
+    def test_no_dead_nsis_asset_branch(self) -> None:
+        # tauri.conf.json bundles msi/appimage/deb/rpm/dmg only; an NSIS
+        # branch can never match and hides real packaging mistakes.
+        text = WORKFLOW.read_text()
+        self.assertNotIn("nsis", text.lower())
+
+    def test_linux_release_builds_on_the_old_glibc_baseline(self) -> None:
+        legs = self.jobs["release"]["strategy"]["matrix"]["include"]
+        linux = [leg for leg in legs if leg["platform"] == "linux"]
+        self.assertEqual([leg["os"] for leg in linux], ["ubuntu-22.04"])
+
     def test_publish_waits_for_every_gate(self) -> None:
         needs = set(self.needs("publish-release"))
         self.assertTrue({"release", "rename-assets", "sign-release"} <= needs, needs)

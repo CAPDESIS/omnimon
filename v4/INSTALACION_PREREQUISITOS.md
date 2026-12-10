@@ -68,9 +68,10 @@ $env:PATH += ";$env:USERPROFILE\.cargo\bin"
 
 #### 3. Visual Studio Build Tools (CRÍTICO)
 
-**Verificar:**
+**Verificar** (debe haber un instalador con el componente C++ de MSVC):
 ```powershell
-if (Test-Path "C:\Program Files\Microsoft Visual Studio") { "Instalado" } else { "NO instalado" }
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if ((Test-Path $vswhere) -and (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) { "MSVC instalado" } else { "MSVC NO instalado" }
 ```
 
 **Instalar:**
@@ -207,12 +208,17 @@ sudo apt install -y \
   libssl-dev \
   libgtk-3-dev \
   libwebkit2gtk-4.1-dev \
-  libappindicator3-dev \
+  libxdo-dev \
+  libayatana-appindicator3-dev \
   librsvg2-dev \
   patchelf \
   libjavascriptcoregtk-4.1-dev \
   libsoup-3.0-dev
 ```
+
+> `libappindicator3-dev` ya no existe en Ubuntu 24.04; el reemplazo es
+> `libayatana-appindicator3-dev`. En Debian/Ubuntu antiguos que aún lo
+> ofrezcan, `libappindicator3-dev` es un respaldo válido.
 
 **Para Fedora/RHEL:**
 ```bash
@@ -221,6 +227,7 @@ sudo dnf install -y \
   openssl-devel \
   gtk3-devel \
   webkit2gtk4.1-devel \
+  libxdo-devel \
   libappindicator-gtk3-devel \
   librsvg2-devel \
   patchelf \
@@ -236,6 +243,7 @@ sudo pacman -S --needed \
   openssl \
   gtk3 \
   webkit2gtk-4.1 \
+  xdotool \
   libappindicator-gtk3 \
   librsvg \
   patchelf \
@@ -294,7 +302,7 @@ source ~/.bashrc
 ```bash
 # Dependencias del sistema
 sudo apt update && sudo apt install -y build-essential curl wget file \
-  libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev \
+  libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev \
   librsvg2-dev patchelf libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
 
 # Node.js
@@ -435,10 +443,16 @@ sudo chown -R $(whoami) /usr/local/share/zsh /usr/local/share/zsh/site-functions
 ### Linux
 
 #### "Package libwebkit2gtk-4.1-dev not found"
-En distribuciones más antiguas puede llamarse `libwebkit2gtk-4.0-dev`:
+Tauri v2 requiere WebKitGTK **4.1**; `libwebkit2gtk-4.0-dev` no sirve. Usa
+Ubuntu 22.04+ o Debian 12+ (donde existe `libwebkit2gtk-4.1-dev`).
+
+#### El AppImage no arranca: "error loading libfuse.so.2"
+Los AppImage tipo 2 necesitan FUSE 2, que Ubuntu 24.04 no trae por defecto:
 ```bash
-sudo apt install libwebkit2gtk-4.0-dev
+sudo apt install libfuse2t64   # Ubuntu 24.04+ (en 22.04: libfuse2)
 ```
+Sin instalar nada, extrae y ejecuta: `./OmniMon.AppImage --appimage-extract-and-run`.
+En Ubuntu 24.04+ el paquete `.deb` es la opción recomendada (no usa FUSE).
 
 #### "No suitable WebView2 loader found"
 Linux no usa WebView2 — esto indica un problema de configuración de Tauri. Asegúrate de tener `libwebkit2gtk` instalado.

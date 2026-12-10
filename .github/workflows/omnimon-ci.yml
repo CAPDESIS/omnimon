@@ -495,7 +495,7 @@ jobs:
 
   release:
     name: Release Builder (${{ matrix.platform }})
-    needs: [lint, signing-key-preflight]
+    needs: [lint, test, signing-key-preflight]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     runs-on: ${{ matrix.os }}
     # No continue-on-error: a failed platform must fail the release. The
@@ -507,8 +507,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux builds on the oldest supported baseline so the binary links
+          # against glibc 2.35 (Ubuntu 22.04) instead of 2.39 (Ubuntu 24.04).
           - platform: linux
-            os: ubuntu-latest
+            os: ubuntu-22.04
             args: ""
           - platform: macos-universal
             os: macos-latest
@@ -615,7 +617,6 @@ jobs:
               *.deb) KEY="deb" ;;
               *.rpm) KEY="rpm" ;;
               *.msi) KEY="msi" ;;
-              *.nsis.zip) KEY="nsis" ;;
               SHA256SUMS*|*.sig.json|releases.json) continue ;;
               *) continue ;;
             esac
@@ -660,10 +661,6 @@ jobs:
               *.msi)
                 NEW_NAME="OmniMon-${TAG#v}-Windows.msi"
                 LABEL="Windows (64-bit installer)"
-                ;;
-              *.nsis.zip)
-                NEW_NAME="OmniMon-${TAG#v}-Windows-Setup.exe.zip"
-                LABEL="Windows (NSIS installer)"
                 ;;
               *)
                 echo "Skipping: $NAME"

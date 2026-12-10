@@ -1,4 +1,4 @@
-# OmniMon CLI Manual (v6.8.0)
+# OmniMon CLI Manual (v6.8.2)
 
 ## Overview
 

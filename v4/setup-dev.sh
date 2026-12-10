@@ -46,11 +46,19 @@ fi
 # 4. Platform-specific dependencies
 echo -n "[4/4] Dependencias de plataforma: "
 if [ "$(uname)" == "Linux" ]; then
-    if dpkg -s libwebkit2gtk-4.1-dev &> /dev/null 2>&1; then
+    HAS_WEBKIT=0
+    if command -v dpkg &> /dev/null && dpkg -s libwebkit2gtk-4.1-dev &> /dev/null 2>&1; then
+        HAS_WEBKIT=1
+    elif command -v rpm &> /dev/null && rpm -q webkit2gtk4.1-devel &> /dev/null 2>&1; then
+        HAS_WEBKIT=1
+    elif command -v pacman &> /dev/null && pacman -Q webkit2gtk-4.1 &> /dev/null 2>&1; then
+        HAS_WEBKIT=1
+    fi
+    if [ "$HAS_WEBKIT" -eq 1 ]; then
         echo "Linux deps OK"
     else
         echo "FALTAN"
-        echo "  -> Ejecuta: sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev"
+        echo "  -> Fedora: ver v4/INSTALACION_PREREQUISITOS.md (dnf); Arch: (pacman). Debian/Ubuntu, ejecuta: sudo apt install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev"
         ERRORS=$((ERRORS + 1))
     fi
 elif [ "$(uname)" == "Darwin" ]; then

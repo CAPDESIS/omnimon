@@ -13,17 +13,17 @@ cask "omnimon" do
 
   app "OmniMon.app"
 
-  postflight do
-    ohai "Launching OmniMon..."
-    system "open", "/Applications/OmniMon.app"
-  end
-
   uninstall quit: "com.omnimon.desktop"
 
   zap trash: [
     "~/Library/Application Support/com.omnimon.desktop",
     "~/Library/Caches/com.omnimon.desktop",
     "~/Library/Preferences/com.omnimon.desktop.plist",
+    "~/Library/Logs/com.omnimon.desktop",
+    "~/Library/Saved Application State/com.omnimon.desktop.savedState",
+    "~/Library/WebKit/com.omnimon.desktop",
+    "~/Library/LaunchAgents/com.omnimon.memory-guard.plist",
+    "~/.local/state/omnimon-memory-guard",
     "~/.config/macmon",
     "~/.local/share/macmon"
   ]

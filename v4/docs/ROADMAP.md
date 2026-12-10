@@ -86,7 +86,7 @@ Reference files:
 - [x] Automated CVE scanning via `cargo-audit` and `bun audit` / `audit-ci` (no `.github/dependabot.yml` configured)
 
 ### Documentation
-- [x] Bilingual documentation (English + Spanish) for `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `v4/docs/ROADMAP.md` (`CHANGELOG.md` uses mixed single-language entries by release: English for 1.x-6.0.1 and 6.8.x, Spanish for 6.1.0-6.7.0; `AUDIT_ARCHITECTURE.md` is Spanish-only; no root `ARCHITECTURE.md`)
+- [~] PARTIAL: bilingual documentation (English + Spanish) for `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `v4/docs/ROADMAP.md` (`CHANGELOG.md` uses mixed single-language entries by release: English for 1.x-6.0.1 and 6.8.x, Spanish for 6.1.0-6.7.0; `AUDIT_ARCHITECTURE.md` is Spanish-only; no root `ARCHITECTURE.md`)
 - [x] License: pure MIT license (`LICENSE`; no Commons Clause)
 - [x] No AI attribution in repository
 
