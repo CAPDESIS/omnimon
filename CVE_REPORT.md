@@ -1,47 +1,25 @@
 # OmniMon CVE Report
 
-Date: 2026-09-11
-Command: `cargo audit` (CI job in `.github/workflows/omnimon-ci.yml`) plus lockfile inspection
-Workspace: `v4/`
-Lockfile SoT: `v4/Cargo.lock`
+Date: 2026-12-10
+Command: `python3 scripts/cve_report.py` (wraps `cargo audit` and `bun audit`; exit 0 clean, 1 findings, 2 incomplete)
+Result: **Rust: 0 advisories. Bun: 0 advisories.** (`cargo-audit` and `bun` were both available, so the run is complete.)
+Lockfile SoT: `v4/Cargo.lock`, `v4/apps/desktop/bun.lock`
 
-## Executive Summary
+## Mitigations carried by the lockfiles
 
-- `CVE-2026-25727` / `RUSTSEC-2026-0009` in `time 0.3.45` is **mitigated in the current lockfile**.
-- Installed `time` version: **0.3.54** (patched floor is `>= 0.3.47`).
-- `RUSTSEC-2026-0258` in `h2 0.4.15` was present on 2026-09-11; lockfile bumped to **`h2 0.4.16`**.
-- Informational `unmaintained` / `unsound` warnings may still appear from the GTK3/Linux desktop stack; they are not counted as confirmed CVEs.
-- Re-run `cargo audit` in `v4/` before claiming a clean advisory set; this file tracks lockfile evidence plus the 2026-09-11 scan.
+These advisories were reported against older versions in earlier revisions of this file. The resolved versions below are read from the current lockfiles.
 
-## Confirmed CVEs
+| Crate / package | Resolved version | Why it matters |
+| --- | --- | --- |
+| `time` | 0.3.55 | `CVE-2026-25727` / `RUSTSEC-2026-0009` needs `>= 0.3.47` |
+| `h2` | 0.4.20 | `RUSTSEC-2026-0258` needs `>= 0.4.16` |
+| `url`, `cookie` | 2.5.9, 0.18.3 | `RUSTSEC-2026-0592` / `0594` mitigations (PR #114) |
+| `ed25519-dalek` | 3.0.0 | `RUSTSEC-2026-0620` mitigation (PR #119) |
+| `glib`, `tauri` | 0.22.11, 2.13.0 | `GHSA-wrw7-89jp-8q8g` mitigation (CHANGELOG 6.8.2) |
+| `ws`, `undici`, `vite` | pinned `8.23.0`, `7.30.2`, `8.3.8` in `v4/apps/desktop/package.json` | exact pins protect against stale HIGH advisories |
 
-| CVE | RustSec | Affected crate | Lockfile version | Patched version | Status |
-| --- | --- | --- | --- | --- | --- |
-| `CVE-2026-25727` | `RUSTSEC-2026-0009` | `time` | `0.3.54` | `>= 0.3.47` | Mitigated in lockfile |
-| `RUSTSEC-2026-0258` | `RUSTSEC-2026-0258` | `h2` | `0.4.16` | `>= 0.4.16` | Mitigated in lockfile (was 0.4.15) |
-| n/a | `RUSTSEC-2026-0340` + `RUSTSEC-2026-0341` | `quinn-proto` | `0.11.19` | `>= 0.11.18` (0340), `>= 0.11.17` (0341) | Mitigated in lockfile (bump PR #70, `2cb64ce`, to 0.11.18; refreshed to 0.11.19 by #95) |
+## Caveats
 
-## Vulnerability Detail
-
-### `CVE-2026-25727` / `RUSTSEC-2026-0009`
-
-- Crate: `time`
-- Historical report (2026-03-08): `0.3.45` pending, blocked by an older `mac-notification-sys` pin
-- Current lockfile: `0.3.54` (`v4/Cargo.lock` package `time`)
-- Fixed version: `0.3.47` or newer
-- Risk summary: specially crafted RFC 2822 date input can cause stack exhaustion
-- Status: **mitigated** in this workspace lock. Do not `cargo update -p time` solely for this CVE unless `cargo audit` flags it again.
-
-## Informational Warnings
-
-These were reported by `cargo audit`, but they are not counted as confirmed CVEs:
-
-- GTK3 bindings marked unmaintained: `atk`, `atk-sys`, `gdk`, `gdk-sys`, `gdkwayland-sys`, `gdkx11`, `gdkx11-sys`, `gtk`, `gtk-sys`, `gtk3-macros`
-- Other unmaintained crates: `fxhash`, `paste`, `proc-macro-error`, `unic-char-property`, `unic-char-range`, `unic-common`, `unic-ucd-ident`, `unic-ucd-version`
-- Unsoundness advisories: `glib 0.18.5`, `lru 0.12.5`
-
-## Recommended Remediation Order
-
-1. Patch `time` to `0.3.47+` and rerun `cargo audit`.
-2. Review whether GTK3-linked crates are only present on Linux desktop paths and plan migration to maintained GTK4-era dependencies where feasible.
-3. Review `lru` and `glib` transitive pins, especially for Linux desktop builds.
+- `cargo audit` in CI (`.github/workflows/omnimon-ci.yml`) is the gate; it deliberately ignores the `unmaintained`/`unsound` class caused by Tauri's GTK3 stack.
+- Exact pins freeze versions: re-check `ws`, `undici` and `vite` on each audit instead of assuming they are current.
+- Regenerate this report with the command above after every dependency bump; the date at the top is the date of the last run.

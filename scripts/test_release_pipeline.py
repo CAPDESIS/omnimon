@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -111,6 +112,22 @@ class WorkflowGraphTests(unittest.TestCase):
         self.assertIn(RELEASE_IF, self.jobs["signing-key-preflight"]["if"])
         steps = self.jobs["signing-key-preflight"]["steps"]
         self.assertTrue(any("--check-key" in str(s.get("run", "")) for s in steps))
+
+    def test_release_waits_for_the_test_job(self) -> None:
+        self.assertIn("test", self.needs("release"))
+
+    def test_no_dead_nsis_asset_branch(self) -> None:
+        # tauri.conf.json bundles msi/appimage/deb/rpm/dmg only; an NSIS
+        # branch can never match and hides real packaging mistakes.
+        # Word boundary: a bare substring check would also reject ordinary
+        # words such as "consistent" in a future comment.
+        text = WORKFLOW.read_text()
+        self.assertIsNone(re.search(r"\bnsis\b", text, re.IGNORECASE))
+
+    def test_linux_release_builds_on_the_old_glibc_baseline(self) -> None:
+        legs = self.jobs["release"]["strategy"]["matrix"]["include"]
+        linux = [leg for leg in legs if leg["platform"] == "linux"]
+        self.assertEqual([leg["os"] for leg in linux], ["ubuntu-22.04"])
 
     def test_publish_waits_for_every_gate(self) -> None:
         needs = set(self.needs("publish-release"))

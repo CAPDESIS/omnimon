@@ -1236,7 +1236,13 @@ pub fn run() {
 
             let menu = Menu::with_items(app, &[&show, &settings, &sep, &quit])?;
 
+            // The icon is set here (not via `app.trayIcon` in tauri.conf.json):
+            // Tauri auto-creates a tray from that config, which produced a
+            // second, menu-less icon next to this one. Use the same 512px
+            // icon the config used; `default_window_icon()` resolves to the
+            // first PNG in bundle.icon (32x32), which is blurry on Retina.
             let tray_icon = TrayIconBuilder::new()
+                .icon(tauri::include_image!("./icons/icon.png"))
                 .menu(&menu)
                 .tooltip(tr(locale, "tray.tooltip_idle"))
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -1410,6 +1416,18 @@ pub fn run() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Regression for #204: an `app.trayIcon` entry makes Tauri create a
+    /// second, menu-less tray next to the one built in `run()`.
+    #[test]
+    fn tauri_config_does_not_declare_a_second_tray_icon() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        assert!(
+            conf.pointer("/app/trayIcon").is_none(),
+            "app.trayIcon must stay unset: run() builds the only tray icon"
+        );
+    }
 
     #[test]
     fn kill_processes_with_rejects_batches_above_limit() {
