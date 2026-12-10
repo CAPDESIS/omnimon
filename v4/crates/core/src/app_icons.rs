@@ -309,7 +309,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    fn scratch_file(tag: &str, ext: &str, body: &[u8]) -> PathBuf {
+    fn scratch_file(tag: &str, ext: &str, body: &[u8]) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(
             "omnimon-icon-test-{tag}-{}.{ext}",
             std::process::id()
