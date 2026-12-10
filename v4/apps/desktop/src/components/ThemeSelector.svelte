@@ -26,15 +26,33 @@
     showDropdown = !showDropdown;
   }
 
+  let rootEl: HTMLDivElement | undefined = $state();
+
+  // Escape closes only the dropdown: stop it in the capture phase (Svelte
+  // delegates bubbling events) before it reaches the Settings dialog handler, which closes the whole dialog on Escape.
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") showDropdown = false;
+    if (e.key === "Escape" && showDropdown) {
+      e.stopPropagation();
+      showDropdown = false;
+    }
+  }
+
+  function handleWindowPointerDown(e: PointerEvent) {
+    if (showDropdown && rootEl && !rootEl.contains(e.target as Node)) showDropdown = false;
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onpointerdown={handleWindowPointerDown} />
 
-<div class="theme-selector">
-  <button class="selector-btn" onclick={toggleDropdown} aria-label={t("themeSelector.selectTheme")}>
+<div class="theme-selector" bind:this={rootEl} onkeydowncapture={handleKeydown} role="presentation">
+  <button
+    id="theme-select"
+    class="selector-btn"
+    onclick={toggleDropdown}
+    aria-haspopup="true"
+    aria-expanded={showDropdown}
+    aria-label={t("themeSelector.selectTheme")}
+  >
     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="5"></circle>
       <line x1="12" y1="1" x2="12" y2="3"></line>

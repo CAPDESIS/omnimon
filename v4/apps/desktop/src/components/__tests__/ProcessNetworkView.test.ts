@@ -66,6 +66,13 @@ describe("ProcessNetworkView", () => {
     expect(screen.getByText("4.0 KB/s")).toBeInTheDocument();
   });
 
+  it("localizes the total up/down headers", () => {
+    render(ProcessNetworkView);
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers).toContain("↑ Total");
+    expect(headers).toContain("↓ Total");
+  });
+
   it("renders real donut chart with shares, no placeholder", () => {
     const { container } = render(ProcessNetworkView);
     expect(screen.getByTestId("process-donut-chart")).toBeInTheDocument();

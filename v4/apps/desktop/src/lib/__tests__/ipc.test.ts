@@ -173,6 +173,16 @@ describe("ipcGetMetrics", () => {
 });
 
 describe("ipcKillProcess", () => {
+  it("accepts PIDs above i32 max (u32 on Windows)", async () => {
+    mockInvoke.mockResolvedValue(true);
+    expect(await ipcKillProcess(0x80000000, 1_700_000_000)).toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith("kill_process", { pid: 0x80000000, startTime: 1_700_000_000 });
+  });
+
+  it("rejects PIDs above u32 max", async () => {
+    await expect(ipcKillProcess(0x100000000, 1_700_000_000)).rejects.toThrow();
+  });
+
   it("returns true on valid boolean response", async () => {
     mockInvoke.mockResolvedValue(true);
     expect(await ipcKillProcess(42, 1_700_000_000)).toBe(true);
