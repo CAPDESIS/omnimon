@@ -193,25 +193,56 @@ pub fn get_settings_path() -> PathBuf {
 }
 
 pub fn read_settings() -> Settings {
-    let path = get_settings_path();
-    let mut settings = if let Ok(content) = fs::read_to_string(&path) {
-        serde_json::from_str(&content).unwrap_or_default()
-    } else {
-        Settings::default()
+    read_settings_from(&get_settings_path())
+}
+
+/// Read settings from `path`. A missing file yields defaults. A file that
+/// exists but does not parse is moved aside as `*.corrupt-<ts>.bak` (so the
+/// user's data is never silently overwritten) and a warning is logged.
+pub fn read_settings_from(path: &std::path::Path) -> Settings {
+    let mut settings = match fs::read_to_string(path) {
+        Ok(content) => match serde_json::from_str::<Settings>(&content) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                match crate::secure_fs::quarantine_corrupt(path) {
+                    Ok(bak) => tracing::warn!(
+                        path = %path.display(),
+                        backup = %bak.display(),
+                        error = %err,
+                        "settings file is corrupt; moved aside and using defaults"
+                    ),
+                    Err(move_err) => tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        move_error = %move_err,
+                        "settings file is corrupt and could not be moved aside; using defaults"
+                    ),
+                }
+                Settings::default()
+            }
+        },
+        Err(_) => Settings::default(),
     };
     sanitize_settings(&mut settings);
     settings
 }
 
 pub fn write_settings(settings: &Settings) -> Result<(), std::io::Error> {
-    let path = get_settings_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    write_settings_to(&get_settings_path(), settings)
+}
+
+/// Atomically write sanitized settings to `path` (0600, temp + fsync + rename).
+pub fn write_settings_to(
+    path: &std::path::Path,
+    settings: &Settings,
+) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::secure_fs::create_private_dir(parent)?;
     }
     let mut sanitized = settings.clone();
     sanitize_settings(&mut sanitized);
     let content = serde_json::to_string_pretty(&sanitized)?;
-    fs::write(path, content)
+    crate::secure_fs::write_atomic(path, content.as_bytes())
 }
 
 fn clamp_idle_threshold(value: f64) -> f64 {
@@ -266,6 +297,51 @@ fn normalize_ai_profile(profile: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("omnimon-settings-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn corrupt_settings_are_preserved_as_backup_not_overwritten() {
+        let d = scratch("corrupt");
+        let f = d.join("preferences.json");
+        fs::write(&f, b"{ \"poll_interval_ms\": 5").unwrap();
+        let s = read_settings_from(&f);
+        assert_eq!(s.poll_interval_ms, Settings::default().poll_interval_ms);
+        let baks: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(baks.len(), 1);
+        assert_eq!(
+            fs::read(baks[0].path()).unwrap(),
+            b"{ \"poll_interval_ms\": 5"
+        );
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_then_read_roundtrips_and_is_private() {
+        let d = scratch("roundtrip");
+        let f = d.join("nested").join("preferences.json");
+        write_settings_to(&f, &Settings::default()).unwrap();
+        let back = read_settings_from(&f);
+        assert_eq!(back.poll_interval_ms, Settings::default().poll_interval_ms);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn sanitize_profile_presets_restores_defaults_when_empty() {

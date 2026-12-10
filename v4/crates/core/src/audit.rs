@@ -163,13 +163,27 @@ pub fn build_security_heartbeat(
     }
 }
 
+/// Heartbeat log size cap before it is rotated to `<name>.1` (single backup).
+const MAX_HEARTBEAT_LOG_BYTES: u64 = 4 * 1024 * 1024;
+
+fn rotate_heartbeat_log(path: &Path, max_bytes: u64) {
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if size < max_bytes {
+        return;
+    }
+    let mut rotated = path.as_os_str().to_owned();
+    rotated.push(".1");
+    let _ = fs::remove_file(&rotated);
+    let _ = fs::rename(path, &rotated);
+}
+
 pub fn persist_encrypted_security_heartbeat(
     path: impl AsRef<Path>,
     key: &[u8; 32],
     heartbeat: &SecurityHeartbeat,
 ) -> Result<(), String> {
     if let Some(parent) = path.as_ref().parent() {
-        fs::create_dir_all(parent)
+        crate::secure_fs::create_private_dir(parent)
             .map_err(|e| format!("failed to create heartbeat dir {}: {e}", parent.display()))?;
     }
 
@@ -177,16 +191,14 @@ pub fn persist_encrypted_security_heartbeat(
     let encoded = serde_json::to_string(&payload)
         .map_err(|e| format!("failed to serialize encrypted heartbeat: {e}"))?;
 
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path.as_ref())
-        .map_err(|e| {
-            format!(
-                "failed to open heartbeat log {}: {e}",
-                path.as_ref().display()
-            )
-        })?;
+    rotate_heartbeat_log(path.as_ref(), MAX_HEARTBEAT_LOG_BYTES);
+
+    let mut file = crate::secure_fs::open_private_append(path.as_ref()).map_err(|e| {
+        format!(
+            "failed to open heartbeat log {}: {e}",
+            path.as_ref().display()
+        )
+    })?;
 
     file.write_all(encoded.as_bytes())
         .and_then(|_| file.write_all(b"\n"))

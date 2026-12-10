@@ -207,9 +207,55 @@ fn plugin_root(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn load_manifest(path: &Path) -> PluginManifest {
     match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str::<PluginManifest>(&contents).unwrap_or_default(),
+        Ok(contents) => match serde_json::from_str::<PluginManifest>(&contents) {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                // Never silently drop the inventory: keep the bytes aside.
+                let backup = macmon_core::secure_fs::quarantine_corrupt(path);
+                tracing::warn!(
+                    path = %path.display(),
+                    backup = ?backup.ok(),
+                    error = %err,
+                    "plugin manifest is corrupt; moved aside and starting empty"
+                );
+                PluginManifest::default()
+            }
+        },
         Err(_) => PluginManifest::default(),
     }
+}
+
+/// Strip a leading UTF-8 BOM so Lua does not choke on `\u{FEFF}` and report
+/// a confusing syntax error on line 1.
+fn strip_bom(source: &str) -> &str {
+    source.strip_prefix('\u{FEFF}').unwrap_or(source)
+}
+
+/// A plugin id is only ever `[a-z0-9-]` (see `sanitize_file_stem`). Anything
+/// else in a persisted manifest is treated as tampering.
+fn is_safe_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Resolve the on-disk script for a stored plugin. The persisted
+/// `script_path` is never trusted: the path is always rebuilt as
+/// `<scripts_dir>/<id>.lua` and symlinks are rejected, so a manipulated
+/// `index.json` cannot read or delete files outside `scripts/`.
+fn resolve_script_path(scripts_dir: &Path, plugin_id: &str) -> Result<PathBuf, String> {
+    if !is_safe_plugin_id(plugin_id) {
+        return Err(format!("plugin id '{plugin_id}' is not valid"));
+    }
+    let path = scripts_dir.join(format!("{plugin_id}.lua"));
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err("plugin script must not be a symlink".to_string());
+        }
+    }
+    Ok(path)
 }
 
 fn save_manifest(path: &Path, plugins: &[StoredPlugin]) -> Result<(), String> {
@@ -218,7 +264,7 @@ fn save_manifest(path: &Path, plugins: &[StoredPlugin]) -> Result<(), String> {
         plugins: plugins.to_vec(),
     };
     let contents = serde_json::to_string_pretty(&manifest).map_err(|err| err.to_string())?;
-    fs::write(path, contents).map_err(|err| err.to_string())
+    macmon_core::secure_fs::write_atomic(path, contents.as_bytes()).map_err(|err| err.to_string())
 }
 
 fn humanize_plugin_id(id: &str) -> String {
@@ -413,7 +459,7 @@ fn run_plugin_source(file_name: &str, source: &str) -> Result<ValidationResult, 
     )
     .map_err(|err| err.to_string())?;
 
-    lua.load(source)
+    lua.load(strip_bom(source))
         .set_name(file_name)
         .exec()
         .map_err(|err| err.to_string())?;
@@ -540,7 +586,7 @@ impl PluginEngine {
 
         let id = sanitize_file_stem(&file_name)?;
         let validation = run_plugin_source(&file_name, &source)?;
-        let script_path = self.scripts_dir.join(format!("{id}.lua"));
+        let script_path = resolve_script_path(&self.scripts_dir, &id)?;
 
         let mut state = write_lock_or_recover(&self.state);
         let exists = state.plugins.iter().any(|plugin| plugin.id == id);
@@ -548,7 +594,8 @@ impl PluginEngine {
             return Err(format!("plugin registry is full (max {MAX_PLUGINS})"));
         }
 
-        fs::write(&script_path, source).map_err(|err| err.to_string())?;
+        macmon_core::secure_fs::write_atomic(&script_path, source.as_bytes())
+            .map_err(|err| err.to_string())?;
 
         let plugin = StoredPlugin {
             id: id.clone(),
@@ -617,7 +664,9 @@ impl PluginEngine {
 
         let plugin = state.plugins.remove(index);
         state.runtime.remove(plugin_id);
-        let _ = fs::remove_file(plugin.script_path);
+        if let Ok(path) = resolve_script_path(&self.scripts_dir, &plugin.id) {
+            let _ = fs::remove_file(path);
+        }
         self.persist(&state.plugins)
     }
 
@@ -635,8 +684,8 @@ impl PluginEngine {
             }
 
             let started = Instant::now();
-            let result = fs::read_to_string(&plugin.script_path)
-                .map_err(|err| err.to_string())
+            let result = resolve_script_path(&self.scripts_dir, &plugin.id)
+                .and_then(|path| fs::read_to_string(path).map_err(|err| err.to_string()))
                 .and_then(|source| run_plugin_source(&plugin.file_name, &source));
             let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
@@ -1191,6 +1240,85 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("empty"));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn scratch_root(tag: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("omnimon-plugin-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    const OK_SCRIPT: &str = "function collect(ctx) return { metrics = { { name = \"ok\", value = 1.0, kind = \"gauge\" } } } end";
+
+    #[test]
+    fn bom_prefixed_plugin_installs() {
+        let root = scratch_root("bom");
+        let engine = PluginEngine::from_root(root.clone()).unwrap();
+        let source = format!("\u{FEFF}{OK_SCRIPT}");
+        engine
+            .install_plugin("bom.lua".into(), source)
+            .expect("BOM must be stripped, not a syntax error");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tampered_script_path_never_reads_or_deletes_outside_scripts() {
+        let root = scratch_root("tamper");
+        let secret = root.join("outside.lua");
+        fs::write(&secret, OK_SCRIPT).unwrap();
+        let engine = PluginEngine::from_root(root.clone()).unwrap();
+        engine
+            .install_plugin("demo.lua".into(), OK_SCRIPT.into())
+            .unwrap();
+        {
+            let mut state = engine.state.write().unwrap();
+            state.plugins[0].script_path = secret.to_string_lossy().into_owned();
+        }
+        engine.poll_once();
+        engine.remove_plugin("demo").unwrap();
+        assert!(secret.exists(), "file outside scripts/ must survive remove");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_script_is_rejected() {
+        let root = scratch_root("symlink");
+        let engine = PluginEngine::from_root(root.clone()).unwrap();
+        engine
+            .install_plugin("demo.lua".into(), OK_SCRIPT.into())
+            .unwrap();
+        let target = root.join("elsewhere.lua");
+        fs::write(&target, OK_SCRIPT).unwrap();
+        let link = engine.scripts_dir.join("demo.lua");
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        engine.poll_once();
+        let listed = engine.list_plugins();
+        assert_eq!(listed[0].status, "error");
+        assert!(listed[0]
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("symlink"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_manifest_is_preserved_not_dropped() {
+        let root = scratch_root("corrupt");
+        fs::write(root.join(MANIFEST_FILENAME), b"{ not json").unwrap();
+        let engine = PluginEngine::from_root(root.clone()).unwrap();
+        assert!(engine.list_plugins().is_empty());
+        let baks = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .count();
+        assert_eq!(baks, 1);
         let _ = fs::remove_dir_all(&root);
     }
 

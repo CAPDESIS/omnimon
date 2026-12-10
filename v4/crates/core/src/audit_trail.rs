@@ -3,7 +3,7 @@
 use crate::crypto;
 use crate::security::ProcessThreatLabel;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -55,7 +55,7 @@ impl EncryptedAuditTrail {
     }
 
     pub fn append_record(&self, key: &[u8; 32], record: &MitreAlertRecord) -> Result<(), String> {
-        fs::create_dir_all(&self.root_dir).map_err(|e| {
+        crate::secure_fs::create_private_dir(&self.root_dir).map_err(|e| {
             format!(
                 "failed to create audit dir {}: {e}",
                 self.root_dir.display()
@@ -69,10 +69,7 @@ impl EncryptedAuditTrail {
             .map_err(|e| format!("failed to serialize encrypted record: {e}"))?;
 
         let active = self.active_file();
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&active)
+        let mut file = crate::secure_fs::open_private_append(&active)
             .map_err(|e| format!("failed to open audit file {}: {e}", active.display()))?;
 
         file.write_all(line.as_bytes())
@@ -150,6 +147,27 @@ mod tests {
         let write_result = trail.append_record(&key, &record);
         assert!(write_result.is_ok());
         assert!(trail.active_file().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_dir_and_log_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("omnimon-audit-perm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let trail = EncryptedAuditTrail::new(&dir, 1024, 3);
+        let record = MitreAlertRecord {
+            timestamp_unix_ms: 1,
+            pid: 1,
+            process_name: "p".into(),
+            confidence: 0.5,
+            technique_ids: vec![],
+        };
+        trail.append_record(&[1u8; 32], &record).unwrap();
+        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&trail.active_file()), 0o600);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn unique_dir(tag: &str) -> std::path::PathBuf {

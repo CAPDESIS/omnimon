@@ -74,20 +74,36 @@ fn resolve_native_icon_data_url(
     None
 }
 
+/// Largest icon file accepted before it is base64-encoded into IPC payloads.
+const MAX_ICON_BYTES: u64 = 512 * 1024;
+
+/// Detect the image type from magic bytes. The file extension is never
+/// trusted, and SVG (script-capable) is intentionally not accepted.
+fn sniff_icon_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        Some("image/x-icon")
+    } else {
+        None
+    }
+}
+
 fn file_to_data_url(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    let mime = match path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("svg") => "image/svg+xml",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("ico") => "image/x-icon",
-        _ => return None,
-    };
+    use std::io::Read;
+
+    let file = fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ICON_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_ICON_BYTES {
+        return None;
+    }
+    let mime = sniff_icon_mime(&bytes)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     Some(format!("data:{mime};base64,{encoded}"))
 }
@@ -291,6 +307,46 @@ mod tests {
         let url = file_to_data_url(&path).expect("png data url");
         assert!(url.starts_with("data:image/png;base64,"));
         let _ = std::fs::remove_file(path);
+    }
+
+    fn scratch_file(tag: &str, ext: &str, body: &[u8]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "omnimon-icon-test-{tag}-{}.{ext}",
+            std::process::id()
+        ));
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn file_to_data_url_trusts_content_not_extension() {
+        // Script-bearing SVG renamed to .png must not become an image.
+        let svg = scratch_file(
+            "svg",
+            "png",
+            b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>",
+        );
+        assert!(file_to_data_url(&svg).is_none());
+        // Real PNG bytes under a misleading extension get the real MIME.
+        let png = scratch_file("realpng", "ico", b"\x89PNG\r\n\x1a\nrest");
+        assert!(file_to_data_url(&png)
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        // SVG by extension is rejected.
+        let svg2 = scratch_file("svg2", "svg", b"<svg/>");
+        assert!(file_to_data_url(&svg2).is_none());
+        for p in [svg, png, svg2] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn file_to_data_url_rejects_oversized_icon() {
+        let mut body = b"\x89PNG\r\n\x1a\n".to_vec();
+        body.resize(MAX_ICON_BYTES as usize + 1, 0);
+        let big = scratch_file("big", "png", &body);
+        assert!(file_to_data_url(&big).is_none());
+        let _ = std::fs::remove_file(big);
     }
 
     #[test]
