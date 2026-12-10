@@ -794,7 +794,11 @@ fn parse_network_alert_rules_payload(
     if payload_json.len() > MAX_NETWORK_ALERT_RULES_PAYLOAD_BYTES {
         return Err("error_payload_too_large".to_string());
     }
-    serde_json::from_str(payload_json).map_err(|e| format!("error_invalid_json:{}", e))
+    let rules: Vec<macmon_core::network_alerts::NetworkAlertRule> =
+        serde_json::from_str(payload_json).map_err(|e| format!("error_invalid_json:{}", e))?;
+    macmon_core::network_alerts::validate_rules(&rules)
+        .map_err(|e| format!("error_invalid_rule:{}", e))?;
+    Ok(rules)
 }
 
 fn set_network_alert_rules_with<F>(payload_json: &str, mut set_rules: F) -> Result<usize, String>
@@ -1559,6 +1563,19 @@ mod tests {
 
         assert!(err.starts_with("error_invalid_json:"));
         assert!(!applied);
+    }
+
+    #[test]
+    fn set_network_alert_rules_with_rejects_nan_and_bad_rules_without_applying() {
+        let bad_regex = r#"[{"id":"r","name":"n","enabled":true,"condition":{"kind":"suspicious_destination","patterns":["("]},"severity":"warning","cooldown_seconds":10,"notify_ai":false}]"#;
+        let neg = r#"[{"id":"r","name":"n","enabled":true,"condition":{"kind":"high_bandwidth","threshold_mbps":-1.0,"direction":"both","process":null},"severity":"warning","cooldown_seconds":10,"notify_ai":false}]"#;
+        let empty_id = r#"[{"id":"","name":"n","enabled":true,"condition":{"kind":"new_external_connection","exclude_known":true},"severity":"warning","cooldown_seconds":10,"notify_ai":false}]"#;
+        for payload in [bad_regex, neg, empty_id] {
+            let mut applied = false;
+            let err = set_network_alert_rules_with(payload, |_| applied = true).unwrap_err();
+            assert!(err.starts_with("error_invalid_rule:"), "{err}");
+            assert!(!applied);
+        }
     }
 
     #[test]

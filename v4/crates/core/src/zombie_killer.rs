@@ -133,7 +133,12 @@ fn classify_process(
     config: &ZombieKillerConfig,
     now_unix_secs: u64,
 ) -> Option<ZombieCandidate> {
-    if crate::killer::is_immutable_blocked_process_name(&proc.name) {
+    // Path-aware: a protected name from an unknown path fails closed, while
+    // an impostor such as /tmp/launchd stays a normal candidate.
+    if crate::killer::is_immutable_blocked_process(
+        &proc.name,
+        proc.exe_path.as_deref().map(std::path::Path::new),
+    ) {
         return None;
     }
 
@@ -229,6 +234,14 @@ mod tests {
         let config = ZombieKillerConfig::default();
         let procs = vec![make_proc(1, "launchd", 99.0, 10_000_000_000, 0)];
         assert!(identify_candidates(&procs, &config, 10_000_000).is_empty());
+    }
+
+    #[test]
+    fn impostor_with_protected_name_from_untrusted_path_is_a_candidate() {
+        let config = ZombieKillerConfig::default();
+        let mut p = make_proc(1, "launchd", 99.0, 10_000_000_000, 0);
+        p.exe_path = Some("/tmp/launchd".into());
+        assert_eq!(identify_candidates(&[p], &config, 10_000_000).len(), 1);
     }
 
     #[test]

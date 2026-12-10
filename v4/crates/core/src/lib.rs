@@ -16,6 +16,7 @@ mod os_native;
 pub mod process_identity;
 pub mod rate_limit;
 pub mod rules_engine;
+pub mod secure_fs;
 pub mod security;
 pub mod settings;
 pub mod telemetry;

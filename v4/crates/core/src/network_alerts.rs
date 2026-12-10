@@ -1,13 +1,135 @@
 use crate::network::{NetworkFlowSample, ProcessConnectionEvent};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 pub type NetworkSnapshot = NetworkFlowSample;
 
 const REQUIRED_CONSECUTIVE_MATCHES: u32 = 3;
+
+pub const MAX_ALERT_RULES: usize = 256;
+pub const MAX_ALERT_PATTERNS: usize = 10;
+pub const MAX_ALERT_PATTERN_LEN: usize = 200;
+const MAX_ALERT_ID_LEN: usize = 64;
+const MAX_ALERT_NAME_LEN: usize = 120;
+const MAX_ALERT_PROCESS_LEN: usize = 120;
+const MAX_ALERT_COOLDOWN_SECS: u32 = 86_400;
+const MAX_ALERT_THRESHOLD: f64 = 1_000_000.0;
+const MAX_ALERT_PORTS: usize = 1024;
+const MAX_ALERT_CONNECTIONS: usize = 1_000_000;
+const REGEX_SIZE_LIMIT: usize = 1 << 20;
+const REGEX_CACHE_CAP: usize = 256;
+
+fn compile_alert_pattern(pattern: &str) -> Result<Regex, String> {
+    RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| format!("invalid regex: {e}"))
+}
+
+/// Compile-once cache so the watcher does not rebuild every pattern on each
+/// 3s tick. Invalid patterns are cached as `None`.
+fn cached_pattern(pattern: &str) -> Option<Arc<Regex>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Regex>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().ok()?;
+    if let Some(hit) = guard.get(pattern) {
+        return hit.clone();
+    }
+    if guard.len() >= REGEX_CACHE_CAP {
+        guard.clear();
+    }
+    let compiled = compile_alert_pattern(pattern).ok().map(Arc::new);
+    guard.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
+fn check_len(label: &str, value: &str, min: usize, max: usize) -> Result<(), String> {
+    let len = value.trim().chars().count();
+    if len < min || value.chars().count() > max {
+        return Err(format!("{label} must be {min}..={max} characters"));
+    }
+    Ok(())
+}
+
+/// Validate a rule set before it becomes active. Mirrors the frontend checks
+/// so a direct IPC/CLI call cannot bypass them.
+pub fn validate_rules(rules: &[NetworkAlertRule]) -> Result<(), String> {
+    if rules.len() > MAX_ALERT_RULES {
+        return Err(format!("too many rules (max {MAX_ALERT_RULES})"));
+    }
+    for rule in rules {
+        check_len("rule id", &rule.id, 1, MAX_ALERT_ID_LEN)?;
+        check_len("rule name", &rule.name, 1, MAX_ALERT_NAME_LEN)?;
+        if rule.cooldown_seconds > MAX_ALERT_COOLDOWN_SECS {
+            return Err(format!(
+                "cooldown_seconds must be <= {MAX_ALERT_COOLDOWN_SECS}"
+            ));
+        }
+        match &rule.condition {
+            AlertCondition::HighBandwidth {
+                threshold_mbps,
+                process,
+                ..
+            } => {
+                if !threshold_mbps.is_finite()
+                    || *threshold_mbps < 0.0
+                    || *threshold_mbps > MAX_ALERT_THRESHOLD
+                {
+                    return Err("threshold_mbps must be finite in 0..=1000000".to_string());
+                }
+                if let Some(p) = process {
+                    check_len("process", p, 0, MAX_ALERT_PROCESS_LEN)?;
+                }
+            }
+            AlertCondition::NewExternalConnection { .. } => {}
+            AlertCondition::UnusualPort { suspicious_ports } => {
+                if suspicious_ports.len() > MAX_ALERT_PORTS {
+                    return Err(format!("too many ports (max {MAX_ALERT_PORTS})"));
+                }
+            }
+            AlertCondition::ProcessNetworkSpike {
+                process_name,
+                multiplier,
+            } => {
+                check_len("process_name", process_name, 1, MAX_ALERT_PROCESS_LEN)?;
+                if !multiplier.is_finite()
+                    || *multiplier <= 0.0
+                    || *multiplier > MAX_ALERT_THRESHOLD
+                {
+                    return Err("multiplier must be finite and > 0".to_string());
+                }
+            }
+            AlertCondition::ConnectionCountExceeded {
+                max_connections,
+                process,
+            } => {
+                if *max_connections > MAX_ALERT_CONNECTIONS {
+                    return Err(format!(
+                        "max_connections must be <= {MAX_ALERT_CONNECTIONS}"
+                    ));
+                }
+                if let Some(p) = process {
+                    check_len("process", p, 0, MAX_ALERT_PROCESS_LEN)?;
+                }
+            }
+            AlertCondition::SuspiciousDestination { patterns } => {
+                if patterns.is_empty() || patterns.len() > MAX_ALERT_PATTERNS {
+                    return Err(format!(
+                        "patterns must have 1..={MAX_ALERT_PATTERNS} entries"
+                    ));
+                }
+                for pattern in patterns {
+                    check_len("pattern", pattern, 1, MAX_ALERT_PATTERN_LEN)?;
+                    compile_alert_pattern(pattern)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -554,7 +676,9 @@ fn check_suspicious_destination(
 ) -> Option<RuleCandidate> {
     let compiled = patterns
         .iter()
-        .filter_map(|pattern| Regex::new(pattern).ok())
+        .filter(|pattern| pattern.chars().count() <= MAX_ALERT_PATTERN_LEN)
+        .take(MAX_ALERT_PATTERNS)
+        .filter_map(|pattern| cached_pattern(pattern))
         .collect::<Vec<_>>();
     if compiled.is_empty() {
         return None;
@@ -647,6 +771,73 @@ pub fn reset_network_alert_state_for_tests() {
 
 #[cfg(test)]
 mod tests {
+    fn rule_with(condition: AlertCondition) -> NetworkAlertRule {
+        NetworkAlertRule {
+            id: "r1".into(),
+            name: "Rule".into(),
+            enabled: true,
+            condition,
+            severity: AlertSeverity::Warning,
+            cooldown_seconds: 60,
+            notify_ai: false,
+        }
+    }
+
+    #[test]
+    fn validate_rules_accepts_sane_rule_and_rejects_hostile_input() {
+        let ok = rule_with(AlertCondition::HighBandwidth {
+            threshold_mbps: 50.0,
+            direction: Direction::Both,
+            process: None,
+        });
+        assert!(validate_rules(std::slice::from_ref(&ok)).is_ok());
+
+        for bad in [f64::NAN, -1.0, f64::INFINITY, 1e12] {
+            let r = rule_with(AlertCondition::HighBandwidth {
+                threshold_mbps: bad,
+                direction: Direction::Both,
+                process: None,
+            });
+            assert!(validate_rules(&[r]).is_err(), "threshold {bad}");
+        }
+        for bad in [f64::NAN, 0.0, -2.0] {
+            let r = rule_with(AlertCondition::ProcessNetworkSpike {
+                process_name: "x".into(),
+                multiplier: bad,
+            });
+            assert!(validate_rules(&[r]).is_err(), "multiplier {bad}");
+        }
+        let invalid_regex = rule_with(AlertCondition::SuspiciousDestination {
+            patterns: vec!["(".into()],
+        });
+        assert!(validate_rules(&[invalid_regex]).is_err());
+        let long = rule_with(AlertCondition::SuspiciousDestination {
+            patterns: vec!["a".repeat(MAX_ALERT_PATTERN_LEN + 1)],
+        });
+        assert!(validate_rules(&[long]).is_err());
+        let many = rule_with(AlertCondition::SuspiciousDestination {
+            patterns: (0..=MAX_ALERT_PATTERNS).map(|i| format!("a{i}")).collect(),
+        });
+        assert!(validate_rules(&[many]).is_err());
+
+        let mut empty_id = ok.clone();
+        empty_id.id = "  ".into();
+        assert!(validate_rules(&[empty_id]).is_err());
+        let mut slow = ok.clone();
+        slow.cooldown_seconds = 86_401;
+        assert!(validate_rules(&[slow]).is_err());
+        let flood = vec![ok; MAX_ALERT_RULES + 1];
+        assert!(validate_rules(&flood).is_err());
+    }
+
+    #[test]
+    fn cached_pattern_reuses_compiled_regex_and_caches_invalid() {
+        let a = cached_pattern("^10\\.0\\.").unwrap();
+        let b = cached_pattern("^10\\.0\\.").unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(cached_pattern("(").is_none());
+    }
+
     use super::*;
     use crate::network::{
         NetworkCaptureBackend, ProcessNetworkThroughput, TrafficDirection, TransportProtocol,

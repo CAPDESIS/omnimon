@@ -231,21 +231,28 @@ fn path_is_trusted_for_blocked_process(exe_path: &Path) -> bool {
             || path_normalized.starts_with("/usr/sbin/")
             || path_normalized.starts_with("/lib/systemd/")
             || path_normalized.starts_with("/usr/lib/systemd/")
-            || path_normalized == "/usr/bin/xorg"
-            || path_normalized == "/usr/lib/xorg/xorg"
+            || path_normalized.starts_with("/bin/")
+            || path_normalized.starts_with("/usr/bin/")
+            || path_normalized.starts_with("/usr/libexec/")
+            || path_normalized.starts_with("/usr/lib/")
+            || path_normalized.starts_with("/lib/")
     } else {
         false
     }
 }
 
-pub(crate) fn is_immutable_blocked_process(process_name: &str, exe_path: Option<&Path>) -> bool {
+/// Path-aware protection check. A protected name running from an unknown
+/// path fails closed (protected), because we cannot prove it is not the real
+/// system process. A protected name running from a non-system path (for
+/// example `/tmp/launchd`) is an impostor and is not protected.
+pub fn is_immutable_blocked_process(process_name: &str, exe_path: Option<&Path>) -> bool {
     if !is_immutable_blocked_process_name(process_name) {
         return false;
     }
 
     match exe_path {
         Some(path) => path_is_trusted_for_blocked_process(path),
-        None => false,
+        None => true,
     }
 }
 
@@ -609,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn protected_name_without_trusted_path_is_not_immutable_blocked() {
+    fn protected_name_with_unknown_path_fails_closed() {
         #[cfg(target_os = "macos")]
         let proc_name = "WindowServer";
         #[cfg(target_os = "windows")]
@@ -617,7 +624,29 @@ mod tests {
         #[cfg(target_os = "linux")]
         let proc_name = "systemd";
 
-        assert!(!is_immutable_blocked_process(proc_name, None));
+        assert!(is_immutable_blocked_process(proc_name, None));
+        assert!(!is_immutable_blocked_process("node", None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_usr_bin_system_daemons_are_protected() {
+        assert!(is_immutable_blocked_process(
+            "Xwayland",
+            Some(Path::new("/usr/bin/Xwayland"))
+        ));
+        assert!(is_immutable_blocked_process(
+            "dbus-daemon",
+            Some(Path::new("/usr/bin/dbus-daemon"))
+        ));
+        assert!(is_immutable_blocked_process(
+            "NetworkManager",
+            Some(Path::new("/usr/bin/NetworkManager"))
+        ));
+        assert!(!is_immutable_blocked_process(
+            "Xwayland",
+            Some(Path::new("/home/u/bin/Xwayland"))
+        ));
     }
 
     #[test]
