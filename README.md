@@ -71,7 +71,7 @@ brew tap chochy2001/omnimon
 brew install --cask omnimon
 ```
 
-The app launches automatically after install. Find it in **Spotlight** (`Cmd + Space` -> "OmniMon") or in `/Applications/OmniMon.app`.
+After install, open it from **Spotlight** (`Cmd + Space` -> "OmniMon") or in `/Applications/OmniMon.app`.
 
 ### Windows
 
