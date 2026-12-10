@@ -166,7 +166,7 @@ graph LR
 
 **Supported providers:** OpenRouter, Anthropic, Gemini, Ollama (local). Direct OpenAI was removed fleet-wide; OpenAI models are reached through OpenRouter (`openai/...` slugs).
 
-**Tool calling:** The AI can execute `kill_process`, `kill_by_name`, `close_tabs`, `add_automation_rule`, `remove_automation_rule` — all gated by confirmation in the frontend.
+**Tool calling:** The AI can execute `kill_process`, `kill_by_name`, `close_tabs`, `add_automation_rule`, `remove_automation_rule`, `close_connection` (destructive, gated by confirmation in the frontend) and the read-only `get_process_details`, `get_network_details`, `run_security_scan`, `get_system_summary`, `explain_process`. Catalog: `COMMANDS_REFERENCE.md`.
 
 **Security:** Prompt injection detection via `check_prompt_injection()`. API keys stored in native OS keyrings (never in plain text). Rate limited with token bucket.
 

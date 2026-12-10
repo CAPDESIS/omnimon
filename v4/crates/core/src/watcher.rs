@@ -118,6 +118,19 @@ pub struct SystemState {
     pub updated_at_unix_ms: u128,
 }
 
+/// Acquires a write guard, recovering the inner data if a previous holder
+/// panicked. Mirrors the poison policy of the read path so a single panic in
+/// any `with_cached_state` closure cannot freeze the cache forever.
+fn write_recovering<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Read counterpart of [`write_recovering`].
+fn read_recovering<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn state_handle() -> Arc<RwLock<SystemState>> {
     Arc::clone(CACHED_STATE.get_or_init(|| Arc::new(RwLock::new(SystemState::default()))))
 }
@@ -243,177 +256,193 @@ pub fn start_watcher() {
 
     let cache = state_handle();
 
-    std::thread::spawn(move || {
-        let runtime = match tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(_) => return,
-        };
+    let spawned = std::thread::Builder::new()
+        .name("omnimon-watcher".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    // Roll the idempotency latch back so a later call can retry.
+                    eprintln!("[watcher] failed to build runtime: {err}");
+                    WATCHER_STARTED.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
 
-        runtime.block_on(async move {
-            let mut system = System::new_all();
-            let mut network_engine = crate::network::NetworkTelemetryEngine::new();
-            let mut buffers = WatcherBuffers::new();
-            let net_history = network_history_handle();
-            let mut prev_net_snapshot: Option<crate::network_analysis::NetworkSnapshot> = None;
-            let mut net_tick_counter: u32 = 0;
-            let mut network_history: VecDeque<crate::network_alerts::NetworkSnapshot> =
-                VecDeque::with_capacity(12);
-            let mut previous_network_snapshot: Option<crate::network_alerts::NetworkSnapshot> =
-                None;
-            // Evaluator state lives for the lifetime of the watcher thread —
-            // it is passed as `&mut` to the per-tick evaluator so debounce
-            // counters and cooldown timestamps survive across ticks without
-            // touching any process-global.
-            let mut network_alerts_state = crate::network_alerts::EvaluatorState::new();
+            runtime.block_on(async move {
+                let mut system = System::new_all();
+                let mut network_engine = crate::network::NetworkTelemetryEngine::new();
+                let mut buffers = WatcherBuffers::new();
+                let net_history = network_history_handle();
+                let mut prev_net_snapshot: Option<crate::network_analysis::NetworkSnapshot> = None;
+                let mut net_tick_counter: u32 = 0;
+                let mut network_history: VecDeque<crate::network_alerts::NetworkSnapshot> =
+                    VecDeque::with_capacity(12);
+                let mut previous_network_snapshot: Option<crate::network_alerts::NetworkSnapshot> =
+                    None;
+                // Evaluator state lives for the lifetime of the watcher thread —
+                // it is passed as `&mut` to the per-tick evaluator so debounce
+                // counters and cooldown timestamps survive across ticks without
+                // touching any process-global.
+                let mut network_alerts_state = crate::network_alerts::EvaluatorState::new();
 
-            let initial = collect_state(&mut system, &mut buffers);
-            if let Ok(mut guard) = cache.write() {
-                // Recover the old state's process_info Vec for capacity reuse.
-                buffers.process_info = std::mem::take(&mut guard.cached_process_info);
-                *guard = initial;
-            }
+                let initial = collect_state(&mut system, &mut buffers);
+                {
+                    let mut guard = write_recovering(&cache);
+                    // Recover the old state's process_info Vec for capacity reuse.
+                    buffers.process_info = std::mem::take(&mut guard.cached_process_info);
+                    *guard = initial;
+                }
 
-            let mut interval = tokio::time::interval(Duration::from_secs(3));
-            loop {
-                interval.tick().await;
+                let mut interval = tokio::time::interval(Duration::from_secs(3));
+                loop {
+                    interval.tick().await;
 
-                // Wrap tick body in catch_unwind so a transient panic
-                // (e.g. in network sampling or rules evaluation) doesn't
-                // kill the watcher thread and freeze all metrics forever.
-                let tick_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let sample = network_engine.sample();
-                    let policy = crate::security::NetworkPolicy::default();
-                    let network_observations = crate::security::evaluate_network_events(
-                        &sample.recent_connections,
-                        &policy,
-                    );
-                    let mitre_labels =
-                        crate::security::label_process_observations(&network_observations);
+                    // Wrap tick body in catch_unwind so a transient panic
+                    // (e.g. in network sampling or rules evaluation) doesn't
+                    // kill the watcher thread and freeze all metrics forever.
+                    let tick_result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let sample = network_engine.sample();
+                            let policy = crate::security::NetworkPolicy::default();
+                            let network_observations = crate::security::evaluate_network_events(
+                                &sample.recent_connections,
+                                &policy,
+                            );
+                            let mitre_labels =
+                                crate::security::label_process_observations(&network_observations);
 
-                    let mut snapshot = collect_state(&mut system, &mut buffers);
+                            let mut snapshot = collect_state(&mut system, &mut buffers);
 
-                    let mut network_snapshot = sample.clone();
-                    if !network_snapshot.process_throughput.is_empty() {
-                        let process_name_by_pid = snapshot
-                            .cached_process_info
-                            .iter()
-                            .map(|process| (process.pid, process.name.as_str()))
-                            .collect::<HashMap<u32, &str>>();
-                        for item in &mut network_snapshot.process_throughput {
-                            item.process_name =
-                                process_name_by_pid.get(&item.pid).map(|&s| s.to_string());
-                        }
-                    }
-
-                    let dynamic_alerts = crate::rules_engine::evaluate_events_generic(
-                        &sample.recent_connections,
-                        &snapshot.cached_process_info,
-                    );
-                    let history_slice = network_history.make_contiguous();
-                    let network_alerts = crate::network_alerts::evaluate_active_network_alerts(
-                        &network_snapshot,
-                        previous_network_snapshot.as_ref(),
-                        history_slice,
-                        &mut network_alerts_state,
-                    );
-                    let heartbeat = crate::audit::build_security_heartbeat(
-                        network_snapshot.process_throughput.len(),
-                        0,
-                        network_snapshot.deep_packet_inspection_active,
-                        network_observations.len() + dynamic_alerts.len(),
-                        mitre_labels.len() + dynamic_alerts.len() + network_alerts.len(),
-                        true,
-                        "monitoring",
-                    );
-
-                    snapshot.net_rx_bytes_per_sec = network_snapshot.net_rx_bytes_per_sec;
-                    snapshot.net_tx_bytes_per_sec = network_snapshot.net_tx_bytes_per_sec;
-                    snapshot.net_capture_backend = network_snapshot.backend_label.clone();
-                    snapshot.net_dpi_active = network_snapshot.deep_packet_inspection_active;
-                    let process_throughput =
-                        std::mem::take(&mut network_snapshot.process_throughput);
-
-                    // Reuse the throughput map: clear retains capacity.
-                    buffers.throughput_map.clear();
-                    for item in &process_throughput {
-                        buffers
-                            .throughput_map
-                            .insert(item.pid, (item.rx_bytes_per_sec, item.tx_bytes_per_sec));
-                    }
-                    for process in &mut snapshot.cached_process_info {
-                        let (rx, tx) = buffers
-                            .throughput_map
-                            .get(&process.pid)
-                            .copied()
-                            .unwrap_or((0, 0));
-                        process.net_rx_bytes_per_sec = rx;
-                        process.net_tx_bytes_per_sec = tx;
-                        process.energy_impact_score = crate::metrics::estimate_energy_impact(
-                            process.cpu_pct,
-                            process.memory_bytes,
-                            process.disk_read_bytes,
-                            process.disk_write_bytes,
-                            rx,
-                            tx,
-                        );
-                    }
-                    snapshot.top_network_processes = process_throughput;
-                    snapshot.recent_network_connections =
-                        network_snapshot.recent_connections.clone();
-                    snapshot.mitre_network_alerts = mitre_labels;
-                    snapshot.dynamic_rule_alerts = dynamic_alerts;
-                    snapshot.network_alerts = network_alerts;
-                    snapshot.security_heartbeat = Some(heartbeat);
-
-                    // Network analysis capture (every NET_ANALYSIS_TICK_INTERVAL ticks)
-                    net_tick_counter += 1;
-                    if net_tick_counter >= NET_ANALYSIS_TICK_INTERVAL {
-                        net_tick_counter = 0;
-                        if let Ok(net_snap) =
-                            crate::network_analysis::capture_snapshot(&prev_net_snapshot)
-                        {
-                            // Enqueue DNS resolution for new connections
-                            crate::network_analysis::enqueue_dns_resolution(&net_snap.connections);
-
-                            if let Ok(mut history) = net_history.write() {
-                                history.push(net_snap.clone());
+                            let mut network_snapshot = sample.clone();
+                            if !network_snapshot.process_throughput.is_empty() {
+                                let process_name_by_pid = snapshot
+                                    .cached_process_info
+                                    .iter()
+                                    .map(|process| (process.pid, process.name.as_str()))
+                                    .collect::<HashMap<u32, &str>>();
+                                for item in &mut network_snapshot.process_throughput {
+                                    item.process_name =
+                                        process_name_by_pid.get(&item.pid).map(|&s| s.to_string());
+                                }
                             }
-                            snapshot.network_snapshot = Some(net_snap.clone());
-                            prev_net_snapshot = Some(net_snap);
-                        }
-                    } else {
-                        // On non-capture ticks, carry forward the previous snapshot
-                        snapshot.network_snapshot = prev_net_snapshot.clone();
-                    }
 
-                    // Maintain alert history window
-                    if network_history.len() >= 12 {
-                        network_history.pop_front();
-                    }
-                    network_history.push_back(network_snapshot.clone());
-                    previous_network_snapshot = Some(network_snapshot);
-                    snapshot
-                }));
+                            let dynamic_alerts = crate::rules_engine::evaluate_events_generic(
+                                &sample.recent_connections,
+                                &snapshot.cached_process_info,
+                            );
+                            let history_slice = network_history.make_contiguous();
+                            let network_alerts =
+                                crate::network_alerts::evaluate_active_network_alerts(
+                                    &network_snapshot,
+                                    previous_network_snapshot.as_ref(),
+                                    history_slice,
+                                    &mut network_alerts_state,
+                                );
+                            let heartbeat = crate::audit::build_security_heartbeat(
+                                network_snapshot.process_throughput.len(),
+                                0,
+                                network_snapshot.deep_packet_inspection_active,
+                                network_observations.len() + dynamic_alerts.len(),
+                                mitre_labels.len() + dynamic_alerts.len() + network_alerts.len(),
+                                true,
+                                "monitoring",
+                            );
 
-                match tick_result {
-                    Ok(snapshot) => {
-                        if let Ok(mut guard) = cache.write() {
+                            snapshot.net_rx_bytes_per_sec = network_snapshot.net_rx_bytes_per_sec;
+                            snapshot.net_tx_bytes_per_sec = network_snapshot.net_tx_bytes_per_sec;
+                            snapshot.net_capture_backend = network_snapshot.backend_label.clone();
+                            snapshot.net_dpi_active =
+                                network_snapshot.deep_packet_inspection_active;
+                            let process_throughput =
+                                std::mem::take(&mut network_snapshot.process_throughput);
+
+                            // Reuse the throughput map: clear retains capacity.
+                            buffers.throughput_map.clear();
+                            for item in &process_throughput {
+                                buffers.throughput_map.insert(
+                                    item.pid,
+                                    (item.rx_bytes_per_sec, item.tx_bytes_per_sec),
+                                );
+                            }
+                            for process in &mut snapshot.cached_process_info {
+                                let (rx, tx) = buffers
+                                    .throughput_map
+                                    .get(&process.pid)
+                                    .copied()
+                                    .unwrap_or((0, 0));
+                                process.net_rx_bytes_per_sec = rx;
+                                process.net_tx_bytes_per_sec = tx;
+                                process.energy_impact_score =
+                                    crate::metrics::estimate_energy_impact(
+                                        process.cpu_pct,
+                                        process.memory_bytes,
+                                        process.disk_read_bytes,
+                                        process.disk_write_bytes,
+                                        rx,
+                                        tx,
+                                    );
+                            }
+                            snapshot.top_network_processes = process_throughput;
+                            snapshot.recent_network_connections =
+                                network_snapshot.recent_connections.clone();
+                            snapshot.mitre_network_alerts = mitre_labels;
+                            snapshot.dynamic_rule_alerts = dynamic_alerts;
+                            snapshot.network_alerts = network_alerts;
+                            snapshot.security_heartbeat = Some(heartbeat);
+
+                            // Network analysis capture (every NET_ANALYSIS_TICK_INTERVAL ticks)
+                            net_tick_counter += 1;
+                            if net_tick_counter >= NET_ANALYSIS_TICK_INTERVAL {
+                                net_tick_counter = 0;
+                                if let Ok(net_snap) =
+                                    crate::network_analysis::capture_snapshot(&prev_net_snapshot)
+                                {
+                                    // Enqueue DNS resolution for new connections
+                                    crate::network_analysis::enqueue_dns_resolution(
+                                        &net_snap.connections,
+                                    );
+
+                                    write_recovering(&net_history).push(net_snap.clone());
+                                    snapshot.network_snapshot = Some(net_snap.clone());
+                                    prev_net_snapshot = Some(net_snap);
+                                }
+                            } else {
+                                // On non-capture ticks, carry forward the previous snapshot
+                                snapshot.network_snapshot = prev_net_snapshot.clone();
+                            }
+
+                            // Maintain alert history window
+                            if network_history.len() >= 12 {
+                                network_history.pop_front();
+                            }
+                            network_history.push_back(network_snapshot.clone());
+                            previous_network_snapshot = Some(network_snapshot);
+                            snapshot
+                        }));
+
+                    match tick_result {
+                        Ok(snapshot) => {
+                            let mut guard = write_recovering(&cache);
                             // Recover the old state's process_info Vec so its heap
                             // capacity is reused on the next tick instead of freed.
                             buffers.process_info = std::mem::take(&mut guard.cached_process_info);
                             *guard = snapshot;
                         }
-                    }
-                    Err(_) => {
-                        eprintln!("[watcher] panic in monitoring tick — skipping this cycle");
+                        Err(_) => {
+                            eprintln!("[watcher] panic in monitoring tick — skipping this cycle");
+                        }
                     }
                 }
-            }
+            });
         });
-    });
+    if let Err(err) = spawned {
+        eprintln!("[watcher] failed to spawn thread: {err}");
+        WATCHER_STARTED.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Lightweight scalar snapshot of system health without cloning process lists.
@@ -486,10 +515,8 @@ pub fn get_network_snapshot() -> Option<crate::network_analysis::NetworkSnapshot
 /// Returns network snapshots from the last `seconds` seconds.
 pub fn get_network_history(seconds: u32) -> Vec<crate::network_analysis::NetworkSnapshot> {
     let history = network_history_handle();
-    history
-        .read()
-        .map(|guard| guard.last_n_seconds(seconds))
-        .unwrap_or_default()
+    let guard = read_recovering(&history);
+    guard.last_n_seconds(seconds)
 }
 
 /// Returns filtered network connections from the latest snapshot.
@@ -506,6 +533,20 @@ pub fn get_filtered_connections(
 mod tests {
     use super::*;
     use sysinfo::System;
+
+    #[test]
+    fn write_recovering_survives_poisoned_lock() {
+        let lock = std::sync::Arc::new(RwLock::new(1u32));
+        let l2 = std::sync::Arc::clone(&lock);
+        let _ = std::thread::spawn(move || {
+            let _g = l2.write().unwrap();
+            panic!("poison");
+        })
+        .join();
+        assert!(lock.is_poisoned());
+        *write_recovering(&lock) = 7;
+        assert_eq!(*read_recovering(&lock), 7);
+    }
 
     #[test]
     fn cached_state_is_readable_without_starting_watcher() {
