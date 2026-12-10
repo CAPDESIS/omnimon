@@ -355,37 +355,32 @@ describe("alerts store", () => {
     expect(unlistenNetwork).toHaveBeenCalledOnce();
   });
 
-  it("does not toast non-critical security alerts when the user asked for critical only", async () => {
+  it("toasts severity-less security alerts in critical mode and stays silent when off", async () => {
     const handlers: Record<string, (event: { payload: any }) => void> = {};
     mockListen.mockImplementation(async (eventName, cb) => {
       handlers[eventName] = cb as (event: { payload: any }) => void;
       return () => {};
     });
+    // Payload shaped like the Rust DynamicAlert: no `severity` field.
+    const payload = {
+      rule_id: "r1",
+      rule_name: "inject",
+      pid: 12,
+      process_name: "malware",
+      mitre_technique_id: "T1055",
+      message: "bad",
+    };
+
     notificationLevel.set("critical");
     _resetToasts();
     await initSecurityAlertListener();
-
-    handlers["security-alert"]?.({
-      payload: {
-        pid: 11,
-        process_name: "node",
-        rule_name: "cpu",
-        message: "high",
-        severity: "warning",
-      },
-    });
-    expect(get(toasts)).toHaveLength(0);
-
-    handlers["security-alert"]?.({
-      payload: {
-        pid: 12,
-        process_name: "malware",
-        rule_name: "inject",
-        message: "bad",
-        severity: "critical",
-      },
-    });
+    handlers["security-alert"]?.({ payload });
     expect(get(toasts)).toHaveLength(1);
+
+    notificationLevel.set("off");
+    _resetToasts();
+    handlers["security-alert"]?.({ payload });
+    expect(get(toasts)).toHaveLength(0);
   });
 
   it("returns noop unsubscriber when tauri listener init fails", async () => {

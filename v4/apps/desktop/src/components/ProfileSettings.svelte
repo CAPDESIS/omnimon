@@ -6,6 +6,7 @@
     profilePreset,
     dashboardLayout,
     refreshInterval,
+    DEFAULT_REFRESH_INTERVAL_MS,
     favoriteProcesses,
     notificationLevel,
     aiPrivacyMode,
@@ -64,7 +65,7 @@
     $displayName = DEFAULT_DISPLAY_NAME;
     $profilePreset = "balanced";
     $dashboardLayout = "standard";
-    $refreshInterval = 500;
+    $refreshInterval = DEFAULT_REFRESH_INTERVAL_MS;
     $favoriteProcesses = [];
     $notificationLevel = "all";
     $aiPrivacyMode = false;
