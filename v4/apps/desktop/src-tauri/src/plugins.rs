@@ -85,6 +85,9 @@ struct PluginEngine {
     scripts_dir: PathBuf,
     manifest_path: PathBuf,
     state: Arc<RwLock<EngineState>>,
+    /// Set when `index.json` was written by a newer schema. The file is left
+    /// untouched (so an upgrade picks it back up) and every write is refused.
+    read_only_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,32 +208,53 @@ fn plugin_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// Reject manifests written by a newer schema (saving would silently drop
-/// their unknown fields) and apply the same bounds the installer enforces:
-/// safe ids, no duplicates, at most `MAX_PLUGINS` entries.
-fn normalize_manifest(mut manifest: PluginManifest) -> Result<PluginManifest, String> {
-    if manifest.schema_version > default_manifest_schema() {
-        return Err(format!(
-            "plugin manifest schema_version {} is newer than supported {}",
-            manifest.schema_version,
-            default_manifest_schema()
-        ));
-    }
+/// Apply the same bounds the installer enforces: safe ids, no duplicates
+/// (first entry wins, matching the installer which replaces in place), at
+/// most `MAX_PLUGINS` entries.
+fn normalize_manifest(mut manifest: PluginManifest) -> PluginManifest {
+    let before = manifest.plugins.len();
     let mut seen = std::collections::HashSet::new();
     manifest
         .plugins
         .retain(|plugin| is_safe_plugin_id(&plugin.id) && seen.insert(plugin.id.clone()));
     manifest.plugins.truncate(MAX_PLUGINS);
-    Ok(manifest)
+    if manifest.plugins.len() != before {
+        tracing::warn!(
+            kept = manifest.plugins.len(),
+            dropped = before - manifest.plugins.len(),
+            "plugin manifest had unsafe, duplicate or excess entries; ignoring them"
+        );
+    }
+    manifest
 }
 
-fn load_manifest(path: &Path) -> PluginManifest {
-    match fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str::<PluginManifest>(&contents)
-            .map_err(|err| err.to_string())
-            .and_then(normalize_manifest)
-        {
-            Ok(manifest) => manifest,
+struct LoadedManifest {
+    manifest: PluginManifest,
+    /// `Some` when the manifest belongs to a newer schema: nothing is loaded
+    /// and the engine must not write the file.
+    read_only_reason: Option<String>,
+}
+
+fn load_manifest(path: &Path) -> LoadedManifest {
+    let manifest = match fs::read_to_string(path) {
+        Ok(contents) => match serde_json::from_str::<PluginManifest>(&contents) {
+            Ok(manifest) if manifest.schema_version > default_manifest_schema() => {
+                // A newer Omnimon wrote this file (downgrade). Saving it as v1
+                // would drop its unknown fields, and moving it aside would hide
+                // it from the next upgrade: leave it in place and go read-only.
+                let reason = format!(
+                    "plugin manifest schema_version {} is newer than supported {}; \
+                     update Omnimon to manage plugins",
+                    manifest.schema_version,
+                    default_manifest_schema()
+                );
+                tracing::warn!(path = %path.display(), "{reason}");
+                return LoadedManifest {
+                    manifest: PluginManifest::default(),
+                    read_only_reason: Some(reason),
+                };
+            }
+            Ok(manifest) => normalize_manifest(manifest),
             Err(err) => {
                 // Never silently drop the inventory: keep the bytes aside.
                 let backup = macmon_core::secure_fs::quarantine_corrupt(path);
@@ -238,12 +262,16 @@ fn load_manifest(path: &Path) -> PluginManifest {
                     path = %path.display(),
                     backup = ?backup.ok(),
                     error = %err,
-                    "plugin manifest is unusable; moved aside and starting empty"
+                    "plugin manifest is corrupt; moved aside and starting empty"
                 );
                 PluginManifest::default()
             }
         },
         Err(_) => PluginManifest::default(),
+    };
+    LoadedManifest {
+        manifest,
+        read_only_reason: None,
     }
 }
 
@@ -572,16 +600,24 @@ impl PluginEngine {
         let scripts_dir = root_dir.join("scripts");
         fs::create_dir_all(&scripts_dir).map_err(|err| err.to_string())?;
         let manifest_path = root_dir.join(MANIFEST_FILENAME);
-        let manifest = load_manifest(&manifest_path);
+        let loaded = load_manifest(&manifest_path);
 
         Ok(Self {
             scripts_dir,
             manifest_path,
             state: Arc::new(RwLock::new(EngineState {
-                plugins: manifest.plugins,
+                plugins: loaded.manifest.plugins,
                 runtime: HashMap::new(),
             })),
+            read_only_reason: loaded.read_only_reason,
         })
+    }
+
+    fn ensure_writable(&self) -> Result<(), String> {
+        match &self.read_only_reason {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(()),
+        }
     }
 
     fn list_plugins(&self) -> Vec<PluginDescriptor> {
@@ -604,6 +640,7 @@ impl PluginEngine {
         file_name: String,
         source: String,
     ) -> Result<PluginDescriptor, String> {
+        self.ensure_writable()?;
         if source.trim().is_empty() {
             return Err("plugin source cannot be empty".to_string());
         }
@@ -656,6 +693,7 @@ impl PluginEngine {
     }
 
     fn set_enabled(&self, plugin_id: &str, enabled: bool) -> Result<PluginDescriptor, String> {
+        self.ensure_writable()?;
         let mut state = write_lock_or_recover(&self.state);
         let plugin = state
             .plugins
@@ -682,6 +720,7 @@ impl PluginEngine {
     }
 
     fn remove_plugin(&self, plugin_id: &str) -> Result<(), String> {
+        self.ensure_writable()?;
         let mut state = write_lock_or_recover(&self.state);
         let index = state
             .plugins
@@ -1102,7 +1141,7 @@ mod tests {
         let plugins = vec![make_stored_plugin("alpha"), make_stored_plugin("beta")];
         save_manifest(&path, &plugins).unwrap();
 
-        let loaded = load_manifest(&path);
+        let loaded = load_manifest(&path).manifest;
         assert_eq!(loaded.plugins.len(), 2);
         assert_eq!(loaded.plugins[0].id, "alpha");
         assert_eq!(loaded.plugins[1].id, "beta");
@@ -1114,7 +1153,7 @@ mod tests {
 
     #[test]
     fn load_missing_manifest_returns_default() {
-        let manifest = load_manifest(Path::new("/tmp/nonexistent_manifest_xyz.json"));
+        let manifest = load_manifest(Path::new("/tmp/nonexistent_manifest_xyz.json")).manifest;
         assert!(manifest.plugins.is_empty());
         // default_manifest_schema() returns 1 but PluginManifest::default() uses
         // serde's Default for u32 which is 0
@@ -1122,26 +1161,38 @@ mod tests {
     }
 
     #[test]
-    fn load_manifest_quarantines_future_schema() {
-        let dir =
+    fn future_schema_manifest_is_left_intact_and_engine_is_read_only() {
+        let root =
             std::env::temp_dir().join(format!("omnimon_future_manifest_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("index.json");
-        fs::write(
-            &path,
-            r#"{"schema_version":2,"plugins":[{"id":"alpha","name":"A","file_name":"alpha.lua","script_path":"x","enabled":true}]}"#,
-        )
-        .unwrap();
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join(MANIFEST_FILENAME);
+        let original = r#"{"schema_version":2,"plugins":[{"id":"alpha","name":"A","file_name":"alpha.lua","script_path":"x","enabled":true,"new_field":7}]}"#;
+        fs::write(&path, original).unwrap();
+
         let loaded = load_manifest(&path);
-        assert!(loaded.plugins.is_empty());
-        assert!(
-            !path.exists(),
-            "future manifest must be moved aside, not rewritten"
-        );
-        let kept = fs::read_dir(&dir).unwrap().count();
-        assert_eq!(kept, 1, "original bytes must be preserved as a backup");
-        let _ = fs::remove_dir_all(&dir);
+        assert!(loaded.manifest.plugins.is_empty());
+        assert!(loaded.read_only_reason.is_some());
+
+        let engine = PluginEngine::from_root(root.clone()).unwrap();
+        assert!(engine.list_plugins().is_empty());
+        let err = engine
+            .install_plugin("beta.lua".into(), OK_SCRIPT.into())
+            .unwrap_err();
+        assert!(err.contains("newer than supported"), "{err}");
+        assert!(engine.set_enabled("alpha", false).is_err());
+        assert!(engine.remove_plugin("alpha").is_err());
+
+        // Same file, same bytes, no backup sibling and no new script: an
+        // upgrade back to the newer schema finds the inventory unchanged.
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let names: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!names.iter().any(|n| n.contains(".corrupt-")), "{names:?}");
+        assert!(!root.join("scripts").join("beta.lua").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1154,15 +1205,28 @@ mod tests {
         let mut plugins: Vec<StoredPlugin> = (0..100)
             .map(|i| make_stored_plugin(&format!("p{i}")))
             .collect();
-        plugins.push(make_stored_plugin("p0"));
+        // A duplicate inside the cap, so truncation alone cannot hide it.
+        let mut dup = make_stored_plugin("p0");
+        dup.enabled = false;
+        plugins.insert(2, dup);
         plugins.insert(0, make_stored_plugin("../evil"));
         let manifest = PluginManifest {
             schema_version: 1,
             plugins,
         };
         fs::write(&path, serde_json::to_string(&manifest).unwrap()).unwrap();
-        let loaded = load_manifest(&path);
+        let loaded = load_manifest(&path).manifest;
         assert_eq!(loaded.plugins.len(), MAX_PLUGINS);
+        assert_eq!(
+            loaded.plugins[0].id, "p0",
+            "unsafe entry dropped, order kept"
+        );
+        assert!(
+            loaded.plugins[0].enabled,
+            "first occurrence of a duplicate wins"
+        );
+        assert_eq!(loaded.plugins[1].id, "p1");
+        assert_eq!(loaded.plugins[2].id, "p2");
         assert!(loaded.plugins.iter().all(|p| is_safe_plugin_id(&p.id)));
         let ids: std::collections::HashSet<_> = loaded.plugins.iter().map(|p| &p.id).collect();
         assert_eq!(ids.len(), loaded.plugins.len());
