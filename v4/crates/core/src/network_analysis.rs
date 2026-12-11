@@ -868,8 +868,9 @@ fn parse_ss_output(
         };
 
         // Extract PID from process column: "users:((\"chrome\",pid=1234,fd=56))"
+        // The process name may contain spaces, so rejoin every trailing column.
         let pid = if cols.len() > 6 {
-            extract_pid_from_ss_process(cols[6])
+            extract_pid_from_ss_process(&cols[6..].join(" "))
         } else {
             0
         };
@@ -907,9 +908,15 @@ fn parse_ss_output(
 /// Extract PID from ss process column: "users:((\"name\",pid=1234,fd=5))"
 #[cfg(any(target_os = "linux", test))]
 fn extract_pid_from_ss_process(s: &str) -> u32 {
-    // Find "pid=NNNN" pattern
-    if let Some(pid_start) = s.find("pid=") {
-        let after_pid = &s[pid_start + 4..];
+    // Anchor on the quote that closes the process name so a name such as
+    // `x,pid=666` cannot be mistaken for the real pid field.
+    let marker = if s.contains("\",pid=") {
+        "\",pid="
+    } else {
+        "pid="
+    };
+    if let Some(pid_start) = s.find(marker) {
+        let after_pid = &s[pid_start + marker.len()..];
         let end = after_pid
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(after_pid.len());
@@ -2754,6 +2761,22 @@ tcp   LISTEN     0      128    0.0.0.0:22        0.0.0.0:*           users:((\"s
         assert_eq!(result[2].pid, 456);
         assert_eq!(result[2].state, ConnectionState::Listen);
         assert_eq!(result[2].local_port, 22);
+    }
+
+    #[test]
+    fn ss_process_name_with_spaces_keeps_pid() {
+        let text = "tcp   ESTAB      0      0      10.0.0.5:50123    142.250.80.46:443   users:((\"My App\",pid=321,fd=6))\n";
+        let conns = parse_ss_output(text, &HashMap::new()).unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0].pid, 321);
+    }
+
+    #[test]
+    fn ss_process_name_containing_pid_marker_is_not_the_pid() {
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"x,pid=666\",pid=100,fd=3))"),
+            100
+        );
     }
 
     #[test]
