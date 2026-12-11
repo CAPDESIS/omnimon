@@ -1,6 +1,6 @@
 import { test, expect } from "./fixtures";
 
-import { disableGrouping, gotoApp } from "./helpers";
+import { disableGrouping, gotoApp, openProcessModal } from "./helpers";
 
 test.describe("diálogos y atajos de teclado", () => {
   test("confirma con el botón enfocado, cancela con No y restaura el foco", async ({ page }) => {
@@ -77,5 +77,35 @@ test.describe("diálogos y atajos de teclado", () => {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog", { name: /Settings/i })).toHaveCount(0);
     }
+  });
+
+  test("Ctrl/Cmd+I sobre un modal de métricas deja un solo diálogo y Tab sigue funcionando", async ({ page }) => {
+    await gotoApp(page);
+    await disableGrouping(page);
+    // Load the details module once, then focus the process row.
+    await openProcessModal(page, "Chrome Helper");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.locator("tbody tr").filter({ hasText: "Chrome Helper" }).first().click();
+
+    await page.locator(".metric-card", { has: page.locator(".metric-label", { hasText: /^CPU$/ }) }).first().click();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+i");
+
+    const details = page.getByRole("dialog", { name: /Chrome Helper/i });
+    await expect(details).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+
+    const focusedLabels: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Tab");
+      focusedLabels.push(
+        await page.evaluate(() => {
+          const active = document.activeElement as HTMLElement | null;
+          return active ? active.outerHTML.slice(0, 80) : "";
+        }),
+      );
+    }
+    expect(new Set(focusedLabels).size).toBeGreaterThan(1);
   });
 });

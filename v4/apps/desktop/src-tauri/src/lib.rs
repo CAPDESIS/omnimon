@@ -887,6 +887,7 @@ async fn ai_chat(
     model: String,
     history: Vec<(String, String)>,
     cache_ttl_minutes: Option<u64>,
+    stream_id: Option<u32>,
 ) -> Result<macmon_core::ai::ChatResponse, String> {
     macmon_core::rate_limit::check_rate_limit("ai_chat", &macmon_core::rate_limit::profiles::AI)?;
     macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
@@ -947,7 +948,9 @@ async fn ai_chat(
     let mut messages = history;
     messages.push(("user".to_string(), message));
 
-    // Send to LLM with streaming — tokens are emitted as Tauri events
+    // Send to LLM with streaming — tokens are emitted as Tauri events, tagged
+    // with the caller's stream id so a cleared or cancelled request's late
+    // tokens cannot be mixed into a newer response.
     let app_for_stream = app.clone();
     let (ai_text, tool_call) = macmon_core::ai::chat_with_tools_streaming(
         ai_provider,
@@ -957,7 +960,10 @@ async fn ai_chat(
         &system_prompt,
         cache_ttl_minutes.unwrap_or(5),
         move |token| {
-            let _ = app_for_stream.emit("ai-stream-token", token);
+            let _ = app_for_stream.emit(
+                "ai-stream-token",
+                serde_json::json!({ "stream_id": stream_id, "token": token }),
+            );
         },
     )
     .await
