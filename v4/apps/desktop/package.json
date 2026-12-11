@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit --skipLibCheck",
+    "typecheck": "tsc --noEmit --skipLibCheck && svelte-check --tsconfig ./tsconfig.json --threshold error",
     "test:coverage": "vitest run --coverage",
     "test:e2e:build": "bun run tauri build -- --debug --no-bundle",
     "test:e2e": "playwright test --project=chromium"
@@ -38,7 +38,8 @@
     "happy-dom": "^21.0.4",
     "jsdom": "^29.1.1",
     "svelte": "^5.57.3",
-    "typescript": "^7.0.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6",
     "vite": "^8.3.8",
     "vitest": "^4.1.12"
   },

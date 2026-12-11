@@ -179,7 +179,8 @@
           lineColor: color,
           topColor: hexAlpha(color, sparkline ? "30" : "40"),
           bottomColor: hexAlpha(color, "05"),
-          lineWidth: sparkline ? 1.5 : 2,
+          // The library renders fractional widths; its LineWidth type only lists 1-4.
+          lineWidth: (sparkline ? 1.5 : 2) as 2,
           crosshairMarkerVisible: !sparkline,
           priceLineVisible: false,
           lastValueVisible: !sparkline,

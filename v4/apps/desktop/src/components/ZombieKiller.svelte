@@ -182,23 +182,27 @@
     config.neverKill = config.neverKill.filter((e) => e !== entry);
   }
 
-  onMount(async () => {
+  onMount(() => {
     let disposed = false;
-    loading = true;
-    await Promise.all([loadConfig(), loadZombies()]);
-    loading = false;
-    try {
-      const fn = await listen<ZombieCandidate[]>("zombie-killer-update", (event) => {
-        zombies = event.payload ?? [];
-      });
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
+    void (async () => {
+      loading = true;
+      await Promise.all([loadConfig(), loadZombies()]);
+      loading = false;
+      try {
+        const fn = await listen<ZombieCandidate[]>("zombie-killer-update", (event) => {
+          zombies = event.payload ?? [];
+        });
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      } catch (e) {
+        console.error("[ZombieKiller] failed to subscribe to updates:", e);
       }
-    } catch (e) {
-      console.error("[ZombieKiller] failed to subscribe to updates:", e);
-    }
+    })();
+    // A cleanup returned from an async onMount is silently dropped by Svelte,
+    // so the callback stays synchronous and hands the cleanup back directly.
     return () => {
       disposed = true;
       if (unlisten) {
