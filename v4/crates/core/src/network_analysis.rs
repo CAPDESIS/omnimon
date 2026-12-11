@@ -2540,6 +2540,7 @@ short line
 
     #[test]
     fn dns_cache_lookup_returns_cached_entry_before_ttl() {
+        let _guard = dns_test_guard();
         let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
         clear_dns_cache();
         dns_cache().insert(ip, Some("cached.example".to_string()));
@@ -2550,6 +2551,7 @@ short line
 
     #[test]
     fn dns_cache_eviction_removes_stale_entries() {
+        let _guard = dns_test_guard();
         let Some(old_ts) = expired_instant(3) else {
             return; // system uptime too short for this test
         };
@@ -2578,6 +2580,7 @@ short line
 
     #[test]
     fn resolve_and_cache_respects_concurrency_limit() {
+        let _guard = dns_test_guard();
         let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 44));
         clear_dns_cache();
         DNS_ACTIVE_LOOKUPS.store(DNS_MAX_CONCURRENT, Ordering::SeqCst);
@@ -2596,6 +2599,7 @@ short line
 
     #[test]
     fn enqueue_dns_resolution_skips_loopback_and_cached_entries() {
+        let _guard = dns_test_guard();
         let cached_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 20));
         clear_dns_cache();
         dns_cache().insert(cached_ip, Some("preloaded.example".to_string()));
@@ -2607,12 +2611,20 @@ short line
 
         enqueue_dns_resolution(&[cached_conn, loopback_conn]);
 
-        let len = dns_cache()
+        // Assert on these keys, not the total size: code outside this module
+        // (the watcher) may enqueue real lookups into the same global cache.
+        let (cached, loopback_present) = dns_cache()
             .entries
             .read()
-            .map(|entries| entries.len())
+            .map(|entries| {
+                (
+                    entries.get(&cached_ip).and_then(|e| e.hostname.clone()),
+                    entries.contains_key(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                )
+            })
             .unwrap_or_default();
-        assert_eq!(len, 1);
+        assert_eq!(cached.as_deref(), Some("preloaded.example"));
+        assert!(!loopback_present);
         clear_dns_cache();
     }
 
@@ -2889,6 +2901,17 @@ tcp   LISTEN     0      128    0.0.0.0:22        0.0.0.0:*           users:((\"s
             timestamp,
             ..Default::default()
         }
+    }
+
+    /// Serialize the tests that touch the process-global DNS cache and
+    /// lookup counter, so a parallel `cargo test` does not interleave their
+    /// clear/insert/assert steps (same pattern as `network_alerts`, see #276).
+    fn dns_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static GUARD: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        GUARD
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn clear_dns_cache() {
