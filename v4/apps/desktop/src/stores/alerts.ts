@@ -70,6 +70,7 @@ const lastFired = new Map<string, number>();
 
 const SMART_COOLDOWN = 60_000 * 5; // 5 mins
 const smartAnomalyLog = new Map<string, number>();
+const smartAnomalyInFlight = new Set<string>();
 let lastSmartCheck = 0;
 
 // Track de lecturas consecutivas por proceso
@@ -250,8 +251,8 @@ async function evaluateSmartHealth(stats: SystemStats, processes: ProcessEntry[]
   const anomalyKey = targetProc.name;
   const lastTime = smartAnomalyLog.get(anomalyKey);
   if (lastTime && (now - lastTime) < SMART_COOLDOWN) return;
-  
-  smartAnomalyLog.set(anomalyKey, now);
+  if (smartAnomalyInFlight.has(anomalyKey)) return;
+  smartAnomalyInFlight.add(anomalyKey);
 
   // OPTIMIZACIÓN DE CONTEXTO: Filtrar procesos inactivos (0% CPU y muy poca RAM/Disco)
   const activeProcesses = processes
@@ -292,6 +293,7 @@ IMPORTANTE: Cuando reportes uso de CPU de un proceso, SIEMPRE aclara que el porc
   try {
      const reqPayload = `INSTRUCCIÓN DEL SISTEMA:\n${prompt}\n\nDATOS DE TELEMETRÍA:\n${ctxStr}`;
       const explanation = await ipcAnalyzeContext(reqPayload, cfg.provider, cfg.model);
+      smartAnomalyLog.set(anomalyKey, Date.now());
      
      smartAlerts.update(current => {
         const newAlert = {
@@ -325,6 +327,8 @@ IMPORTANTE: Cuando reportes uso de CPU de un proceso, SIEMPRE aclara que el porc
      });
   } catch (e) {
      console.error("AI Smart Alert failed", e);
+  } finally {
+     smartAnomalyInFlight.delete(anomalyKey);
   }
 }
 
@@ -470,5 +474,6 @@ export function _resetAlerts(): void {
   alertId = 0;
   lastSmartCheck = 0;
   smartAnomalyLog.clear();
+  smartAnomalyInFlight.clear();
   sustainedHighCpu.clear();
 }

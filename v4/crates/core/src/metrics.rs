@@ -50,6 +50,24 @@ pub struct SuperProcess {
     pub energy_impact_score: Option<f32>,
 }
 
+/// Formats a byte count using binary units (`B`, `KB`, `MB`, `GB`) with
+/// consistent 2-decimal precision for kilobytes and above.
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.2} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// Snapshot of system-wide memory: total, free, and used bytes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemMemory {
@@ -478,5 +496,18 @@ mod tests {
             // Aggregated PID list length must always equal the counter.
             assert_eq!(super_process.pids.len(), super_process.process_count);
         }
+    }
+
+    #[test]
+    fn format_bytes_consistent_precision() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1024), "1.00 KB");
+        assert_eq!(format_bytes(1536), "1.50 KB");
+        assert_eq!(format_bytes(2048), "2.00 KB");
+        assert_eq!(format_bytes(1_048_576), "1.00 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024), "2.00 MB");
+        assert_eq!(format_bytes(1_073_741_824), "1.00 GB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.00 GB");
     }
 }

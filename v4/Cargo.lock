@@ -854,15 +854,15 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "core",
- "dirs 6.0.0",
  "keyring",
  "mimalloc",
  "omnimon-tui",
  "predicates",
  "rand 0.8.8",
- "serde",
  "serde_json",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3827,6 +3827,8 @@ dependencies = [
  "keyring",
  "ratatui",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "unicode-width",
 ]
 

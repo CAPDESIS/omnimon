@@ -177,6 +177,11 @@ bash tools/macos-memory-guard/memory-guard.sh selftest
 
 - [`.github/workflows/omnimon-ci.yml`](.github/workflows/omnimon-ci.yml): Public-repo GitHub-hosted workflow (`ubuntu-latest`, plus `macos-latest` and `windows-latest` on `workflow_dispatch` / releases). Enforces `rustfmt`, `clippy --all-targets -D warnings`, `cargo test --workspace`, `bun run typecheck`, `bun run test`, `bun run build`, Vitest coverage (`>= 85%` lines/functions/statements, `>= 70%` branches), RAW Rust workspace `cargo llvm-cov` (`>= 85%` lines), `openrouter-only-validate.py`, `memory-guard.sh selftest`, `test_release_pipeline.py`, `cargo audit`, `bun audit`, Playwright E2E, Ed25519 signing preflight, and multi-OS release builds.
 - [`.github/workflows/release-policy.yml`](.github/workflows/release-policy.yml): Validates release workflow hygiene and runner isolation (`ubuntu-latest` for public repo) on daily schedule and `workflow_dispatch`.
+- [`.github/dependabot.yml`](.github/dependabot.yml): Weekly automated dependency updates for Cargo (`/v4`), Bun (`/v4/apps/desktop`), and GitHub Actions (`/`). Security advisories are triaged against `cargo audit` / `bun audit --prod` and exact lockfile pins (`CVE_REPORT.md`).
+
+### Environment Overrides
+
+Runtime `OMNIMON_*` overrides (AI provider URLs, CrabNebula API base, Linux eBPF object path, CLI startup wait, desktop demo mode, and Playwright E2E port/reuse) are documented in [`SECURITY.md` (Section 10)](SECURITY.md#10-environment-variable-overrides-omnimon_).
 
 ## Documentation
 

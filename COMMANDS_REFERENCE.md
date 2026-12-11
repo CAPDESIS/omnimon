@@ -53,11 +53,13 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `omnimon rules remove <id>` | Remove a rule by ID | `omnimon rules remove proc-mem-004` |
 | `omnimon rules schema` | Print the expected JSON schema for rules | `omnimon rules schema` |
 | `omnimon release generate-keypair` | Generate Ed25519 signing keypair | `omnimon release generate-keypair` |
-| `omnimon release sign --version <VER> <file>` | Sign a release artifact with Ed25519 | `omnimon release sign --version 6.3.0 ./omnimon` |
-| `omnimon release verify --sig <path> <file>` | Verify artifact signature | `omnimon release verify --sig ./omnimon.sig.json ./omnimon` |
-| `omnimon release checksum <file>` | Compute SHA-256 checksum | `omnimon release checksum ./omnimon` |
-| `omnimon release manifest --version <VER> --dir <dir>` | Generate release manifest with signatures | `omnimon release manifest --version 6.3.0 --dir ./dist` |
-| `omnimon release verify-manifest --pubkey <key> <file>` | Verify a release manifest | `omnimon release verify-manifest --pubkey <b64> releases.json` |
+| `omnimon release sign --version <VER> [--key-file <PATH>] <FILE>` | Sign a release artifact with Ed25519 (uses keyring unless `--key-file` is passed) | `omnimon release sign --version 6.8.2 --key-file ./signing.key ./omnimon` |
+| `omnimon release verify --sig <PATH> [--pubkey <KEY>] <FILE>` | Verify artifact signature (uses pinned key unless `--pubkey` is passed) | `omnimon release verify --sig ./omnimon.sig.json ./omnimon` |
+| `omnimon release checksum <FILE>` | Compute SHA-256 checksum | `omnimon release checksum ./omnimon` |
+| `omnimon release manifest --version <VER> --dir <DIR> [--output <PATH>] [--key-file <PATH>]` | Generate release manifest (`releases.json` by default) with signatures | `omnimon release manifest --version 6.8.2 --dir ./dist --output ./dist/releases.json` |
+| `omnimon release verify-manifest [--pubkey <KEY>] <FILE>` | Verify a release manifest (uses pinned key unless `--pubkey` is passed) | `omnimon release verify-manifest releases.json` |
+
+Global CLI flag: `--sync-keychain` (sync/check AI provider keys from the OS keyring before running any subcommand).
 
 ## Tauri IPC Commands
 
@@ -105,3 +107,7 @@ These are the backend-supported actions that can be triggered from the in-app AI
 - JSON output is explicit and opt-in only, for example `omnimon status --format json`.
 - AI tool calls are internal transport objects; the end user should see the natural-language reply and the action result, not the raw JSON envelope.
 - Network analysis commands default to a top-throughput summary; `--connections`, `--alerts`, and `--filter/--port` switch the view without requiring a separate subcommand.
+
+## Environment Variable Overrides (`OMNIMON_*`)
+
+See [`SECURITY.md` (Section 10)](SECURITY.md#10-environment-variable-overrides-omnimon_) for the full table of runtime `OMNIMON_*` overrides (`OMNIMON_OPENROUTER_API_URL`, `OMNIMON_GEMINI_API_URL`, `OMNIMON_ANTHROPIC_API_URL`, `OMNIMON_OLLAMA_API_URL`, `OMNIMON_CN_API_BASE`, `OMNIMON_EBPF_OBJECT`, `OMNIMON_CLI_STARTUP_WAIT_MS`, `OMNIMON_DEMO`, `OMNIMON_E2E_PORT`, `OMNIMON_E2E_REUSE`).

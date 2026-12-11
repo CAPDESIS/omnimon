@@ -1,12 +1,13 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
 const DEFAULT_AUTOMATION_INTERVAL_SECS: u64 = 5;
+const KILL_FAILURE_RETRY_COOLDOWN_SECS: u64 = 60;
 
 // --- Constants ---
 
@@ -202,41 +203,72 @@ pub fn get_rules() -> Arc<RwLock<Vec<AutomationRule>>> {
         .clone()
 }
 
-fn save_rules(app: &AppHandle, rules: &[AutomationRule]) {
-    match app.store("automations.json") {
-        Ok(store) => {
-            match serde_json::to_value(rules) {
-                Ok(value) => store.set("rules", value),
-                Err(e) => {
-                    eprintln!("[automations] failed to serialize rules: {e}");
-                    return;
-                }
-            }
-            if let Err(e) = store.save() {
-                eprintln!("[automations] failed to save store: {e}");
-            }
-        }
-        Err(e) => {
-            eprintln!("[automations] failed to open store 'automations.json': {e}");
-        }
+fn save_rules_with<F>(rules: &[AutomationRule], persist: F) -> Result<(), String>
+where
+    F: FnOnce(serde_json::Value) -> Result<(), String>,
+{
+    let value = serde_json::to_value(rules)
+        .map_err(|e| format!("failed to serialize automation rules: {e}"))?;
+    persist(value)
+}
+
+fn save_rules(app: &AppHandle, rules: &[AutomationRule]) -> Result<(), String> {
+    save_rules_with(rules, |value| {
+        let store = app
+            .store("automations.json")
+            .map_err(|e| format!("failed to open store 'automations.json': {e}"))?;
+        store.set("rules", value);
+        store
+            .save()
+            .map_err(|e| format!("failed to save automation store: {e}"))
+    })
+}
+
+fn add_rule_with_persist<F>(
+    arc: &Arc<RwLock<Vec<AutomationRule>>>,
+    rule: AutomationRule,
+    persist: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&[AutomationRule]) -> Result<(), String>,
+{
+    let mut rules = write_lock_or_recover(arc);
+    check_capacity(&rules, &rule)?;
+    let rule = sanitize_rule(rule);
+    rules.push(rule);
+    if let Err(err) = persist(&rules) {
+        rules.pop();
+        return Err(err);
     }
+    Ok(())
+}
+
+fn remove_rule_with_persist<F>(
+    arc: &Arc<RwLock<Vec<AutomationRule>>>,
+    id: &str,
+    persist: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&[AutomationRule]) -> Result<(), String>,
+{
+    let mut rules = write_lock_or_recover(arc);
+    let previous = rules.clone();
+    rules.retain(|r| r.id != id);
+    if let Err(err) = persist(&rules) {
+        *rules = previous;
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn add_rule(app: &AppHandle, rule: AutomationRule) -> Result<(), String> {
     let arc = get_rules();
-    let mut rules = write_lock_or_recover(&arc);
-    check_capacity(&rules, &rule)?;
-    let rule = sanitize_rule(rule);
-    rules.push(rule);
-    save_rules(app, &rules);
-    Ok(())
+    add_rule_with_persist(&arc, rule, |rules| save_rules(app, rules))
 }
 
-pub fn remove_rule(app: &AppHandle, id: &str) {
+pub fn remove_rule(app: &AppHandle, id: &str) -> Result<(), String> {
     let arc = get_rules();
-    let mut rules = write_lock_or_recover(&arc);
-    rules.retain(|r| r.id != id);
-    save_rules(app, &rules);
+    remove_rule_with_persist(&arc, id, |rules| save_rules(app, rules))
 }
 
 #[tauri::command]
@@ -285,8 +317,7 @@ pub fn remove_automation_rule(app: AppHandle, id: String) -> Result<(), String> 
         &macmon_core::rate_limit::profiles::CONFIG,
     )?;
     let _ = get_automation_rules(app.clone()); // Ensure init
-    remove_rule(&app, &id);
-    Ok(())
+    remove_rule(&app, &id)
 }
 
 #[cfg(test)]
@@ -666,6 +697,214 @@ mod tests {
         }];
         assert!(evaluate_rule_hits(&rules, &procs).is_empty());
     }
+
+    #[test]
+    fn persistence_failure_rolls_back_add_and_remove() {
+        let arc = Arc::new(RwLock::new(Vec::new()));
+        let rule = make_rule("persist-fail", "node", "cpu", 80.0);
+        let err = add_rule_with_persist(&arc, rule.clone(), |_| Err("disk full".to_string()))
+            .unwrap_err();
+        assert!(err.contains("disk full"));
+        assert!(arc.read().unwrap().is_empty());
+
+        add_rule_with_persist(&arc, rule, |_| Ok(())).unwrap();
+        assert_eq!(arc.read().unwrap().len(), 1);
+
+        let err = remove_rule_with_persist(&arc, "persist-fail", |_| {
+            Err("permission denied".to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("permission denied"));
+        assert_eq!(arc.read().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn alert_rule_fires_once_per_episode_and_refires_after_clearing() {
+        let mut engine = AutomationEngineState::new();
+        let mut rule = make_rule("alert-cpu", "node", "cpu", 50.0);
+        rule.duration_secs = 5;
+        rule.action = "alert".to_string();
+        let rules = vec![rule];
+
+        let high_proc = vec![macmon_core::watcher::CachedProcessInfo {
+            pid: 42,
+            name: "node".into(),
+            exec_name: "node".into(),
+            cpu_pct: 80.0,
+            start_time: 100,
+            ..Default::default()
+        }];
+        let t0 = Instant::now();
+        let mut fired = Vec::new();
+
+        // First observation starts the violation timer.
+        step_engine(
+            &mut engine,
+            &rules,
+            &high_proc,
+            t0,
+            |_| Ok(()),
+            |r, _name, pid, is_kill| fired.push((r.id.clone(), pid, is_kill)),
+            |_, _, _, _| {},
+        );
+        assert!(fired.is_empty());
+
+        // Past duration_secs -> fires once.
+        step_engine(
+            &mut engine,
+            &rules,
+            &high_proc,
+            t0 + Duration::from_secs(6),
+            |_| Ok(()),
+            |r, _name, pid, is_kill| fired.push((r.id.clone(), pid, is_kill)),
+            |_, _, _, _| {},
+        );
+        assert_eq!(fired.len(), 1);
+        assert!(!fired[0].2);
+
+        // Subsequent ticks while violation continues -> must NOT re-fire.
+        for secs in [12, 20] {
+            step_engine(
+                &mut engine,
+                &rules,
+                &high_proc,
+                t0 + Duration::from_secs(secs),
+                |_| Ok(()),
+                |r, _name, pid, is_kill| fired.push((r.id.clone(), pid, is_kill)),
+                |_, _, _, _| {},
+            );
+        }
+        assert_eq!(fired.len(), 1);
+
+        // Violation clears.
+        step_engine(
+            &mut engine,
+            &rules,
+            &[],
+            t0 + Duration::from_secs(25),
+            |_| Ok(()),
+            |r, _name, pid, is_kill| fired.push((r.id.clone(), pid, is_kill)),
+            |_, _, _, _| {},
+        );
+        assert_eq!(fired.len(), 1);
+
+        // Re-enters violation -> starts new episode, fires once after duration_secs.
+        step_engine(
+            &mut engine,
+            &rules,
+            &high_proc,
+            t0 + Duration::from_secs(30),
+            |_| Ok(()),
+            |r, _name, pid, is_kill| fired.push((r.id.clone(), pid, is_kill)),
+            |_, _, _, _| {},
+        );
+        assert_eq!(fired.len(), 1);
+        step_engine(
+            &mut engine,
+            &rules,
+            &high_proc,
+            t0 + Duration::from_secs(36),
+            |_| Ok(()),
+            |r, _name, pid, is_kill| fired.push((r.id.clone(), pid, is_kill)),
+            |_, _, _, _| {},
+        );
+        assert_eq!(fired.len(), 2);
+    }
+
+    #[test]
+    fn kill_failure_is_reported_and_respects_retry_cooldown() {
+        let mut engine = AutomationEngineState::new();
+        let mut rule = make_rule("kill-cpu", "protected", "cpu", 50.0);
+        rule.duration_secs = 5;
+        rule.action = ACTION_KILL.to_string();
+        let rules = vec![rule];
+
+        let procs = vec![macmon_core::watcher::CachedProcessInfo {
+            pid: 99,
+            name: "protected".into(),
+            exec_name: "protected".into(),
+            cpu_pct: 90.0,
+            start_time: 200,
+            ..Default::default()
+        }];
+        let t0 = Instant::now();
+        let mut kill_attempts = 0usize;
+        let mut kill_successes = 0usize;
+        let mut kill_failures = Vec::new();
+
+        let step_at =
+            |engine: &mut AutomationEngineState,
+             secs: u64,
+             kill_attempts: &mut usize,
+             kill_successes: &mut usize,
+             kill_failures: &mut Vec<(String, String, u32, String)>| {
+                step_engine(
+                    engine,
+                    &rules,
+                    &procs,
+                    t0 + Duration::from_secs(secs),
+                    |_| {
+                        *kill_attempts += 1;
+                        Err("operation not permitted".to_string())
+                    },
+                    |_, _, _, _| *kill_successes += 1,
+                    |r, name, pid, err| {
+                        kill_failures.push((r.id.clone(), name.to_string(), pid, err.to_string()))
+                    },
+                );
+            };
+
+        step_at(
+            &mut engine,
+            0,
+            &mut kill_attempts,
+            &mut kill_successes,
+            &mut kill_failures,
+        );
+        assert_eq!(kill_attempts, 0);
+
+        // Triggers first kill attempt -> fails, emits failure, starts 60s cooldown.
+        step_at(
+            &mut engine,
+            6,
+            &mut kill_attempts,
+            &mut kill_successes,
+            &mut kill_failures,
+        );
+        assert_eq!(kill_attempts, 1);
+        assert_eq!(kill_successes, 0);
+        assert_eq!(kill_failures.len(), 1);
+        assert!(kill_failures[0].3.contains("operation not permitted"));
+
+        // Inside retry cooldown -> must not spam kill attempts or failure alerts.
+        step_at(
+            &mut engine,
+            12,
+            &mut kill_attempts,
+            &mut kill_successes,
+            &mut kill_failures,
+        );
+        step_at(
+            &mut engine,
+            30,
+            &mut kill_attempts,
+            &mut kill_successes,
+            &mut kill_failures,
+        );
+        assert_eq!(kill_attempts, 1);
+        assert_eq!(kill_failures.len(), 1);
+
+        // After 60s cooldown -> retries once.
+        step_at(
+            &mut engine,
+            67,
+            &mut kill_attempts,
+            &mut kill_successes,
+            &mut kill_failures,
+        );
+        assert_eq!(kill_attempts, 2);
+        assert_eq!(kill_failures.len(), 2);
+    }
 }
 
 /// Pure evaluation of which (rule_id, pid) pairs currently exceed thresholds.
@@ -706,11 +945,95 @@ fn evaluate_rule_hits(
     hits
 }
 
+#[derive(Default)]
+struct AutomationEngineState {
+    violations: HashMap<(String, u32, u64), Instant>,
+    notified_alerts: HashSet<(String, u32, u64)>,
+    kill_retry_after: HashMap<(String, u32, u64), Instant>,
+}
+
+impl AutomationEngineState {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn step_engine<K, N, E>(
+    state: &mut AutomationEngineState,
+    rules: &[AutomationRule],
+    procs: &[macmon_core::watcher::CachedProcessInfo],
+    now: Instant,
+    mut kill_fn: K,
+    mut notify_fn: N,
+    mut kill_failed_fn: E,
+) where
+    K: FnMut(macmon_core::killer::KillIdentity) -> Result<(), String>,
+    N: FnMut(&AutomationRule, &str, u32, bool),
+    E: FnMut(&AutomationRule, &str, u32, &str),
+{
+    let hits = evaluate_rule_hits(rules, procs);
+    let mut new_violations = HashMap::new();
+
+    for (rule, pid, proc_name, _value, start_time) in hits {
+        let key = process_violation_key(&rule.id, pid, start_time);
+        let first_seen = state.violations.get(&key).copied().unwrap_or(now);
+        new_violations.insert(key.clone(), first_seen);
+
+        if now.duration_since(first_seen).as_secs() >= rule.duration_secs {
+            if rule.action == ACTION_KILL {
+                if let Some(&retry_at) = state.kill_retry_after.get(&key) {
+                    if now < retry_at {
+                        continue;
+                    }
+                }
+                let expected = macmon_core::killer::KillIdentity {
+                    pid,
+                    start_time: Some(start_time),
+                    name: Some(proc_name.clone()),
+                    exe_path: None,
+                };
+                match kill_fn(expected) {
+                    Ok(()) => {
+                        notify_fn(&rule, &proc_name, pid, true);
+                        new_violations.remove(&key);
+                        state.kill_retry_after.remove(&key);
+                    }
+                    Err(err) => {
+                        state.kill_retry_after.insert(
+                            key,
+                            now + Duration::from_secs(KILL_FAILURE_RETRY_COOLDOWN_SECS),
+                        );
+                        kill_failed_fn(&rule, &proc_name, pid, &err);
+                    }
+                }
+            } else if !state.notified_alerts.contains(&key) {
+                state.notified_alerts.insert(key);
+                notify_fn(&rule, &proc_name, pid, false);
+            }
+        }
+    }
+
+    state
+        .notified_alerts
+        .retain(|k| new_violations.contains_key(k));
+    state
+        .kill_retry_after
+        .retain(|k, _| new_violations.contains_key(k));
+    state.violations = new_violations;
+}
+
+fn kill_failed_notification_body(locale: UiLocale, process: &str, pid: u32, err: &str) -> String {
+    match locale {
+        UiLocale::Es => format!("No se pudo terminar {} (PID {}): {}", process, pid, err),
+        UiLocale::En => format!("Failed to kill {} (PID {}): {}", process, pid, err),
+    }
+}
+
 pub fn start_engine(app: AppHandle) {
     let _ = get_automation_rules(app.clone()); // Pre-load rules
 
     std::thread::spawn(move || {
-        let mut violations: HashMap<(String, u32, u64), Instant> = HashMap::new();
+        let mut engine_state = AutomationEngineState::new();
         loop {
             let interval_secs = macmon_core::settings::read_settings()
                 .automation_interval_secs
@@ -718,64 +1041,72 @@ pub fn start_engine(app: AppHandle) {
             std::thread::sleep(Duration::from_secs(interval_secs));
             let rules = read_lock_or_recover(&get_rules()).clone();
             if rules.is_empty() {
+                engine_state.violations.clear();
+                engine_state.notified_alerts.clear();
+                engine_state.kill_retry_after.clear();
                 continue;
             }
 
             let now = Instant::now();
-            let mut new_violations = HashMap::new();
-            let hits = macmon_core::watcher::with_cached_state(|state| {
-                evaluate_rule_hits(&rules, &state.cached_process_info)
-            });
+            let procs =
+                macmon_core::watcher::with_cached_state(|state| state.cached_process_info.clone());
 
-            for (rule, pid, proc_name, _value, start_time) in hits {
-                let key = process_violation_key(&rule.id, pid, start_time);
-                let first_seen = violations.get(&key).copied().unwrap_or(now);
-                new_violations.insert(key.clone(), first_seen);
-
-                if now.duration_since(first_seen).as_secs() >= rule.duration_secs {
-                    if rule.action == ACTION_KILL {
-                        let expected = macmon_core::killer::KillIdentity {
+            step_engine(
+                &mut engine_state,
+                &rules,
+                &procs,
+                now,
+                |expected| {
+                    macmon_core::killer::kill_process_identified(expected, &[])
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+                |rule, proc_name, pid, is_kill| {
+                    let locale = read_ui_locale(&app);
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title(notification_title(locale, is_kill))
+                        .body(notification_body(
+                            locale,
+                            is_kill,
+                            proc_name,
                             pid,
-                            start_time: Some(start_time),
-                            name: Some(proc_name.clone()),
-                            exe_path: None,
-                        };
-                        if macmon_core::killer::kill_process_identified(expected, &[]).is_ok() {
-                            let locale = read_ui_locale(&app);
-                            let _ = app
-                                .notification()
-                                .builder()
-                                .title(notification_title(locale, true))
-                                .body(notification_body(
-                                    locale,
-                                    true,
-                                    &proc_name,
-                                    pid,
-                                    rule.threshold,
-                                    &rule.metric,
-                                ))
-                                .show();
-                        }
-                    } else {
-                        let locale = read_ui_locale(&app);
-                        let _ = app
-                            .notification()
-                            .builder()
-                            .title(notification_title(locale, false))
-                            .body(notification_body(
-                                locale,
-                                false,
-                                &proc_name,
-                                pid,
-                                rule.threshold,
-                                &rule.metric,
-                            ))
-                            .show();
-                    }
-                    new_violations.remove(&key);
-                }
-            }
-            violations = new_violations;
+                            rule.threshold,
+                            &rule.metric,
+                        ))
+                        .show();
+                },
+                |rule, proc_name, pid, err| {
+                    tracing::error!(
+                        rule_id = %rule.id,
+                        pid = pid,
+                        process = %proc_name,
+                        error = %err,
+                        "[automations] failed to kill process"
+                    );
+                    eprintln!(
+                        "[automations] failed to kill {} (PID {}) for rule {}: {}",
+                        proc_name, pid, rule.id, err
+                    );
+                    let _ = app.emit(
+                        "automation-kill-failed",
+                        serde_json::json!({
+                            "rule_id": rule.id,
+                            "pid": pid,
+                            "process": proc_name,
+                            "error": err,
+                        }),
+                    );
+                    let locale = read_ui_locale(&app);
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title(notification_title(locale, false))
+                        .body(kill_failed_notification_body(locale, proc_name, pid, err))
+                        .show();
+                },
+            );
         }
     });
 }

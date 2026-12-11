@@ -454,11 +454,12 @@ pub fn import_signing_key(b64: &str) -> Result<SigningKey, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Integrity Verification (NIST SI-7)
+// Integrity Verification (NIST SI-7, internal test helper)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IntegrityCheck {
+struct IntegrityCheck {
     pub binary_path: String,
     pub expected_hash: String,
     pub actual_hash: String,
@@ -467,8 +468,9 @@ pub struct IntegrityCheck {
 }
 
 /// Verifies the integrity of a file by checking its SHA-256 hash and Ed25519
-/// signature against a trusted public key. Implements NIST SI-7 requirements.
-pub fn verify_binary_integrity(
+/// signature against a trusted public key.
+#[cfg(test)]
+fn verify_binary_integrity(
     data: &[u8],
     binary_path: &str,
     expected_hash: &str,

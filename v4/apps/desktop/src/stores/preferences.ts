@@ -1,9 +1,10 @@
 import { writable, get } from "svelte/store";
-import type { LocaleCode } from "../lib/i18n";
+import { t, type LocaleCode } from "../lib/i18n";
 import type { CustomThemeOverrides } from "../lib/theme";
 import type { NetworkAlertRule, ProfilePreset } from "../lib/types";
 import { setCustomThemeOverrides } from "../lib/theme";
 import { ipcSetNetworkAlertRules } from "../lib/ipc";
+import { toast } from "./toasts";
 
 export interface ColumnConfig {
   name: boolean;
@@ -714,6 +715,10 @@ export async function savePreferences(): Promise<void> {
     await store.save();
   } catch (err) {
     console.warn("[PREFERENCES] Failed to save preferences:", err);
+    toast.error(
+      t("toast.configTitle"),
+      t("aiChat.errorPrefix", { message: err instanceof Error ? err.message : String(err) }),
+    );
   }
 }
 
@@ -763,6 +768,10 @@ export function initPreferenceSubscriptions(): () => void {
     networkAlertRules.subscribe((rules) => {
       void ipcSetNetworkAlertRules(rules).catch((err) => {
         console.warn("[PREFERENCES] Failed to sync network alert rules:", err);
+        toast.error(
+          t("toast.rulesErrorTitle"),
+          t("aiChat.errorPrefix", { message: err instanceof Error ? err.message : String(err) }),
+        );
       });
       debouncedSave();
     }),

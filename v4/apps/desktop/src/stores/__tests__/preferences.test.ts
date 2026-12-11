@@ -44,6 +44,7 @@ import {
 } from "../preferences";
 import { load } from "@tauri-apps/plugin-store";
 import { getCustomThemeOverrides } from "../../lib/theme";
+import { toasts, _resetToasts } from "../toasts";
 
 vi.mock("../../lib/ipc", async () => {
   const actual = await vi.importActual<typeof import("../../lib/ipc")>("../../lib/ipc");
@@ -599,6 +600,36 @@ describe("idle threshold bounds", () => {
     });
     await loadPreferences();
     expect(get(idleThreshold)).toBe(MIN_IDLE_THRESHOLD);
+  });
+
+  it("muestra toast de error si savePreferences o sync de reglas de red fallan", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    _resetToasts();
+
+    mockStore.save.mockRejectedValueOnce(new Error("disk full"));
+    await savePreferences();
+    expect(get(toasts).some((t) => t.level === "error" && (t.message ?? "").includes("disk full"))).toBe(true);
+
+    _resetToasts();
+    const ipc = await import("../../lib/ipc");
+    vi.mocked(ipc.ipcSetNetworkAlertRules).mockRejectedValueOnce(new Error("invalid rules"));
+    const unsub = initPreferenceSubscriptions();
+    networkAlertRules.set([
+      {
+        id: "r1",
+        name: "bad",
+        enabled: true,
+        condition: { kind: "unusual_port", suspicious_ports: [4444] },
+        severity: "warning",
+        cooldown_seconds: 60,
+        notify_ai: false,
+      },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(get(toasts).some((t) => t.level === "error" && (t.message ?? "").includes("invalid rules"))).toBe(true);
+    unsub();
+    warnSpy.mockRestore();
   });
 });
 

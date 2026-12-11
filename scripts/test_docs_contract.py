@@ -71,5 +71,55 @@ class DocumentationContracts(unittest.TestCase):
             read("docs/CLI_MANUAL.md"),
         )
 
+    def test_ai_tools_and_security_docs_match_source(self):
+        ai_src = (
+            (ROOT / "v4/crates/core/src/ai.rs")
+            .read_bytes()
+            .decode("utf-8", errors="replace")
+            .replace("\r\n", "\n")
+        )
+        # Extract canonical tool names handled in validate_tool_call
+        validate_match = re.search(
+            r"match call\.tool\.as_str\(\)\s*\{(.*?)\n    \}", ai_src, re.S
+        )
+        self.assertIsNotNone(validate_match)
+        tools = sorted(
+            {
+                name
+                for line in validate_match.group(1).splitlines()
+                if line.startswith('        "') and "=>" in line
+                for name in re.findall(r'"([a-z_]+)"', line.split("=>", 1)[0])
+            }
+        )
+        self.assertEqual(len(tools), 11, f"expected 11 tools, found {tools}")
+
+        cmds_ref = read("COMMANDS_REFERENCE.md")
+        arch_doc = read("docs/ARCHITECTURE.md")
+        for tool in tools:
+            with self.subTest(tool=tool):
+                self.assertIn(f"`{tool}`", cmds_ref)
+                self.assertIn(f"`{tool}`", arch_doc)
+
+        # Deprecated MITRE T1043 and per-artifact .sha256 claims must stay out of active docs
+        roadmap = read("docs/security_crypto_roadmap.md")
+        self.assertNotIn("T1043", roadmap)
+        self.assertNotIn("`.sha256`", roadmap)
+        self.assertIn("SHA256SUMS.txt", roadmap)
+
+        # COMMANDS_REFERENCE release table must match CLI flags
+        self.assertIn("--sync-keychain", cmds_ref)
+        self.assertIn("--key-file", cmds_ref)
+        self.assertIn("--output", cmds_ref)
+        self.assertIn("`omnimon release verify-manifest [--pubkey <KEY>] <FILE>`", cmds_ref)
+
+        # SECURITY.md must match tauri.conf.json CSP and document OMNIMON_* overrides & osascript
+        config = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        csp = config["app"]["security"]["csp"]
+        sec = read("SECURITY.md")
+        self.assertIn(csp, sec)
+        self.assertIn("OMNIMON_CN_API_BASE", sec)
+        self.assertIn("OMNIMON_OLLAMA_API_URL", sec)
+        self.assertIn("osascript", sec)
+
 if __name__ == "__main__":
     unittest.main()

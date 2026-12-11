@@ -11,8 +11,10 @@
 
 use crate::app::{ActivePanel, App, ChatRole, SortColumn};
 use crate::event;
+use core::metrics::format_bytes;
 use ratatui::prelude::*;
 use ratatui::widgets::*;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Main draw function invoked every frame.
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -195,15 +197,11 @@ fn draw_process_table(f: &mut Frame, app: &mut App, area: Rect) {
             };
 
             let net_total = p.net_rx_bytes_per_sec + p.net_tx_bytes_per_sec;
-            let name = if p.name.len() > 24 {
-                &p.name[..24]
-            } else {
-                &p.name
-            };
+            let name = truncate_to_width(&p.name, 24);
 
             Row::new(vec![
                 Cell::from(format!("{:>6}", p.pid)),
-                Cell::from(name.to_string()),
+                Cell::from(name),
                 Cell::from(format!("{:>6.1}", p.cpu_pct)).style(cpu_style),
                 Cell::from(format_bytes(p.memory_bytes)),
                 Cell::from(format!("{}/s", format_bytes(net_total))),
@@ -316,20 +314,21 @@ fn draw_chat_panel(f: &mut Frame, app: &App, area: Rect) {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.1} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{} B", bytes)
+fn truncate_to_width(text: &str, max_width: usize) -> String {
+    if text.width() <= max_width {
+        return text.to_string();
     }
+    let mut out = String::new();
+    let mut width = 0usize;
+    for ch in text.chars() {
+        let ch_width = ch.width().unwrap_or(0);
+        if width + ch_width > max_width {
+            break;
+        }
+        out.push(ch);
+        width += ch_width;
+    }
+    out
 }
 
 fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
@@ -338,14 +337,23 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     }
     let mut result = Vec::new();
     let mut current = String::new();
+    let mut current_width = 0usize;
     for ch in text.chars() {
         if ch == '\n' {
             result.push(std::mem::take(&mut current));
+            current_width = 0;
             continue;
         }
-        current.push(ch);
-        if current.len() >= max_width {
+        let ch_width = ch.width().unwrap_or(0);
+        if current_width > 0 && current_width + ch_width > max_width {
             result.push(std::mem::take(&mut current));
+            current_width = 0;
+        }
+        current.push(ch);
+        current_width += ch_width;
+        if current_width >= max_width {
+            result.push(std::mem::take(&mut current));
+            current_width = 0;
         }
     }
     if !current.is_empty() {
@@ -366,9 +374,16 @@ mod tests {
     fn format_bytes_units() {
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(1024), "1 KB");
-        assert_eq!(format_bytes(1_048_576), "1.0 MB");
-        assert_eq!(format_bytes(1_073_741_824), "1.0 GB");
+        assert_eq!(format_bytes(1024), "1.00 KB");
+        assert_eq!(format_bytes(1536), "1.50 KB");
+        assert_eq!(format_bytes(1_048_576), "1.00 MB");
+        assert_eq!(format_bytes(1_073_741_824), "1.00 GB");
+    }
+
+    #[test]
+    fn truncate_to_width_handles_multibyte_and_wide_chars() {
+        assert_eq!(truncate_to_width("proc-ñandú-🚀-extra", 12), "proc-ñandú-");
+        assert_eq!(truncate_to_width("漢字テスト長い", 6), "漢字テ");
     }
 
     #[test]
