@@ -8,6 +8,7 @@
   import { scrollToBottom as scrollContainerToBottom, resizeInput as resizeTextarea } from "../lib/chatUtils";
   import type { ChatMessage } from "../lib/chatUtils";
   import { AI_CHAT_TIMEOUT_MS } from "../lib/constants";
+  import { withTimeout } from "../lib/withTimeout";
   import InfoPopover from "./InfoPopover.svelte";
   import Button from "./Button.svelte";
 
@@ -76,13 +77,11 @@
 
     try {
       const cfg = get(aiProviderConfig);
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(t("aiChat.timeoutError"))), AI_CHAT_TIMEOUT_MS)
-      );
-      const response = await Promise.race([
+      const response = await withTimeout(
         ipcAnalyzeContext(buildContext(trimmed), cfg.provider, cfg.model),
-        timeoutPromise,
-      ]);
+        AI_CHAT_TIMEOUT_MS,
+        t("aiChat.timeoutError"),
+      );
 
       if (token !== requestToken) return;
       messages = [...messages, { role: "assistant", text: response }];

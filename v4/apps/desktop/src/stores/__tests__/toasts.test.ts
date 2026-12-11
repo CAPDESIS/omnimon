@@ -12,6 +12,13 @@ describe("toasts store", () => {
     vi.useRealTimers();
   });
 
+  it("dismissing a toast cancels its pending auto-dismiss timer", () => {
+    const id = addToast("info", "Hello", undefined, 4000);
+    expect(vi.getTimerCount()).toBe(1);
+    dismissToast(id);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("starts with no toasts", () => {
     expect(get(toasts)).toEqual([]);
   });

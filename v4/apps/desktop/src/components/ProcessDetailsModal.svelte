@@ -12,6 +12,8 @@
   import { ipcAnalyzeContext } from "../lib/ipc";
   import { aiProviderConfig, userMode } from "../stores/preferences";
   import { focusFirstFocusable, trapFocus } from "../lib/focusTrap";
+  import { withTimeout, RequestCancelledError } from "../lib/withTimeout";
+  import { AI_CHAT_TIMEOUT_MS } from "../lib/constants";
   import Button from "./Button.svelte";
   import ModalShell from "./ModalShell.svelte";
 
@@ -185,19 +187,29 @@
     return JSON.stringify(context);
   }
 
+  let askAiController: AbortController | null = null;
+
   async function askAi() {
     if (askAiLock || aiAnalyzing) return;
     askAiLock = true;
     aiAnalyzing = true;
     aiError = null;
     aiResponse = "";
+    const controller = new AbortController();
+    askAiController = controller;
     try {
       const context = buildAiContext(
         "Analyze this process: What is it doing? Is the memory/CPU usage normal? Are any tabs particularly heavy or suspicious? Any recommendations?"
       );
       const config = $aiProviderConfig;
-      aiResponse = await ipcAnalyzeContext(context, config.provider, config.model);
+      aiResponse = await withTimeout(
+        ipcAnalyzeContext(context, config.provider, config.model),
+        AI_CHAT_TIMEOUT_MS,
+        t("aiChat.timeoutError"),
+        controller.signal,
+      );
     } catch (e) {
+      if (e instanceof RequestCancelledError) return;
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("No matching entry") || msg.includes("not found in secure storage") || msg.includes("keyring")) {
         aiError = t("processes.noApiKey");
@@ -205,9 +217,20 @@
         aiError = msg;
       }
     } finally {
-      askAiLock = false;
-      aiAnalyzing = false;
+      if (askAiController === controller) {
+        askAiController = null;
+        askAiLock = false;
+        aiAnalyzing = false;
+      }
     }
+  }
+
+  function cancelAskAi() {
+    if (!askAiController) return;
+    askAiController.abort();
+    askAiController = null;
+    askAiLock = false;
+    aiAnalyzing = false;
   }
 
   onMount(() => {
@@ -361,6 +384,9 @@
           <Button class="btn-ask-ai" variant="primary" onclick={askAi} disabled={aiAnalyzing} aria-busy={aiAnalyzing} aria-label={aiAnalyzing ? t("processView.analyzingAria") : t("process.askAi")}>
             {aiAnalyzing ? t("process.analyzing") : t("process.askAi")}
           </Button>
+          {#if aiAnalyzing}
+            <Button class="btn-cancel-ai" variant="ghost" onclick={cancelAskAi}>{t("aiChat.cancel")}</Button>
+          {/if}
         </div>
         {#if aiError}
           <div class="ai-error">{aiError}</div>

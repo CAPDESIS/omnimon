@@ -87,6 +87,11 @@
     "shortcutSearch": "buscar",
     "shortcutClose": "cerrar"
   },
+  "aiAnalyze": {
+    "title": "Sugerencias de IA",
+    "dismiss": "Descartar",
+    "inspect": "Inspeccionar"
+  },
   "common": {
     "loading": "Cargando...",
     "loadingShort": "Cargando",

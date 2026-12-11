@@ -4,10 +4,19 @@
  */
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import { MARKDOWN_LINK_ATTR } from "./externalLinks";
 
 marked.setOptions({
   breaks: true,
   gfm: true,
+});
+
+DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.nodeName === "A") {
+    node.setAttribute(MARKDOWN_LINK_ATTR, "1");
+    node.setAttribute("rel", "noopener noreferrer");
+    node.removeAttribute("target");
+  }
 });
 
 export function renderMarkdown(raw: string): string {

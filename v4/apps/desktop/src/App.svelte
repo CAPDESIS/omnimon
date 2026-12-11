@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { get } from "svelte/store";
   import ProcessTable from "./components/ProcessTable.svelte";
   import ToastContainer from "./components/ToastContainer.svelte";
@@ -12,6 +12,9 @@
   import AIConfigPanel from "./components/layout/AIConfigPanel.svelte";
   import ProfileSettings from "./components/ProfileSettings.svelte";
 
+  import { handleMarkdownLinkClick } from "./lib/externalLinks";
+  import LazyLoadError from "./components/LazyLoadError.svelte";
+  import AiSuggestionsPanel from "./components/AiSuggestionsPanel.svelte";
   import Button from "./components/Button.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import Skeleton from "./components/Skeleton.svelte";
@@ -104,8 +107,6 @@
   let activeMetricModal = $state<"cpu" | "ram" | "network" | "swap" | "processes" | null>(null);
   let settingsModalEl: HTMLDivElement | undefined = $state();
   let settingsReturnFocusEl: HTMLElement | null = $state(null);
-  let chromeTabsHost: HTMLDivElement | undefined = $state();
-  let networkMapHost: HTMLDivElement | undefined = $state();
   let aiChatHost: HTMLDivElement | undefined = $state();
 
   let chromeTabManagerPromise = $state<Promise<any> | null>(null);
@@ -120,6 +121,11 @@
   let pluginsPromise = $state<Promise<any> | null>(null);
   let showZombieKiller = $state(false);
   let zombieKillerPromise = $state<Promise<any> | null>(null);
+
+  function retryLazy(reset: () => void, load: () => void) {
+    reset();
+    load();
+  }
 
   function loadChromeTabManager() {
     chromeTabManagerPromise ??= import("./components/ChromeTabManager.svelte");
@@ -178,29 +184,6 @@
     event.stopPropagation();
   }
 
-  function observeVisibility(node: HTMLElement | undefined, onVisible: () => void): IntersectionObserver | null {
-    if (!node || typeof IntersectionObserver === "undefined") {
-      onVisible();
-      return null;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            onVisible();
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      { rootMargin: "240px 0px" },
-    );
-
-    observer.observe(node);
-    return observer;
-  }
-
   // Resizable tab panel (backed by store for persistence)
   let tabPanelHeight = $state($tabPanelHeightStore);
   let dragging = $state(false);
@@ -257,11 +240,19 @@
 
   // Sync local to store when resizing
   $effect(() => {
-    $tabPanelHeightStore = tabPanelHeight;
+    const h = tabPanelHeight;
+    if (h !== untrack(() => $tabPanelHeightStore)) $tabPanelHeightStore = h;
   });
   // Sync store to local on load
   $effect(() => {
-    tabPanelHeight = $tabPanelHeightStore;
+    const h = $tabPanelHeightStore;
+    if (h !== untrack(() => tabPanelHeight)) tabPanelHeight = h;
+  });
+
+  // Heavy tab modules (and their polling) load only once their tab is opened.
+  $effect(() => {
+    if (activeTab === "browser") untrack(loadChromeTabManager);
+    if (activeTab === "network") untrack(loadNetworkMap);
   });
   function onDividerMousedown(e: MouseEvent) {
     e.preventDefault();
@@ -457,7 +448,6 @@
     console.debug("[APP] onMount started");
     let disposed = false;
     const unlistenFns: Array<() => void> = [];
-    const observers: Array<IntersectionObserver> = [];
     const registerUnlistener = (promise: Promise<() => void>) => {
       promise
         .then((fn) => {
@@ -472,6 +462,7 @@
         });
     };
 
+    document.addEventListener("click", handleMarkdownLinkClick, true);
     platform = detectPlatform();
     console.debug(`[APP] Platform detected: ${platform}`);
     document.documentElement.setAttribute("data-platform", platform);
@@ -515,18 +506,13 @@
       }),
     );
 
-    const chromeObserver = observeVisibility(chromeTabsHost, loadChromeTabManager);
-    if (chromeObserver) observers.push(chromeObserver);
-
-    const networkObserver = observeVisibility(networkMapHost, loadNetworkMap);
-    if (networkObserver) observers.push(networkObserver);
-
     // AI Chat loads on-click (no observer needed since host is inside {#if collapsed})
 
     console.debug("[APP] onMount finished");
     return () => {
       console.debug("[APP] onMount cleanup (disposed)");
       disposed = true;
+      document.removeEventListener("click", handleMarkdownLinkClick, true);
       stopPolling();
       clearTimeout(debounceTimer);
       window.removeEventListener("mousemove", onDividerMousemove);
@@ -538,9 +524,6 @@
       unsubInterval();
       for (const unlisten of unlistenFns) {
         unlisten();
-      }
-      for (const observer of observers) {
-        observer.disconnect();
       }
       unlistenFns.length = 0;
     };
@@ -757,6 +740,18 @@
       onopenmetric={openMetricModal}
     />
 
+    <AiSuggestionsPanel
+      suggestions={$aiSuggestions}
+      error={$aiError}
+      oninspect={(pid: number) => {
+        const proc = $processes.find((p) => p.pid === pid);
+        if (proc) inspectProcess(proc);
+      }}
+      onretry={() => analyzeWithAi($aiProviderConfig.provider, $aiProviderConfig.model)}
+      onopensettings={() => { closeAllModals(); showSettings = true; activeTab = "settings"; }}
+      ondismiss={dismissAiSuggestions}
+    />
+
     <NavigationTabs
       showNetwork={$profilePreset !== "minimal"}
       showBrowser={$profilePreset === "power"}
@@ -797,7 +792,7 @@
       {/if}
 
       {#if activeTab === "network"}
-        <div class="tab-pane scrollable-pane" bind:this={networkMapHost}>
+        <div class="tab-pane scrollable-pane">
           {#if basicModeNetworkHint}
             <div class="mode-hint-card" role="note" style="border: 1px solid var(--border); border-radius: 16px; background: color-mix(in srgb, var(--bg-card, var(--bg-secondary)) 92%, white 2%); padding: 14px 16px; margin: 12px 16px; display: flex; flex-direction: column; gap: 6px;">
               <span class="mode-hint-label" style="color: var(--accent); text-transform: uppercase; font-size: calc(var(--base-font-size) * 0.75); font-weight: 800; letter-spacing: 0.5px;">{t("common.userView")}</span>
@@ -808,9 +803,7 @@
             {#await networkMapPromise then NetworkMapModule}
               <NetworkMapModule.default filter={searchValue} />
             {:catch}
-              <div class="lazy-panel-fallback">
-                <Skeleton width="100%" height="100%" borderRadius="12px" />
-              </div>
+              <LazyLoadError onretry={() => retryLazy(() => (networkMapPromise = null), loadNetworkMap)} />
             {/await}
           {:else}
             <div class="lazy-panel-fallback">
@@ -821,14 +814,12 @@
       {/if}
 
       {#if activeTab === "browser"}
-        <div class="tab-pane scrollable-pane" bind:this={chromeTabsHost}>
+        <div class="tab-pane scrollable-pane">
           {#if chromeTabManagerPromise}
             {#await chromeTabManagerPromise then ChromeTabManagerModule}
               <ChromeTabManagerModule.default filter={searchValue} />
             {:catch}
-              <div class="lazy-panel-fallback">
-                <Skeleton width="100%" height="100%" borderRadius="12px" />
-              </div>
+              <LazyLoadError onretry={() => retryLazy(() => (chromeTabManagerPromise = null), loadChromeTabManager)} />
             {/await}
           {:else}
             <div class="lazy-panel-fallback">
@@ -875,6 +866,8 @@
   {#if processDetailsModalPromise}
     {#await processDetailsModalPromise then ProcessDetailsModalModule}
       <ProcessDetailsModalModule.default process={detailProcess} onclose={closeDetail} />
+    {:catch}
+      <LazyLoadError onretry={() => retryLazy(() => (processDetailsModalPromise = null), loadProcessDetailsModal)} />
     {/await}
   {/if}
 {/if}
@@ -1114,6 +1107,8 @@
         {#if cloudSyncPromise}
           {#await cloudSyncPromise then CloudSyncModule}
             <CloudSyncModule.default />
+          {:catch}
+            <LazyLoadError onretry={() => retryLazy(() => (cloudSyncPromise = null), loadCloudSync)} />
           {/await}
         {/if}
       </div>
@@ -1134,6 +1129,8 @@
   {#if securityReportViewPromise}
     {#await securityReportViewPromise then SecurityReportViewModule}
       <SecurityReportViewModule.default onclose={() => showSecurityReport = false} />
+    {:catch}
+      <LazyLoadError onretry={() => retryLazy(() => (securityReportViewPromise = null), loadSecurityReportView)} />
     {/await}
   {/if}
 {/if}
@@ -1145,6 +1142,8 @@
   {#if automationsPromise}
     {#await automationsPromise then AutomationsModule}
       <AutomationsModule.default onclose={() => showAutomations = false} />
+    {:catch}
+      <LazyLoadError onretry={() => retryLazy(() => (automationsPromise = null), loadAutomations)} />
     {/await}
   {/if}
 {/if}
@@ -1153,6 +1152,8 @@
   {#if zombieKillerPromise}
     {#await zombieKillerPromise then ZombieKillerModule}
       <ZombieKillerModule.default onclose={() => (showZombieKiller = false)} />
+    {:catch}
+      <LazyLoadError onretry={() => retryLazy(() => (zombieKillerPromise = null), loadZombieKiller)} />
     {/await}
   {/if}
 {/if}
@@ -1161,6 +1162,8 @@
   {#if pluginsPromise}
     {#await pluginsPromise then PluginsModule}
       <PluginsModule.default onclose={() => showPlugins = false} />
+    {:catch}
+      <LazyLoadError onretry={() => retryLazy(() => (pluginsPromise = null), loadPlugins)} />
     {/await}
   {/if}
 {/if}
@@ -1169,6 +1172,8 @@
   {#if helpCenterModalPromise}
     {#await helpCenterModalPromise then HelpCenterModalModule}
       <HelpCenterModalModule.default onclose={() => showHelpCenter = false} />
+    {:catch}
+      <LazyLoadError onretry={() => retryLazy(() => (helpCenterModalPromise = null), loadHelpCenterModal)} />
     {/await}
   {/if}
 {/if}
@@ -1177,6 +1182,8 @@
   {#if systemMetricModalPromise}
     {#await systemMetricModalPromise then SystemMetricModalModule}
       <SystemMetricModalModule.default metric={activeMetricModal} mode={$userMode} onclose={() => activeMetricModal = null} oninspect={(proc: ProcessEntry) => { activeMetricModal = null; inspectProcess(proc); }} />
+    {:catch}
+      <LazyLoadError onretry={() => retryLazy(() => (systemMetricModalPromise = null), loadSystemMetricModal)} />
     {/await}
   {/if}
 {/if}
