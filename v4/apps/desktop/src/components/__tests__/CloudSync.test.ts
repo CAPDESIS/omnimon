@@ -56,6 +56,7 @@ describe("CloudSync", () => {
       const input = screen.getByLabelText("API Key:");
       expect(input).toHaveValue("");
       expect(screen.getByText("Save key")).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent("Error: offline");
     });
   });
 });

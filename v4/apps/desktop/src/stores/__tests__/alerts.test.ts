@@ -632,7 +632,7 @@ describe("Smart Health Alerts", () => {
   });
 
   it("smart alert swallowea fallos del analisis AI", async () => {
-    vi.spyOn(ipcModule, "ipcAnalyzeContext").mockRejectedValueOnce(new Error("ai down"));
+    vi.spyOn(ipcModule, "ipcAnalyzeContext").mockRejectedValue(new Error("ai down"));
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const stats = makeStats({ ram_used_pct: 95 });
     const proc = makeProc({ name: "Memory Hog", cpu_pct: 10, ram_mb: 2048 });
@@ -713,5 +713,28 @@ describe("Smart Health Alerts", () => {
     expect(toastMessages.some((entry) => entry.includes("proc-a (PID 321) triggered rule \"Rule A\""))).toBe(true);
     expect(toastMessages.some((entry) => entry.includes("Network: Network B"))).toBe(true);
     expect(toastMessages.some((entry) => entry.includes("0.00 Mbps"))).toBe(true);
+  });
+
+  it("does not burn 5m smart alert cooldown when ipcAnalyzeContext rejects", async () => {
+    const analyzeSpy = vi
+      .spyOn(ipcModule, "ipcAnalyzeContext")
+      .mockRejectedValueOnce(new Error("provider down"))
+      .mockResolvedValueOnce("Recovered explanation");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const stats = makeStats({ ram_used_pct: 95 });
+    const proc = makeProc({ name: "Memory Hog", cpu_pct: 10, ram_mb: 2048 });
+
+    evaluateAlerts(stats, [proc]);
+    await vi.advanceTimersByTimeAsync(5500);
+    expect(analyzeSpy).toHaveBeenCalledTimes(1);
+    expect(get(smartAlerts)).toHaveLength(0);
+
+    // Next check (5s later, well inside 5m cooldown) retries and succeeds.
+    evaluateAlerts(stats, [proc]);
+    await vi.advanceTimersByTimeAsync(5500);
+    expect(analyzeSpy).toHaveBeenCalledTimes(2);
+    expect(get(smartAlerts)).toHaveLength(1);
+    expect(get(smartAlerts)[0].explanation).toBe("Recovered explanation");
   });
 });

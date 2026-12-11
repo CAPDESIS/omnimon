@@ -33,19 +33,6 @@ export function getSparklineColor(metric: string, series: Array<{ value: number 
   return "var(--green)";
 }
 
-export function sparklinePath(series: MetricPoint[], width = 200, height = 32): string {
-  if (series.length < 2) return "";
-  const max = Math.max(...series.map((point) => point.value), 1);
-  const step = width / (series.length - 1);
-  return series
-    .map((point, index) => {
-      const x = index * step;
-      const y = height - (point.value / max) * height;
-      return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
-}
-
 export function activeSeriesForMetric(
   metric: MetricKind,
   series: {

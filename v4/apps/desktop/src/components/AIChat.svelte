@@ -427,6 +427,9 @@
     }
     try {
       const ok = await ipcKillProcess(pid, startTime);
+      if (ok) {
+        processes.update((list) => list.filter((p) => p.pid !== pid));
+      }
       return ok
         ? { success: true, message: t("aiChat.killedProcess", { name, pid }) }
         : { success: false, message: t("aiChat.processNotFound", { pid }) };
@@ -451,6 +454,9 @@
     try {
       // Direct connection closing is not fully supported without elevated privileges, so we fallback to process killing
       const ok = await ipcKillProcess(pid, startTime);
+      if (ok) {
+        processes.update((list) => list.filter((p) => p.pid !== pid));
+      }
       return ok
         ? { success: true, message: t("aiChat.killedProcessForConnection", { pid, ip, port }) }
         : { success: false, message: t("aiChat.processNotFound", { pid }) };
@@ -478,6 +484,8 @@
       const killed = result.killed.length;
       const failed = result.failed.length;
       if (killed > 0) {
+        const killedSet = new Set(result.killed);
+        processes.update((list) => list.filter((p) => !killedSet.has(p.pid)));
         return {
           success: true,
           message: t("aiChat.killedProcesses", { killed, total: targets.length, name, failedText: failed > 0 ? ` (${failed} failed)` : "" }),

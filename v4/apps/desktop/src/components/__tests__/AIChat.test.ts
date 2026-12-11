@@ -1154,4 +1154,32 @@ describe("AIChat", () => {
       expect(screen.queryByText("Respuesta tardia")).not.toBeInTheDocument();
     });
   });
+
+  it("actualiza el store de procesos al confirmar un kill desde el chat", async () => {
+    mockProcesses.set([makeProc({ pid: 101, name: "Chrome" }), makeProc({ pid: 202, name: "Node" })]);
+    mockAiChat.mockResolvedValueOnce({
+      reply: "I can kill Chrome.",
+      tool_call: {
+        tool: "kill_process",
+        success: true,
+        details: "kill_process:101:Chrome:1700000000",
+      },
+    });
+    mockKillProcess.mockResolvedValueOnce(true);
+
+    render(AIChat);
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Kill Chrome" } });
+    await fireEvent.click(screen.getByText("Send"));
+
+    const confirmBtn = await screen.findByRole("button", { name: "Confirm" });
+    await fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      let current: ProcessEntry[] = [];
+      mockProcesses.subscribe((v) => { current = v; })();
+      expect(current.map((p) => p.pid)).toEqual([202]);
+    });
+  });
 });

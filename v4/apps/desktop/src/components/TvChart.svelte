@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { untrack } from "svelte";
   import { theme } from "../stores/preferences";
+  import { t } from "../lib/i18n";
   import type { MetricPoint } from "../stores/metricsHistory";
   import {
     createChart,
@@ -37,6 +38,7 @@
   }: Props = $props();
 
   let containerEl: HTMLDivElement | undefined = $state();
+  let chartError = $state(false);
   let chartApi: IChartApi | null = null;
   let seriesApis: ISeriesApi<"Area">[] = [];
   let lastColors: string[] = [];
@@ -201,9 +203,11 @@
       }
 
       chart.timeScale().fitContent();
+      chartError = false;
       console.debug("[TvChart] Created OK. Series:", seriesApis.length, "Size:", container.clientWidth, "x", container.clientHeight);
     } catch (err) {
       console.error("[TvChart] Init failed:", err);
+      chartError = true;
     }
   }
 
@@ -340,14 +344,38 @@
   });
 </script>
 
-<div
-  class="tv-chart"
-  class:tv-chart--sparkline={sparkline}
-  style={sparkline ? "" : `height:${height}`}
-  bind:this={containerEl}
-></div>
+<div class="tv-chart-wrap" class:tv-chart--sparkline={sparkline} style={sparkline ? "" : `height:${height}`}>
+  {#if chartError}
+    <div class="tv-chart-error" role="alert">{t("network.chartUnavailable")}</div>
+  {/if}
+  <div
+    class="tv-chart"
+    class:tv-chart--sparkline={sparkline}
+    style={sparkline ? "" : `height:${height}`}
+    bind:this={containerEl}
+  ></div>
+</div>
 
 <style>
+  .tv-chart-wrap {
+    position: relative;
+    width: 100%;
+  }
+
+  .tv-chart-error {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+    font-size: 0.85rem;
+    color: var(--danger, #f87171);
+    background: var(--bg-surface, var(--bg-alt, #1a1a1a));
+    border-radius: var(--radius-md, 8px);
+    z-index: 1;
+  }
+
   .tv-chart {
     width: 100%;
     border-radius: var(--radius-md, 8px);

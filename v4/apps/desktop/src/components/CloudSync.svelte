@@ -26,6 +26,8 @@
       } catch (e) {
         if (!mounted) return;
         console.error("Failed to get cloud key", e);
+        syncState = "error";
+        status = t("cloudSync.error", { error: e instanceof Error ? e.message : String(e) });
       } finally {
         if (mounted) {
           loadingKey = false;

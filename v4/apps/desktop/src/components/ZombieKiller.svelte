@@ -199,6 +199,9 @@
         }
       } catch (e) {
         console.error("[ZombieKiller] failed to subscribe to updates:", e);
+        if (!disposed) {
+          error = t("zombieKiller.errorLoadZombies", { error: e instanceof Error ? e.message : String(e) });
+        }
       }
     })();
     // A cleanup returned from an async onMount is silently dropped by Svelte,

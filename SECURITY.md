@@ -33,7 +33,7 @@ We use the cross-platform `keyring` crate to abstract and delegate secure storag
 
 ### 3. Commitment to MITRE ATT&CK
 We continuously model our threats based on the MITRE ATT&CK framework to defend the system:
-*   **T1059 (Command and Scripting Interpreter):** v4 removed the general dependency on Bash and injected AppleScript (present in v3). All introspection and process termination are done natively at the FFI/OS API level with Rust, mitigating command injection attacks.
+*   **T1059 (Command and Scripting Interpreter):** v4 removed the general dependency on Bash and injected/interpolated AppleScript (present in v3). Process/network introspection and termination run natively via Rust FFI/OS APIs; on macOS, browser tab enumeration and control still invoke `osascript` with strict positional `argv` (`osascript -e ... -- <args>`), avoiding shell/script string interpolation.
 *   **T1552 (Unsecured Credentials):** Mitigated through our mandatory implementation of native Keychain/Credential Manager.
 *   **T1548.002 (Bypass User Access Control):** OmniMon runs in user-space and does not request privilege escalation (`sudo`/`root`) for regular operations. Its ability to terminate processes is strictly limited to the current user session (UID match).
 
@@ -45,7 +45,7 @@ Our CI/CD lifecycle includes static analysis tools like `cargo-audit` and `bun a
 
 ### 6. Input Sanitization for System Calls (Frontend -> Backend IPC)
 All interactions between the frontend and native backend pass through a secure IPC bridge. This prevents malicious data injected from the frontend from compromising the system:
-*   **AppleScript:** User-provided identifiers are never directly concatenated into AppleScript strings. They are passed as positional arguments, eliminating Remote Code Execution (RCE) vectors.
+*   **AppleScript (`osascript`):** Browser tab control on macOS invokes `Command::new("osascript")` solely to enumerate/close/focus tabs (`v4/crates/core/src/browser.rs`). User-provided identifiers are never interpolated into AppleScript strings; they are passed strictly as positional arguments (`osascript -e ... -- <argv>`), eliminating command injection and RCE vectors.
 *   **WebSockets (CDP):** Debugging session IDs are rigorously validated to prevent Path Traversal. Characters like `/`, `\`, `?`, and `#` are rejected.
 
 ### 7. IPC Rate Limiting (v6.3.0+)
@@ -56,10 +56,28 @@ All sensitive IPC commands are protected by a token bucket rate limiter (`rate_l
 *   **CONFIG profile:** 5 burst, 2/sec refill — configuration, automations, and plugin operations
 
 ### 8. Content Security Policy Hardening (v6.3.0+)
-Strict CSP in `tauri.conf.json`: `object-src 'none'; base-uri 'self'`. Only `self` plus explicitly allowed LLM API domains (OpenRouter, Anthropic, Gemini) are permitted for network connections.
+Strict CSP in `v4/apps/desktop/src-tauri/tauri.conf.json`:
+`default-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`
+
+All AI provider calls (OpenRouter, Anthropic, Gemini, and local Ollama at `http://localhost:11434` / `http://127.0.0.1:11434`) and CrabNebula Cloud uploads (`https://api.crabnebula.dev/v1`) originate from native Rust (`core::ai` / `core::cloud`) via Tauri IPC rather than browser `fetch`, so the webview `connect-src` stays restricted to `'self'`. `img-src 'self' data:` permits native process icons and inline SVG UI icons.
 
 ### 9. Lua plugins (restricted stdlib, not a sandbox)
 Embedded Lua 5.4 plugins load only `coroutine`/`table`/`string`/`utf8`/`math`. `io`, `os`, `package`, and `debug` are not loaded; `load`/`loadfile`/`dofile` are nilled. Memory (1 MiB) and instruction-budget (150 ms) limits apply. This is **not** a process/seccomp sandbox. Only install scripts you trust.
+
+### 10. Environment Variable Overrides (`OMNIMON_*`)
+The following runtime overrides are read by the native binaries and test harnesses (unset in standard production runs):
+
+| Variable | Default | Effect & Egress Surface | Reader |
+| --- | --- | --- | --- |
+| `OMNIMON_OPENROUTER_API_URL` | `https://openrouter.ai/api/v1/chat/completions` | Overrides OpenRouter endpoint (permits custom/local HTTP test endpoints in Rust) | `v4/crates/core/src/ai.rs` |
+| `OMNIMON_GEMINI_API_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | Overrides Gemini endpoint in Rust | `v4/crates/core/src/ai.rs` |
+| `OMNIMON_ANTHROPIC_API_URL` | `https://api.anthropic.com/v1/messages` | Overrides Anthropic endpoint in Rust | `v4/crates/core/src/ai.rs` |
+| `OMNIMON_OLLAMA_API_URL` | `http://localhost:11434/v1/chat/completions` | Overrides local Ollama chat endpoint (`http://` loopback by default) | `v4/crates/core/src/ai.rs`, `v4/crates/tui/src/event.rs` |
+| `OMNIMON_CN_API_BASE` | `https://api.crabnebula.dev/v1` | Overrides CrabNebula Cloud API base URL (permits local `http://` mock servers) | `v4/crates/core/src/cloud.rs` |
+| `OMNIMON_EBPF_OBJECT` | `/opt/omnimon/tcp_udp_sendmsg.bpf.o` | Overrides Linux eBPF object path loaded by `LinuxEbpfCollector` | `v4/crates/core/src/network.rs` |
+| `OMNIMON_CLI_STARTUP_WAIT_MS` | `2500` | Overrides CLI initial watcher warmup sleep (ms) | `v4/crates/cli/src/lib.rs` |
+| `OMNIMON_DEMO` | unset (disabled) | Enables synthetic desktop demo telemetry fixture when truthy | `v4/apps/desktop/src-tauri/src/lib.rs` |
+| `OMNIMON_E2E_PORT` / `OMNIMON_E2E_REUSE` | `1420` / unset (`0`) | Playwright test-server port and opt-in server reuse | `v4/apps/desktop/playwright.config.ts` |
 
 ---
 
@@ -98,7 +116,7 @@ Utilizamos el crate multiplataforma `keyring` para abstraer y delegar el almacen
 
 ### 3. Compromiso con MITRE ATT&CK
 Modelamos constantemente nuestras amenazas basándonos en el framework MITRE ATT&CK para defender el sistema:
-*   **T1059 (Command and Scripting Interpreter):** La v4 eliminó la dependencia general de Bash y AppleScript inyectado (presentes en v3). Toda la introspección y finalización de procesos se hace a nivel de FFI/OS API con Rust de forma nativa, mitigando ataques de inyección de comandos.
+*   **T1059 (Command and Scripting Interpreter):** La v4 eliminó la dependencia general de Bash y de AppleScript inyectado/interpolado (presentes en v3). La introspección de procesos/red y su terminación se ejecutan de forma nativa mediante FFI/APIs del SO en Rust; en macOS, la enumeración y control de pestañas del navegador sigue invocando `osascript` con `argv` posicional estricto (`osascript -e ... -- <args>`), sin interpolación de cadenas.
 *   **T1552 (Unsecured Credentials):** Mitigado a través de nuestra implementación obligatoria de Keychain/Credential Manager nativo.
 *   **T1548.002 (Bypass User Access Control):** OmniMon se ejecuta en modo usuario (User-space) y no solicita escalada de privilegios (`sudo`/`root`) para operaciones regulares. Su capacidad de terminar procesos se limita estrictamente a la sesión de usuario actual (UID match).
 
@@ -110,7 +128,7 @@ Nuestro ciclo de CI/CD incluye herramientas de análisis estático como `cargo-a
 
 ### 6. Sanitización de Entradas para Llamadas al Sistema (Frontend -> Backend IPC)
 Todas las interacciones entre el frontend y el backend nativo pasan a través de un puente de IPC Seguro. Esto previene que datos maliciosos inyectados desde el frontend comprometan el sistema:
-*   **AppleScript:** Los identificadores proporcionados por el usuario (como IDs de pestañas o URLs) nunca se concatenan directamente en cadenas de AppleScript. En su lugar, se pasan como argumentos posicionales (vía `osascript -e` y `on run argv`), eliminando vectores de Remote Code Execution (RCE).
+*   **AppleScript (`osascript`):** El control de pestañas en macOS invoca `Command::new("osascript")` únicamente para listar/cerrar/enfocar pestañas (`v4/crates/core/src/browser.rs`). Los identificadores proporcionados por el usuario nunca se concatenan en cadenas AppleScript; se pasan estrictamente como argumentos posicionales (`osascript -e ... -- <argv>`), eliminando vectores de inyección y RCE.
 *   **WebSockets (CDP):** Los IDs de sesión de depuración están rigurosamente validados para evitar el *Path Traversal*. Se rechazan los caracteres como `/`, `\`, `?` y `#`, lo que garantiza que las conexiones solo puedan abrirse contra los *endpoints* permitidos del Chrome Debugging Protocol.
 
 ### 7. Rate Limiting en IPC (v6.3.0+)
@@ -121,7 +139,13 @@ Todos los comandos IPC sensibles están protegidos por un rate limiter de tipo t
 *   **Perfil CONFIG:** 5 burst, 2/seg refill — configuración, automatizaciones y operaciones de plugins
 
 ### 8. Endurecimiento de CSP (v6.3.0+)
-CSP estricto en `tauri.conf.json`: `object-src 'none'; base-uri 'self'`. Solo `self` y los dominios de API de LLM explícitamente permitidos (OpenRouter, Anthropic, Gemini) se permiten para conexiones de red.
+CSP estricto en `v4/apps/desktop/src-tauri/tauri.conf.json`:
+`default-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`
+
+Todas las llamadas a proveedores de IA (OpenRouter, Anthropic, Gemini y Ollama local en `http://localhost:11434` / `http://127.0.0.1:11434`) y CrabNebula Cloud (`https://api.crabnebula.dev/v1`) se originan en Rust nativo (`core::ai` / `core::cloud`) vía IPC de Tauri y no mediante `fetch` del webview, manteniendo `connect-src` acotado a `'self'`. `img-src 'self' data:` habilita los iconos nativos de procesos y SVG en línea.
 
 ### 9. Plugins Lua (stdlib restringida, no es sandbox)
 Los plugins Lua 5.4 embebidos cargan solo `coroutine`/`table`/`string`/`utf8`/`math`. No se cargan `io`, `os`, `package` ni `debug`; `load`/`loadfile`/`dofile` se anulan. Hay tope de memoria (1 MiB) y presupuesto de instrucciones (150 ms). **No** es un sandbox de proceso/seccomp. Solo instala scripts de confianza.
+
+### 10. Overrides por Variables de Entorno (`OMNIMON_*`)
+Consulta la tabla en la sección 10 en inglés (arriba) para el inventario completo de variables `OMNIMON_*`, sus valores por defecto, alcance HTTP/red y archivos lectores.

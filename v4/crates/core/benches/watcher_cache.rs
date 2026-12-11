@@ -1,41 +1,80 @@
 use core::killer;
-use core::metrics;
 use core::network::{ProcessConnectionEvent, TrafficDirection, TransportProtocol};
 use core::process_identity;
 use core::rules_engine::{self, ProcessRuntime};
 use core::telemetry;
-use core::watcher;
+use core::watcher::{CachedProcessInfo, SystemState};
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 
+fn synthetic_system_state(process_count: usize) -> SystemState {
+    let names = [
+        (
+            "Google Chrome Helper (Renderer)",
+            "Google Chrome Helper",
+            "Browser",
+            Some("/Applications/Google Chrome.app"),
+        ),
+        (
+            "Code Helper (Plugin)",
+            "Code Helper",
+            "Developer",
+            Some("/Applications/Visual Studio Code.app"),
+        ),
+        ("rust-analyzer", "rust-analyzer", "Developer", None),
+        ("node", "node", "Developer", None),
+        ("launchd", "launchd", "System", None),
+    ];
+
+    let cached_process_info = (0..process_count)
+        .map(|i| {
+            let (name, exec_name, group_name, bundle_id) = names[i % names.len()];
+            CachedProcessInfo {
+                pid: 1000 + i as u32,
+                name: name.to_string(),
+                group_name: group_name.to_string(),
+                memory_bytes: ((i % 64) as u64 + 1) * 16 * 1_048_576,
+                virtual_memory_bytes: ((i % 64) as u64 + 2) * 32 * 1_048_576,
+                cpu_pct: (i % 45) as f32 * 0.5,
+                exec_name: exec_name.to_string(),
+                exe_path: None,
+                bundle_id: bundle_id.map(str::to_string),
+                disk_read_bytes: (i as u64) * 1024,
+                disk_write_bytes: (i as u64) * 512,
+                net_rx_bytes_per_sec: (i as u64) * 256,
+                net_tx_bytes_per_sec: (i as u64) * 128,
+                energy_impact_score: Some((i % 100) as f32),
+                start_time: 1_700_000_000 + i as u64,
+            }
+        })
+        .collect();
+
+    SystemState {
+        total_memory_bytes: 32 * 1_073_741_824,
+        free_memory_bytes: 12 * 1_073_741_824,
+        used_memory_bytes: 20 * 1_073_741_824,
+        free_percent: 37,
+        swap_used_mb: 512,
+        cpu_usage_percent: 24.5,
+        net_rx_bytes_per_sec: 1_250_000,
+        net_tx_bytes_per_sec: 480_000,
+        net_capture_backend: "synthetic".to_string(),
+        net_dpi_active: true,
+        cached_process_info,
+        ..Default::default()
+    }
+}
+
 fn bench_watcher_and_hot_paths(c: &mut Criterion) {
-    watcher::start_watcher();
-    std::thread::sleep(std::time::Duration::from_millis(2200));
+    let synthetic_state = synthetic_system_state(250);
 
-    c.bench_function("watcher/get_cached_state", |b| {
+    c.bench_function("telemetry/build_snapshot_250_top_100_no_icons", |b| {
         b.iter(|| {
-            let state = watcher::get_cached_state();
-            black_box(state)
-        })
-    });
-
-    c.bench_function("watcher/get_system_health_summary", |b| {
-        b.iter(|| {
-            let summary = watcher::get_system_health_summary();
-            black_box(summary)
-        })
-    });
-
-    c.bench_function("telemetry/telemetry_snapshot_100", |b| {
-        b.iter(|| {
-            let snap = telemetry::telemetry_snapshot(black_box(Some(100)));
+            let snap = telemetry::build_telemetry_snapshot_from_state(
+                black_box(&synthetic_state),
+                black_box(Some(100)),
+                false,
+            );
             black_box(snap)
-        })
-    });
-
-    c.bench_function("metrics/free_system_memory", |b| {
-        b.iter(|| {
-            let mem = metrics::free_system_memory();
-            black_box(mem)
         })
     });
 

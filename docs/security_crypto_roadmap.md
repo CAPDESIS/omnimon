@@ -11,8 +11,8 @@
 - Signature format: Base64-encoded 64-byte Ed25519 signature
 
 **SHA-256 Integrity Hashes:**
-- Every release artifact produces a `.sha256` checksum file
-- SHA-256 is computed using the `sha2` crate (NIST FIPS 180-4)
+- Release checksums are published in a single `SHA256SUMS.txt` file alongside per-artifact `*.sig.json` Ed25519 signatures and `releases.json`
+- SHA-256 is computed using the `sha2` crate (NIST FIPS 180-4) and `scripts/release-checksums.sh`
 - Checksums are published alongside release binaries
 
 **Update Verification Flow:**
@@ -34,7 +34,7 @@
 | Process Hollowing | T1055.012 | Defense Evasion | Memory pattern detection |
 | Credential Dumping | T1003 | Credential Access | Suspicious memory read monitoring |
 | Hijack Execution Flow | T1574 | Persistence | Unsigned module load detection |
-| C2 Communication | T1043, T1571 | Command & Control | Network policy enforcement |
+| C2 Communication | T1071, T1571 | Command & Control | Network policy enforcement |
 | Command Injection | T1059 | Execution | Native FFI (no shell commands) |
 | Unsecured Credentials | T1552 | Credential Access | OS Keychain integration |
 | UAC Bypass | T1548.002 | Privilege Escalation | User-space only operation |

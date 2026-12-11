@@ -43,75 +43,91 @@ pub struct TelemetrySnapshot {
 
 pub fn telemetry_snapshot(limit: Option<usize>) -> TelemetrySnapshot {
     crate::watcher::with_cached_state(|state| {
-        let procs = &state.cached_process_info;
-        let (mut super_processes, group_idx_by_proc) = build_super_processes(procs);
+        build_telemetry_snapshot_from_state(state, limit, true)
+    })
+}
 
-        let mut ranked_indices: Vec<(usize, u64)> = procs
-            .iter()
-            .enumerate()
-            .map(|(idx, entry)| (idx, entry.memory_bytes))
-            .collect();
-        ranked_indices.sort_by_key(|(_, mem)| std::cmp::Reverse(*mem));
-        if let Some(max) = limit {
-            ranked_indices.truncate(max);
-        }
+/// Builds a [`TelemetrySnapshot`] from an explicit [`crate::watcher::SystemState`].
+///
+/// Setting `include_icons` to `false` skips filesystem/OS icon cache lookups,
+/// which keeps synthetic benchmarks isolated from icon I/O.
+pub fn build_telemetry_snapshot_from_state(
+    state: &crate::watcher::SystemState,
+    limit: Option<usize>,
+    include_icons: bool,
+) -> TelemetrySnapshot {
+    let procs = &state.cached_process_info;
+    let (mut super_processes, group_idx_by_proc) = build_super_processes(procs);
 
-        let processes = ranked_indices
-            .into_iter()
-            .map(|(idx, _)| {
-                let entry = &procs[idx];
-                let grouped = &super_processes[group_idx_by_proc[idx]];
+    let mut ranked_indices: Vec<(usize, u64)> = procs
+        .iter()
+        .enumerate()
+        .map(|(idx, entry)| (idx, entry.memory_bytes))
+        .collect();
+    ranked_indices.sort_by_key(|(_, mem)| std::cmp::Reverse(*mem));
+    if let Some(max) = limit {
+        ranked_indices.truncate(max);
+    }
 
-                ProcessTelemetryView {
-                    pid: entry.pid,
-                    name: entry.name.clone(),
-                    exec_name: entry.exec_name.clone(),
-                    group: grouped.group.clone(),
-                    group_key: grouped.binary_key.clone(),
-                    group_identity_type: grouped.identity_type.clone(),
-                    grouped_display_name: grouped.display_name.clone(),
-                    process_count: grouped.process_count,
-                    bundle_id: entry.bundle_id.clone(),
-                    exe_path: entry.exe_path.clone(),
-                    icon_data_url: crate::app_icons::resolve_process_icon_data_url(
+    let processes = ranked_indices
+        .into_iter()
+        .map(|(idx, _)| {
+            let entry = &procs[idx];
+            let grouped = &super_processes[group_idx_by_proc[idx]];
+
+            ProcessTelemetryView {
+                pid: entry.pid,
+                name: entry.name.clone(),
+                exec_name: entry.exec_name.clone(),
+                group: grouped.group.clone(),
+                group_key: grouped.binary_key.clone(),
+                group_identity_type: grouped.identity_type.clone(),
+                grouped_display_name: grouped.display_name.clone(),
+                process_count: grouped.process_count,
+                bundle_id: entry.bundle_id.clone(),
+                exe_path: entry.exe_path.clone(),
+                icon_data_url: if include_icons {
+                    crate::app_icons::resolve_process_icon_data_url(
                         entry.exe_path.as_deref(),
                         entry.bundle_id.as_deref(),
                         &entry.name,
                         &entry.exec_name,
-                    ),
-                    memory_bytes: entry.memory_bytes,
-                    virtual_memory_bytes: entry.virtual_memory_bytes,
-                    disk_read_bytes: entry.disk_read_bytes,
-                    disk_write_bytes: entry.disk_write_bytes,
-                    net_rx_bytes_per_sec: entry.net_rx_bytes_per_sec,
-                    net_tx_bytes_per_sec: entry.net_tx_bytes_per_sec,
-                    energy_impact_score: entry.energy_impact_score,
-                    cpu_usage_percent: entry.cpu_pct,
-                    start_time: entry.start_time,
-                    is_system: crate::killer::is_immutable_blocked_process_name(&entry.name),
-                }
-            })
-            .collect();
+                    )
+                } else {
+                    None
+                },
+                memory_bytes: entry.memory_bytes,
+                virtual_memory_bytes: entry.virtual_memory_bytes,
+                disk_read_bytes: entry.disk_read_bytes,
+                disk_write_bytes: entry.disk_write_bytes,
+                net_rx_bytes_per_sec: entry.net_rx_bytes_per_sec,
+                net_tx_bytes_per_sec: entry.net_tx_bytes_per_sec,
+                energy_impact_score: entry.energy_impact_score,
+                cpu_usage_percent: entry.cpu_pct,
+                start_time: entry.start_time,
+                is_system: crate::killer::is_immutable_blocked_process_name(&entry.name),
+            }
+        })
+        .collect();
 
-        super_processes.sort_by_key(|v| std::cmp::Reverse(v.total_memory_bytes));
-        if let Some(max) = limit {
-            super_processes.truncate(max);
-        }
+    super_processes.sort_by_key(|v| std::cmp::Reverse(v.total_memory_bytes));
+    if let Some(max) = limit {
+        super_processes.truncate(max);
+    }
 
-        TelemetrySnapshot {
-            total_memory_bytes: state.total_memory_bytes,
-            free_memory_bytes: state.free_memory_bytes,
-            used_memory_bytes: state.used_memory_bytes,
-            free_percent: state.free_percent,
-            swap_used_mb: state.swap_used_mb,
-            cpu_usage_percent: state.cpu_usage_percent,
-            net_rx_bytes_per_sec: state.net_rx_bytes_per_sec,
-            net_tx_bytes_per_sec: state.net_tx_bytes_per_sec,
-            total_processes: procs.len() as u32,
-            processes,
-            super_processes,
-        }
-    })
+    TelemetrySnapshot {
+        total_memory_bytes: state.total_memory_bytes,
+        free_memory_bytes: state.free_memory_bytes,
+        used_memory_bytes: state.used_memory_bytes,
+        free_percent: state.free_percent,
+        swap_used_mb: state.swap_used_mb,
+        cpu_usage_percent: state.cpu_usage_percent,
+        net_rx_bytes_per_sec: state.net_rx_bytes_per_sec,
+        net_tx_bytes_per_sec: state.net_tx_bytes_per_sec,
+        total_processes: procs.len() as u32,
+        processes,
+        super_processes,
+    }
 }
 
 fn build_super_processes(

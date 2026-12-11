@@ -7,13 +7,15 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use core::ai as core_ai;
 use core::browser::{BrowserKind, BrowserTab, NativeTabProvider, TabProvider};
+use core::cloud;
 use core::crypto;
 use core::killer;
-use core::metrics;
+use core::metrics::{self, format_bytes};
 use core::network_analysis::{NetworkFilter, Protocol};
 use core::rules_engine;
 use core::settings::{self, ProfilePreset};
 use core::watcher;
+use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(name = "omnimon")]
@@ -352,20 +354,32 @@ impl AiProvider {
     }
 }
 
-fn format_memory(bytes: u64) -> String {
-    let kb = bytes as f64 / 1024.0;
-    let mb = kb / 1024.0;
-    let gb = mb / 1024.0;
-
-    if gb >= 1.0 {
-        format!("{:.2} GB", gb)
-    } else if mb >= 1.0 {
-        format!("{:.2} MB", mb)
-    } else if kb >= 1.0 {
-        format!("{:.2} KB", kb)
-    } else {
-        format!("{} B", bytes)
+fn build_tracing_filter(rust_log: Option<&str>) -> EnvFilter {
+    match rust_log {
+        Some(spec) if !spec.trim().is_empty() => {
+            EnvFilter::try_new(spec).unwrap_or_else(|_| EnvFilter::new("warn"))
+        }
+        _ => EnvFilter::new("warn"),
     }
+}
+
+/// Installs the global tracing subscriber for the CLI if none is registered yet.
+pub fn init_tracing() {
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(build_tracing_filter(rust_log.as_deref()))
+        .try_init();
+}
+
+fn save_key_with<F>(set_fn: F, encoded: &str) -> Result<(), i32>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    set_fn(encoded).map_err(|e| {
+        eprintln!("Error: failed to store encryption key in OS keyring: {}", e);
+        1
+    })
 }
 
 fn build_network_filter(protocol: Option<NetworkProtocolArg>, port: Option<u16>) -> NetworkFilter {
@@ -418,8 +432,8 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
     );
     println!(
         "  Global:    rx {} /s   tx {} /s",
-        format_memory(state.net_rx_bytes_per_sec),
-        format_memory(state.net_tx_bytes_per_sec)
+        format_bytes(state.net_rx_bytes_per_sec),
+        format_bytes(state.net_tx_bytes_per_sec)
     );
 
     match view {
@@ -485,8 +499,8 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
                     "  {:>6}  {:<18}  {:>12}  {:>12}  {:>8}  {:>8}",
                     process.pid,
                     process.process_name.as_deref().unwrap_or("unknown"),
-                    format_memory(process.rx_bytes_per_sec),
-                    format_memory(process.tx_bytes_per_sec),
+                    format_bytes(process.rx_bytes_per_sec),
+                    format_bytes(process.tx_bytes_per_sec),
                     process.tcp_packets_per_sec,
                     process.udp_packets_per_sec
                 );
@@ -558,6 +572,7 @@ fn build_runtime() -> tokio::runtime::Runtime {
 }
 
 pub fn run() -> Result<(), i32> {
+    init_tracing();
     run_cli(Cli::parse())
 }
 
@@ -655,16 +670,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     println!();
                     println!(
                         "  Memory: {} / {} ({:.1}% used)",
-                        format_memory(snapshot.used_memory_bytes),
-                        format_memory(snapshot.total_memory_bytes),
+                        format_bytes(snapshot.used_memory_bytes),
+                        format_bytes(snapshot.total_memory_bytes),
                         100.0 - snapshot.free_percent as f64
                     );
                     println!("  Swap:   {} MB used", snapshot.swap_used_mb);
                     println!("  CPU:    {:.1}%", snapshot.cpu_usage_percent);
                     println!(
                         "  Net:    rx {} /s  tx {} /s",
-                        format_memory(snapshot.net_rx_bytes_per_sec),
-                        format_memory(snapshot.net_tx_bytes_per_sec)
+                        format_bytes(snapshot.net_rx_bytes_per_sec),
+                        format_bytes(snapshot.net_tx_bytes_per_sec)
                     );
                     println!();
                     println!("  Top grouped processes:");
@@ -685,8 +700,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                 &p.display_name
                             },
                             p.process_count,
-                            format_memory(p.total_memory_bytes),
-                            format_memory(net_total),
+                            format_bytes(p.total_memory_bytes),
+                            format_bytes(net_total),
                             format!("{:.1}", p.energy_impact_score.unwrap_or_default())
                         );
                     }
@@ -709,8 +724,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             } else {
                                 &p.name
                             },
-                            format_memory(p.memory_bytes),
-                            format_memory(net_total),
+                            format_bytes(p.memory_bytes),
+                            format_bytes(net_total),
                             format!("{:.1}", p.energy_impact_score.unwrap_or_default())
                         );
                     }
@@ -1052,7 +1067,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             let new_key = crypto::generate_encryption_key();
                             use base64::Engine as _;
                             let encoded = base64::engine::general_purpose::STANDARD.encode(new_key);
-                            let _ = entry.set_password(&encoded);
+                            save_key_with(
+                                |val| entry.set_password(val).map_err(|e| e.to_string()),
+                                &encoded,
+                            )?;
                             println!("New encryption key generated and stored in OS keyring.");
                             return Ok(());
                         }
@@ -1062,7 +1080,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         let new_key = crypto::generate_encryption_key();
                         use base64::Engine;
                         let encoded = base64::engine::general_purpose::STANDARD.encode(new_key);
-                        let _ = entry.set_password(&encoded);
+                        save_key_with(
+                            |val| entry.set_password(val).map_err(|e| e.to_string()),
+                            &encoded,
+                        )?;
                         println!("Encryption key generated and stored in OS keyring.");
                         return Ok(());
                     }
@@ -1089,7 +1110,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                                 if let Ok(json) =
                                                     serde_json::to_string_pretty(&re_enc)
                                                 {
-                                                    let _ = std::fs::write(&report_path, json);
+                                                    if let Err(e) =
+                                                        std::fs::write(&report_path, json)
+                                                    {
+                                                        eprintln!(
+                                                            "Error: failed to write re-encrypted report: {}",
+                                                            e
+                                                        );
+                                                        return Err(1);
+                                                    }
                                                     println!("Existing report re-encrypted with new key.");
                                                 }
                                             }
@@ -1116,14 +1145,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
         Commands::Auth { command } => match command {
             AuthCommands::Login { key } => {
                 println!("Validating and saving CrabNebula API Key...");
-                let entry = match keyring::Entry::new("omnimon_crabnebula", "cn_api_key") {
-                    Ok(e) => e,
-                    Err(e) => {
-                        eprintln!("Failed to access OS keyring: {}", e);
-                        return Err(1);
-                    }
-                };
-                match entry.set_password(key) {
+                match cloud::save_cloud_key(key) {
                     Ok(_) => println!("CrabNebula API Key securely saved to the OS keyring."),
                     Err(e) => {
                         eprintln!("Failed to save CrabNebula API Key: {}", e);
@@ -1138,30 +1160,35 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     "Syncing security report {} to CrabNebula Cloud...",
                     report_path
                 );
-                let entry = match keyring::Entry::new("omnimon_crabnebula", "cn_api_key") {
-                    Ok(e) => e,
+                let raw = match std::fs::read_to_string(report_path) {
+                    Ok(content) => content,
                     Err(e) => {
-                        eprintln!("Failed to access OS keyring: {}", e);
+                        eprintln!("Error: failed to read report {}: {}", report_path, e);
                         return Err(1);
                     }
                 };
-
-                let _api_key = match entry.get_password() {
-                    Ok(k) => k,
-                    Err(_) => {
-                        eprintln!("Error: CrabNebula API Key not found. Please run 'omnimon cloud login <key>' first.");
+                let report_json = match serde_json::from_str::<serde_json::Value>(&raw) {
+                    Ok(val) => val,
+                    Err(_) => serde_json::Value::String(raw),
+                };
+                let payload = serde_json::json!({
+                    "kind": "security_report",
+                    "schema_version": 1,
+                    "report": report_json,
+                });
+                let rt = build_runtime();
+                match rt.block_on(cloud::sync_stored_payload_to_cloud(&payload)) {
+                    Ok(result) => {
+                        println!(
+                            "Report uploaded to CrabNebula Cloud ({} bytes, sha256: {}).",
+                            result.uploaded_bytes, result.sha256
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("Error: failed to sync report to CrabNebula Cloud: {}", e);
                         return Err(1);
                     }
-                };
-
-                if !std::path::Path::new(&report_path).exists() {
-                    eprintln!("Error: Report file not found at {}", report_path);
-                    return Err(1);
                 }
-
-                // Simulating upload to CrabNebula Cloud
-                std::thread::sleep(std::time::Duration::from_millis(800));
-                println!("Report successfully uploaded and synced with CrabNebula backend.");
             }
         },
         Commands::SecurityScan { cve_db } => {
@@ -1250,7 +1277,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             rand::thread_rng().fill_bytes(&mut k);
                             use base64::Engine as _;
                             let encoded = base64::engine::general_purpose::STANDARD.encode(k);
-                            let _ = entry.set_password(&encoded);
+                            save_key_with(
+                                |val| entry.set_password(val).map_err(|e| e.to_string()),
+                                &encoded,
+                            )?;
                             k
                         }
                     }
@@ -1261,7 +1291,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         rand::thread_rng().fill_bytes(&mut k);
                         use base64::Engine;
                         let encoded = base64::engine::general_purpose::STANDARD.encode(k);
-                        let _ = entry.set_password(&encoded);
+                        save_key_with(
+                            |val| entry.set_password(val).map_err(|e| e.to_string()),
+                            &encoded,
+                        )?;
                         println!("Generated new scan encryption key (stored in OS keyring).");
                         k
                     }
@@ -1275,7 +1308,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             match core::audit::persist_encrypted_security_heartbeat(&report_path, &key, &heartbeat)
             {
                 Ok(_) => println!("Encrypted report saved to: {}", report_path.display()),
-                Err(e) => eprintln!("Failed to save encrypted report: {}", e),
+                Err(e) => {
+                    eprintln!("Failed to save encrypted report: {}", e);
+                    return Err(1);
+                }
             }
         }
         Commands::Tui => {
@@ -1850,10 +1886,28 @@ mod tests {
 
     #[test]
     fn format_memory_scales_units() {
-        assert_eq!(format_memory(512), "512 B");
-        assert_eq!(format_memory(2048), "2.00 KB");
-        assert_eq!(format_memory(2 * 1024 * 1024), "2.00 MB");
-        assert_eq!(format_memory(3 * 1024 * 1024 * 1024), "3.00 GB");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1536), "1.50 KB");
+        assert_eq!(format_bytes(2048), "2.00 KB");
+        assert_eq!(format_bytes(2 * 1024 * 1024), "2.00 MB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.00 GB");
+    }
+
+    #[test]
+    fn tracing_filter_honors_rust_log_and_init_is_idempotent() {
+        assert_eq!(build_tracing_filter(Some("debug")).to_string(), "debug");
+        assert_eq!(build_tracing_filter(None).to_string(), "warn");
+        assert_eq!(build_tracing_filter(Some("  ")).to_string(), "warn");
+        init_tracing();
+        init_tracing();
+    }
+
+    #[test]
+    fn save_key_with_propagates_keyring_failure_as_exit_1() {
+        let res = save_key_with(|_| Err("keyring locked".to_string()), "abc");
+        assert_eq!(res, Err(1));
+        let ok = save_key_with(|_| Ok(()), "abc");
+        assert_eq!(ok, Ok(()));
     }
 
     #[test]
@@ -2388,6 +2442,38 @@ mod tests {
             path.to_str().unwrap(),
         ]);
         assert_eq!(run_cli(cli), Err(1));
+    }
+
+    #[test]
+    fn cloud_sync_fails_without_key_and_uploads_only_with_server_success() {
+        hermetic_keychain();
+        let report_path = std::env::temp_dir().join(format!(
+            "omnimon-cloud-sync-test-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&report_path, r#"{"ok":true}"#).unwrap();
+
+        // Ensure no key is stored -> sync must return Err(1), never fake success.
+        let _ = cloud::save_cloud_key("cn_live_cli_sync_test_key");
+        // Point to an unroutable local port -> must fail with Err(1).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        std::env::set_var(
+            "OMNIMON_CN_API_BASE",
+            format!("http://127.0.0.1:{closed_port}"),
+        );
+        let cli = Cli::parse_from([
+            "omnimon",
+            "cloud",
+            "sync",
+            "--report-path",
+            report_path.to_str().unwrap(),
+        ]);
+        let res = run_cli(cli);
+        std::env::remove_var("OMNIMON_CN_API_BASE");
+        let _ = std::fs::remove_file(&report_path);
+        assert_eq!(res, Err(1));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # OmniMon (macmon) - Fleet Status
 
-**Current status, re-checked 2026-11-15 (UTC).** One desktop product (Rust crates `core`, `cli`, `omnimon-tui`, and `omnimon-desktop` Tauri host). There is no Free app and no Pro app. `CloudTier` is a cloud-sync entitlement, not a second binary.
+**Current status, re-checked 2026-11-15 (UTC).** One desktop product (Rust crates `core`, `cli`, `omnimon-tui`, and `omnimon-desktop` Tauri host). There is no Free app and no Pro app. `CloudTier` is API account metadata parsed by `validate_cloud_key`, not an active feature-gating entitlement or second binary.
 
 | Ref | SHA / Version | Evidence |
 |---|---|---|
@@ -17,7 +17,7 @@ Everything below this line is preserved as historical point-in-time snapshots (`
 
 ## Snapshot 2026-11-05 (historical)
 
-**Historical snapshot, checked 2026-11-05 (UTC).** One desktop product (Rust crates `core`, `cli`, `tui`, and the Tauri host). There is no Free app and no Pro app. `CloudTier` is a cloud-sync entitlement, not a second binary.
+**Historical snapshot, checked 2026-11-05 (UTC).** One desktop product (Rust crates `core`, `cli`, `tui`, and the Tauri host). There is no Free app and no Pro app. (`CloudTier` is API account metadata parsed by `validate_cloud_key`, not a second binary or enforced sync gate.)
 
 | Ref | SHA | Evidence |
 |---|---|---|

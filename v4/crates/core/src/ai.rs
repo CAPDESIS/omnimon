@@ -1363,19 +1363,7 @@ pub async fn chat_with_tools(
     Ok((ai_text, tool_call))
 }
 
-pub async fn chat_with_tools_ttl(
-    provider: AiProvider,
-    model: &str,
-    api_key: &str,
-    messages: &[(String, String)],
-    system_prompt: &str,
-    cache_ttl_minutes: u64,
-) -> Result<(String, Option<RawToolCall>), Box<dyn Error + Send + Sync>> {
-    set_ai_cache_ttl_minutes(cache_ttl_minutes.min(60));
-    chat_with_tools(provider, model, api_key, messages, system_prompt).await
-}
-
-/// Streaming variant of `chat_with_tools_ttl`. Emits tokens via the `on_token`
+/// Streaming variant of `chat_with_tools` with configurable cache TTL. Emits tokens via the `on_token`
 /// callback as they arrive from the LLM provider. Falls back to non-streaming
 /// for cached responses. Returns the same full response as the non-streaming version.
 pub async fn chat_with_tools_streaming<F>(

@@ -199,7 +199,7 @@ sha256sum -c SHA256SUMS.txt
 | Control | Descripción | Implementación |
 |---------|-------------|----------------|
 | SI-7 | Software/Firmware Integrity | Ed25519 signing + SHA-256 checksums |
-| SI-7(1) | Integrity Checks | `verify_release()`, `verify_binary_integrity()` |
+| SI-7(1) | Integrity Checks | `verify_release()`, `verify_release_pinned()`, `verify_release_manifest()` |
 | SI-7(6) | Cryptographic Protection | Ed25519 (FIPS 186-5) + SHA-256 (FIPS 180-4) |
 | SC-12 | Key Establishment | OS Keyring + GitHub Secrets |
 | SC-13 | Cryptographic Protection | `ed25519-dalek` (audited Rust crate) |

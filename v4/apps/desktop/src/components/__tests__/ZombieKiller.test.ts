@@ -381,4 +381,15 @@ describe("ZombieKiller", () => {
     resolveKillAll([{ pid: 502, processName: "zombie-two", killed: true }]);
     await waitFor(() => expect(screen.queryByText("zombie-two")).not.toBeInTheDocument());
   });
+
+  it("muestra error visible cuando falla la suscripcion a zombie-killer-update", async () => {
+    const mockListen = vi.mocked((await import("@tauri-apps/api/event")).listen);
+    mockListen.mockRejectedValueOnce(new Error("event bus unavailable"));
+
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/event bus unavailable/);
+    });
+  });
 });

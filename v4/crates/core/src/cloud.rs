@@ -92,15 +92,6 @@ pub fn get_cloud_key() -> Result<String, String> {
         .map_err(|e| format!("keyring get: {e}"))
 }
 
-/// Delete the CrabNebula API key from the OS keyring.
-pub fn delete_cloud_key() -> Result<(), String> {
-    let entry =
-        Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))?;
-    entry
-        .delete_credential()
-        .map_err(|e| format!("keyring delete: {e}"))
-}
-
 // ---------------------------------------------------------------------------
 // API Key Validation
 // ---------------------------------------------------------------------------
@@ -330,41 +321,54 @@ pub async fn sync_stored_payload_to_cloud(
     sync_payload_to_cloud(&key, payload).await
 }
 
-/// Determines the cloud tier from the API response body.
+fn classify_tier_label(label: &str) -> CloudTier {
+    let mut has_free = false;
+    let mut has_premium = false;
+    for token in label
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+    {
+        match token {
+            "free" | "starter" | "hobby" => has_free = true,
+            "premium" | "pro" | "enterprise" => has_premium = true,
+            _ => {}
+        }
+    }
+    match (has_free, has_premium) {
+        (true, false) => CloudTier::Free,
+        (false, true) => CloudTier::Premium,
+        (true, true) => CloudTier::Free,
+        (false, false) => CloudTier::Unknown,
+    }
+}
+
+/// Determines the cloud tier from the API response body using exact token matching.
 fn detect_tier_from_response(body: &serde_json::Value) -> CloudTier {
     // Check explicit string plan/tier fields
-    let plan = body
+    if let Some(plan) = body
         .get("plan")
         .or_else(|| body.get("tier"))
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    if plan.contains("premium") || plan.contains("pro") || plan.contains("enterprise") {
-        return CloudTier::Premium;
-    }
-    if plan.contains("free") || plan.contains("starter") || plan.contains("hobby") {
-        return CloudTier::Free;
+    {
+        let tier = classify_tier_label(plan);
+        if tier != CloudTier::Unknown {
+            return tier;
+        }
     }
 
     // Check "subscription" — can be a plain string or a nested object
     if let Some(sub) = body.get("subscription") {
         if let Some(sub_str) = sub.as_str() {
-            let lower = sub_str.to_ascii_lowercase();
-            if lower.contains("premium") || lower.contains("pro") || lower.contains("enterprise") {
-                return CloudTier::Premium;
-            }
-            if lower.contains("free") || lower.contains("starter") {
-                return CloudTier::Free;
+            let tier = classify_tier_label(sub_str);
+            if tier != CloudTier::Unknown {
+                return tier;
             }
         }
         if let Some(plan_name) = sub.get("plan").and_then(|v| v.as_str()) {
-            let lower = plan_name.to_ascii_lowercase();
-            if lower.contains("premium") || lower.contains("pro") || lower.contains("enterprise") {
-                return CloudTier::Premium;
-            }
-            if lower.contains("free") || lower.contains("starter") {
-                return CloudTier::Free;
+            let tier = classify_tier_label(plan_name);
+            if tier != CloudTier::Unknown {
+                return tier;
             }
         }
     }
@@ -715,5 +719,37 @@ mod tests {
 
         assert!(!result.valid);
         assert!(result.error.unwrap().contains("API returned status"));
+    }
+
+    #[test]
+    fn detect_tier_does_not_misclassify_substring_pro_or_ambiguous_plans() {
+        for plan in [
+            "Productivity",
+            "Proteus",
+            "Nonprofit",
+            "Production",
+            "Prototype",
+        ] {
+            let body = serde_json::json!({ "plan": plan });
+            assert_eq!(
+                detect_tier_from_response(&body),
+                CloudTier::Unknown,
+                "plan '{plan}' must not match 'pro' by substring"
+            );
+        }
+        assert_eq!(
+            detect_tier_from_response(&serde_json::json!({ "plan": "Pro Plan" })),
+            CloudTier::Premium
+        );
+        assert_eq!(
+            detect_tier_from_response(&serde_json::json!({ "plan": "free-pro-trial" })),
+            CloudTier::Free
+        );
+        assert_eq!(
+            detect_tier_from_response(
+                &serde_json::json!({ "subscription": { "plan": "Productivity" } })
+            ),
+            CloudTier::Unknown
+        );
     }
 }
