@@ -205,9 +205,31 @@ fn plugin_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// Reject manifests written by a newer schema (saving would silently drop
+/// their unknown fields) and apply the same bounds the installer enforces:
+/// safe ids, no duplicates, at most `MAX_PLUGINS` entries.
+fn normalize_manifest(mut manifest: PluginManifest) -> Result<PluginManifest, String> {
+    if manifest.schema_version > default_manifest_schema() {
+        return Err(format!(
+            "plugin manifest schema_version {} is newer than supported {}",
+            manifest.schema_version,
+            default_manifest_schema()
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    manifest
+        .plugins
+        .retain(|plugin| is_safe_plugin_id(&plugin.id) && seen.insert(plugin.id.clone()));
+    manifest.plugins.truncate(MAX_PLUGINS);
+    Ok(manifest)
+}
+
 fn load_manifest(path: &Path) -> PluginManifest {
     match fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str::<PluginManifest>(&contents) {
+        Ok(contents) => match serde_json::from_str::<PluginManifest>(&contents)
+            .map_err(|err| err.to_string())
+            .and_then(normalize_manifest)
+        {
             Ok(manifest) => manifest,
             Err(err) => {
                 // Never silently drop the inventory: keep the bytes aside.
@@ -216,7 +238,7 @@ fn load_manifest(path: &Path) -> PluginManifest {
                     path = %path.display(),
                     backup = ?backup.ok(),
                     error = %err,
-                    "plugin manifest is corrupt; moved aside and starting empty"
+                    "plugin manifest is unusable; moved aside and starting empty"
                 );
                 PluginManifest::default()
             }
@@ -1097,6 +1119,54 @@ mod tests {
         // default_manifest_schema() returns 1 but PluginManifest::default() uses
         // serde's Default for u32 which is 0
         assert_eq!(manifest.schema_version, 0);
+    }
+
+    #[test]
+    fn load_manifest_quarantines_future_schema() {
+        let dir =
+            std::env::temp_dir().join(format!("omnimon_future_manifest_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.json");
+        fs::write(
+            &path,
+            r#"{"schema_version":2,"plugins":[{"id":"alpha","name":"A","file_name":"alpha.lua","script_path":"x","enabled":true}]}"#,
+        )
+        .unwrap();
+        let loaded = load_manifest(&path);
+        assert!(loaded.plugins.is_empty());
+        assert!(
+            !path.exists(),
+            "future manifest must be moved aside, not rewritten"
+        );
+        let kept = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(kept, 1, "original bytes must be preserved as a backup");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_manifest_caps_dedupes_and_drops_unsafe_ids() {
+        let dir =
+            std::env::temp_dir().join(format!("omnimon_hostile_manifest_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.json");
+        let mut plugins: Vec<StoredPlugin> = (0..100)
+            .map(|i| make_stored_plugin(&format!("p{i}")))
+            .collect();
+        plugins.push(make_stored_plugin("p0"));
+        plugins.insert(0, make_stored_plugin("../evil"));
+        let manifest = PluginManifest {
+            schema_version: 1,
+            plugins,
+        };
+        fs::write(&path, serde_json::to_string(&manifest).unwrap()).unwrap();
+        let loaded = load_manifest(&path);
+        assert_eq!(loaded.plugins.len(), MAX_PLUGINS);
+        assert!(loaded.plugins.iter().all(|p| is_safe_plugin_id(&p.id)));
+        let ids: std::collections::HashSet<_> = loaded.plugins.iter().map(|p| &p.id).collect();
+        assert_eq!(ids.len(), loaded.plugins.len());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     // --- now_unix_ms ---
