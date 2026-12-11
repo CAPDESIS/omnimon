@@ -1,0 +1,47 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const { mockInvoke, mockIsTauri } = vi.hoisted(() => ({ mockInvoke: vi.fn(async () => undefined), mockIsTauri: vi.fn(() => true) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke, isTauri: mockIsTauri }));
+
+import { handleMarkdownLinkClick } from "../externalLinks";
+import { renderMarkdown } from "../markdown";
+
+function click(el: Element): MouseEvent {
+  const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+  el.dispatchEvent(ev);
+  return ev;
+}
+
+describe("markdown link interception", () => {
+  beforeEach(() => {
+    mockInvoke.mockClear();
+    mockIsTauri.mockReturnValue(true);
+    document.body.innerHTML = "";
+    document.addEventListener("click", handleMarkdownLinkClick, true);
+  });
+
+  it("opens AI markdown links in the system browser and blocks webview navigation", () => {
+    document.body.innerHTML = renderMarkdown("[x](https://example.com/a)");
+    const a = document.querySelector("a")!;
+    expect(a.getAttribute("rel")).toContain("noopener");
+    const ev = click(a);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith("plugin:shell|open", { path: "https://example.com/a" });
+  });
+
+  it("drops non-http schemes without opening anything", () => {
+    document.body.innerHTML = '<a data-md-link="1" href="file:///etc/passwd">x</a>';
+    const ev = click(document.querySelector("a")!);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("leaves unrelated anchors alone", () => {
+    document.body.innerHTML = '<a href="https://example.com">x</a>';
+    const a = document.querySelector("a")!;
+    a.addEventListener("click", (e) => e.preventDefault());
+    click(a);
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+});

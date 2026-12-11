@@ -103,6 +103,21 @@ describe("AiCommandBar", () => {
     expect(screen.getByText("Run")).not.toBeDisabled();
   });
 
+  it("lets the user cancel a pending request and ignores its late answer", async () => {
+    let resolveLate: (v: string) => void = () => {};
+    mockAnalyze.mockImplementationOnce(() => new Promise<string>((r) => { resolveLate = r; }));
+    render(AiCommandBar);
+    await fireEvent.input(screen.getByPlaceholderText(/Alert me if Chrome/i), { target: { value: "alert me about chrome" } });
+    await fireEvent.click(screen.getByText("Run"));
+    const cancel = await screen.findByText("Cancel");
+    await fireEvent.click(cancel);
+    expect(screen.getByText("Request cancelled.")).toBeInTheDocument();
+    expect(screen.getByText("Run")).toBeInTheDocument();
+    resolveLate('{"alerts":[]}');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(screen.queryByText(/Proposed/i)).toBeNull();
+  });
+
   it("blocks prompt injection attempts", async () => {
     render(AiCommandBar);
     const input = screen.getByPlaceholderText(/Alert me if Chrome/i);

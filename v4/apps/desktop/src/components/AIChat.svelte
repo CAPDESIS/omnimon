@@ -27,6 +27,7 @@
   import Button from "./Button.svelte";
   import EmptyState from "./EmptyState.svelte";
   import { AI_CHAT_TIMEOUT_MS } from "../lib/constants";
+  import { withTimeout } from "../lib/withTimeout";
   import { AlertTriangle, Sparkles } from "lucide-svelte";
 
   interface ChatMessageWithTool extends ChatMessage {
@@ -244,16 +245,14 @@
       ];
       
       // Race the AI call against a 45-second timeout
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(t("aiChat.timeoutError"))), AI_CHAT_TIMEOUT_MS)
-      );
       const startTime = performance.now();
       nextStreamId = (nextStreamId % 0xffffffff) + 1;
       activeStreamId = nextStreamId;
-      const response = await Promise.race([
+      const response = await withTimeout(
         ipcAiChat(trimmed, cfg.provider, cfg.model, history, get(aiCacheTtlMinutes), activeStreamId),
-        timeoutPromise,
-      ]);
+        AI_CHAT_TIMEOUT_MS,
+        t("aiChat.timeoutError"),
+      );
       const responseTimeMs = performance.now() - startTime;
 
       if (token !== requestToken) return;

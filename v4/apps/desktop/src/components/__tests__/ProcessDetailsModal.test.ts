@@ -618,6 +618,18 @@ describe("AI analysis", () => {
     expect(screen.getByRole("status", { name: /analyzing process details/i })).toBeInTheDocument();
   });
 
+  it("cancels a pending Ask AI request", async () => {
+    let resolveLate: (v: string) => void = () => {};
+    mockInvoke.mockImplementationOnce(() => new Promise<string>((r) => { resolveLate = r; }));
+    render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn() } });
+    await fireEvent.click(screen.getByText("Ask AI"));
+    await fireEvent.click(await screen.findByText("Cancel"));
+    await waitFor(() => expect(screen.getByText("Ask AI")).not.toBeDisabled());
+    resolveLate("late answer");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(screen.queryByText("late answer")).toBeNull();
+  });
+
   it("calls analyze_context on AI button click", async () => {
     mockInvoke.mockResolvedValueOnce("This process uses moderate memory.");
 

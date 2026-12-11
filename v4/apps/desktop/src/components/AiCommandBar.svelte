@@ -38,6 +38,8 @@
   import type { ThemeId } from "../lib/theme";
   import type { LocaleCode } from "../lib/i18n";
   import { AI_PRESETS, AI_PRESET_CATEGORY_LABELS } from "../lib/aiPresets";
+  import { withTimeout, RequestCancelledError } from "../lib/withTimeout";
+  import { AI_CHAT_TIMEOUT_MS } from "../lib/constants";
   import Button from "./Button.svelte";
   import InfoPopover from "./InfoPopover.svelte";
 
@@ -187,6 +189,8 @@
     inputRef?.focus();
   }
 
+  let requestController: AbortController | null = null;
+
   async function handleSubmit() {
     const trimmed = input.trim();
     if (!trimmed || loading) return;
@@ -203,13 +207,21 @@
     loading = true;
     error = null;
     pendingChange = null;
+    const controller = new AbortController();
+    requestController = controller;
 
     try {
       const config = getCurrentConfig();
       const prompt = buildConfigPrompt(trimmed, config);
       const cfg = get(aiProviderConfig);
 
-      const raw = await ipcAnalyzeContext(prompt, cfg.provider, cfg.model);
+      const raw = await withTimeout(
+        ipcAnalyzeContext(prompt, cfg.provider, cfg.model),
+        AI_CHAT_TIMEOUT_MS,
+        t("aiChat.timeoutError"),
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
 
       // Try to parse JSON from AI response
       const jsonMatch = raw.match(/\{[\s\S]*\}/);
@@ -277,6 +289,7 @@
       pendingChange = { kind: "config", patch: validated, raw };
       messages = [...messages, { role: "assistant", text: t("aiConfig.proposedConfigChange") }];
     } catch (e) {
+      if (e instanceof RequestCancelledError) return;
       const msg = localizeBackendError(e instanceof Error ? e.message : String(e));
       if (msg.includes("Security violation")) {
         error = msg;
@@ -289,9 +302,21 @@
         messages = [...messages, { role: "system", text: msg }];
       }
     } finally {
-      loading = false;
+      if (requestController === controller) {
+        requestController = null;
+        loading = false;
+      }
       scrollToBottom();
     }
+  }
+
+  function cancelRequest() {
+    if (!requestController) return;
+    requestController.abort();
+    requestController = null;
+    loading = false;
+    messages = [...messages, { role: "system", text: t("aiChat.requestCancelled") }];
+    scrollToBottom();
   }
 
   function clearChat() {
@@ -472,14 +497,20 @@
         <Button class="clear-btn" variant="ghost" size="icon" onclick={clearChat} aria-label={t("common.clear")}>×</Button>
       {/if}
     </div>
-    <Button
-      class="send-btn"
-      variant="primary"
-      onclick={handleSubmit}
-      disabled={loading || !input.trim()}
-    >
-      {loading ? t("common.loadingShort") : t("aiConfig.run")}
-    </Button>
+    {#if loading}
+      <Button class="send-btn cancel-btn" variant="ghost" onclick={cancelRequest}>
+        {t("aiChat.cancel")}
+      </Button>
+    {:else}
+      <Button
+        class="send-btn"
+        variant="primary"
+        onclick={handleSubmit}
+        disabled={!input.trim()}
+      >
+        {t("aiConfig.run")}
+      </Button>
+    {/if}
   </div>
   {#if error}
     <div class="command-error">{error}</div>

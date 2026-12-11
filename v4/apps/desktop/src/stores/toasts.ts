@@ -16,6 +16,8 @@ let nextId = 0;
 export const toasts = writable<Toast[]>([]);
 
 /** Add a toast notification. Returns the toast id for manual dismissal. */
+const dismissTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 export function addToast(
   level: ToastLevel,
   title: string,
@@ -27,13 +29,18 @@ export function addToast(
   toasts.update((t) => [...t, toast]);
 
   if (duration > 0) {
-    setTimeout(() => dismissToast(id), duration);
+    dismissTimers.set(id, setTimeout(() => dismissToast(id), duration));
   }
   return id;
 }
 
 /** Remove a toast by id. */
 export function dismissToast(id: string): void {
+  const timer = dismissTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    dismissTimers.delete(id);
+  }
   toasts.update((t) => t.filter((x) => x.id !== id));
 }
 
