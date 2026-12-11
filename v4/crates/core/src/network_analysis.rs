@@ -868,8 +868,9 @@ fn parse_ss_output(
         };
 
         // Extract PID from process column: "users:((\"chrome\",pid=1234,fd=56))"
+        // The process name may contain spaces, so rejoin every trailing column.
         let pid = if cols.len() > 6 {
-            extract_pid_from_ss_process(cols[6])
+            extract_pid_from_ss_process(&cols[6..].join(" "))
         } else {
             0
         };
@@ -905,17 +906,25 @@ fn parse_ss_output(
 }
 
 /// Extract PID from ss process column: "users:((\"name\",pid=1234,fd=5))"
+///
+/// `ss` prints the process name unescaped, so the name may contain quotes,
+/// commas, parentheses or even `",pid=N`. Everything after the name has a
+/// fixed shape, so take the LAST `,pid=` field: a spoofed marker inside any
+/// name always sits to its left. With several tuples (a socket shared by
+/// several processes) every pid owns the socket; the last one is reported.
 #[cfg(any(target_os = "linux", test))]
 fn extract_pid_from_ss_process(s: &str) -> u32 {
-    // Find "pid=NNNN" pattern
-    if let Some(pid_start) = s.find("pid=") {
-        let after_pid = &s[pid_start + 4..];
-        let end = after_pid
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(after_pid.len());
-        after_pid[..end].parse().unwrap_or(0)
-    } else {
-        0
+    let Some(pid_start) = s.rfind(",pid=") else {
+        return 0;
+    };
+    let after_pid = &s[pid_start + ",pid=".len()..];
+    let end = after_pid
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after_pid.len());
+    // The pid field is always followed by `,fd=` or the closing paren.
+    match after_pid[end..].chars().next() {
+        Some(',') | Some(')') => after_pid[..end].parse().unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -2531,6 +2540,7 @@ short line
 
     #[test]
     fn dns_cache_lookup_returns_cached_entry_before_ttl() {
+        let _guard = dns_test_guard();
         let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
         clear_dns_cache();
         dns_cache().insert(ip, Some("cached.example".to_string()));
@@ -2541,6 +2551,7 @@ short line
 
     #[test]
     fn dns_cache_eviction_removes_stale_entries() {
+        let _guard = dns_test_guard();
         let Some(old_ts) = expired_instant(3) else {
             return; // system uptime too short for this test
         };
@@ -2569,6 +2580,7 @@ short line
 
     #[test]
     fn resolve_and_cache_respects_concurrency_limit() {
+        let _guard = dns_test_guard();
         let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 44));
         clear_dns_cache();
         DNS_ACTIVE_LOOKUPS.store(DNS_MAX_CONCURRENT, Ordering::SeqCst);
@@ -2587,6 +2599,7 @@ short line
 
     #[test]
     fn enqueue_dns_resolution_skips_loopback_and_cached_entries() {
+        let _guard = dns_test_guard();
         let cached_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 20));
         clear_dns_cache();
         dns_cache().insert(cached_ip, Some("preloaded.example".to_string()));
@@ -2598,12 +2611,20 @@ short line
 
         enqueue_dns_resolution(&[cached_conn, loopback_conn]);
 
-        let len = dns_cache()
+        // Assert on these keys, not the total size: code outside this module
+        // (the watcher) may enqueue real lookups into the same global cache.
+        let (cached, loopback_present) = dns_cache()
             .entries
             .read()
-            .map(|entries| entries.len())
+            .map(|entries| {
+                (
+                    entries.get(&cached_ip).and_then(|e| e.hostname.clone()),
+                    entries.contains_key(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                )
+            })
             .unwrap_or_default();
-        assert_eq!(len, 1);
+        assert_eq!(cached.as_deref(), Some("preloaded.example"));
+        assert!(!loopback_present);
         clear_dns_cache();
     }
 
@@ -2757,6 +2778,51 @@ tcp   LISTEN     0      128    0.0.0.0:22        0.0.0.0:*           users:((\"s
     }
 
     #[test]
+    fn ss_process_name_with_spaces_keeps_pid() {
+        let text = "tcp   ESTAB      0      0      10.0.0.5:50123    142.250.80.46:443   users:((\"My App\",pid=321,fd=6))\n";
+        let conns = parse_ss_output(text, &HashMap::new()).unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0].pid, 321);
+    }
+
+    #[test]
+    fn ss_process_name_containing_pid_marker_is_not_the_pid() {
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"x,pid=666\",pid=100,fd=3))"),
+            100
+        );
+    }
+
+    #[test]
+    fn ss_process_name_with_quote_and_pid_marker_is_not_the_pid() {
+        // ss does not escape the comm name, which may contain `"`.
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"a\",pid=9\",pid=100,fd=3))"),
+            100
+        );
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"a\",pid=9,fd=1)\",pid=100,fd=3))"),
+            100
+        );
+    }
+
+    #[test]
+    fn ss_process_names_with_parens_commas_and_multiple_tuples() {
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"w(1),x\",pid=42,fd=7))"),
+            42
+        );
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"nginx\",pid=10,fd=6),(\"nginx\",pid=11,fd=6))"),
+            11
+        );
+        let text = "tcp   LISTEN 0      511    0.0.0.0:80   0.0.0.0:*   users:((\"nginx: worker\",pid=10,fd=6),(\"nginx: master\",pid=11,fd=6))\n";
+        let conns = parse_ss_output(text, &HashMap::new()).unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0].pid, 11);
+    }
+
+    #[test]
     fn extract_pid_from_ss_process_field() {
         assert_eq!(
             extract_pid_from_ss_process("users:((\"chrome\",pid=1234,fd=56))"),
@@ -2835,6 +2901,17 @@ tcp   LISTEN     0      128    0.0.0.0:22        0.0.0.0:*           users:((\"s
             timestamp,
             ..Default::default()
         }
+    }
+
+    /// Serialize the tests that touch the process-global DNS cache and
+    /// lookup counter, so a parallel `cargo test` does not interleave their
+    /// clear/insert/assert steps (same pattern as `network_alerts`, see #276).
+    fn dns_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static GUARD: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        GUARD
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn clear_dns_cache() {
