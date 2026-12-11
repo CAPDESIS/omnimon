@@ -550,7 +550,10 @@
     const pid = get(focusedPid);
     if (pid == null) return;
     const proc = get(processes).find((p) => p.pid === pid);
-    if (proc) detailProcess = proc;
+    // Same path as a double-click: close the other modals first (two open
+    // modals each trap Tab and steal focus from each other) and load the
+    // details module if it has not been loaded yet.
+    if (proc) inspectProcess(proc);
   }
 
   function handleKeydown(e: KeyboardEvent) {

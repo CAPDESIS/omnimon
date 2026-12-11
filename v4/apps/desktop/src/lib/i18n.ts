@@ -1,4 +1,5 @@
 import { writable, derived, get } from "svelte/store";
+import { createSubscriber } from "svelte/reactivity";
 import * as enModule from "../locales/en.json";
 import * as esModule from "../locales/es.json";
 
@@ -53,7 +54,23 @@ export function modKey(): string {
   return "Ctrl";
 }
 
+// `get()` is invisible to Svelte 5 templates, so text rendered with t() kept
+// the old language after a locale switch while <html lang> already changed.
+// Calling this inside t() makes every template or $derived expression that
+// uses t() re-run when the resolved locale changes (no-op outside effects).
+const trackLocale = createSubscriber((update) => {
+  let initial = true;
+  return resolvedLocale.subscribe(() => {
+    if (initial) {
+      initial = false;
+      return;
+    }
+    update();
+  });
+});
+
 export function t(key: string, params?: Record<string, string | number>): string {
+  trackLocale();
   const lang = get(resolvedLocale);
   const value = resolve(translations[lang], key) ?? resolve(translations.en, key) ?? key;
   return interpolate(value, params);

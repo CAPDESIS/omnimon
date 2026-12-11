@@ -1,3 +1,8 @@
+<script module lang="ts">
+  // Shared by every AIChat instance: each backend call gets a distinct id.
+  let nextStreamId = 0;
+</script>
+
 <script lang="ts">
   import { tick } from "svelte";
   import { get } from "svelte/store";
@@ -40,6 +45,8 @@
   let confirmingAction = $state(false);
   let confirmingActionLock = false;
   let requestToken = 0;
+  // Id of the call whose `ai-stream-token` events are shown; 0 means none.
+  let activeStreamId = 0;
   let isAutoScroll = $state(true);
   let streamingMessage = $state("");
   let activePresetCategory = $state<(typeof AI_PRESETS)[number]["category"] | null>(null);
@@ -72,9 +79,13 @@
   $effect(() => {
     let unlisten: UnlistenFn | undefined;
     let cancelled = false;
-    listen<string>("ai-stream-token", (event: { payload: string }) => {
+    listen<{ stream_id: number | null; token: string }>("ai-stream-token", (event) => {
       if (cancelled) return;
-      streamingMessage += event.payload;
+      // A cleared or cancelled call keeps streaming on the backend; only the
+      // tokens of the current call are shown.
+      const { stream_id: streamId, token } = event.payload ?? {};
+      if (activeStreamId === 0 || streamId !== activeStreamId || typeof token !== "string") return;
+      streamingMessage += token;
       if (isAutoScroll) {
         scrollToBottom();
       }
@@ -237,8 +248,10 @@
         setTimeout(() => reject(new Error(t("aiChat.timeoutError"))), AI_CHAT_TIMEOUT_MS)
       );
       const startTime = performance.now();
+      nextStreamId = (nextStreamId % 0xffffffff) + 1;
+      activeStreamId = nextStreamId;
       const response = await Promise.race([
-        ipcAiChat(trimmed, cfg.provider, cfg.model, history, get(aiCacheTtlMinutes)),
+        ipcAiChat(trimmed, cfg.provider, cfg.model, history, get(aiCacheTtlMinutes), activeStreamId),
         timeoutPromise,
       ]);
       const responseTimeMs = performance.now() - startTime;
@@ -648,6 +661,7 @@
 
   function cancelRequest() {
     requestToken++;
+    activeStreamId = 0;
     loading = false;
     streamingMessage = "";
     messages = [...messages, { role: "system", text: t("aiChat.requestCancelled") }];
@@ -656,6 +670,7 @@
 
   function clearChat() {
     requestToken++;
+    activeStreamId = 0;
     loading = false;
     streamingMessage = "";
     messages = [];

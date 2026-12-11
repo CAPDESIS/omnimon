@@ -546,6 +546,16 @@ describe("other IPC helpers", () => {
     await expect(ipcAiChat("x".repeat(5000), "openrouter", "openai/gpt-4o")).rejects.toThrow(IPCValidationError);
   });
 
+  it("tags AI chat stream tokens only when a stream id is given", async () => {
+    mockInvoke.mockResolvedValue({ reply: "ok", tool_call: null });
+    await ipcAiChat("hi", "openrouter", "openai/gpt-4o", [], 5, 7);
+    expect(mockInvoke).toHaveBeenLastCalledWith("ai_chat", expect.objectContaining({ streamId: 7 }));
+    await ipcAiChat("hi", "openrouter", "openai/gpt-4o");
+    expect(mockInvoke.mock.lastCall?.[1]).not.toHaveProperty("streamId");
+    await expect(ipcAiChat("hi", "openrouter", "openai/gpt-4o", [], 5, 0)).rejects.toThrow(IPCValidationError);
+    await expect(ipcAiChat("hi", "openrouter", "openai/gpt-4o", [], 5, 1.5)).rejects.toThrow(IPCValidationError);
+  });
+
   it("rejects null AI chat payloads", async () => {
     mockInvoke.mockResolvedValue(null);
     await expect(ipcAiChat("hi", "openrouter", "openai/gpt-4o")).rejects.toThrow(IPCValidationError);

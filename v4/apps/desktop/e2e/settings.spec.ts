@@ -22,12 +22,17 @@ test.describe("ajustes", () => {
     await gotoApp(page);
     await openSettingsModal(page);
 
+    const languageLabel = page.locator('label[for="locale-select"]');
+    await expect(languageLabel).toHaveText("Language");
     await page.locator("#locale-select").selectOption("es");
     await expect(page.locator("#locale-select")).toHaveValue("es");
     await expect(page.locator("html")).toHaveAttribute("lang", "es");
+    // Mounted text must follow <html lang>, not wait for a remount.
+    await expect(languageLabel).toHaveText("Idioma");
 
     await page.locator("#locale-select").selectOption("en");
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await expect(languageLabel).toHaveText("Language");
 
     const autoLocale = await page.evaluate(() => {
       const language = navigator.language.slice(0, 2);

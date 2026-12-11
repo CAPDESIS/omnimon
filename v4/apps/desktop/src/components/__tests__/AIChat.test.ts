@@ -62,21 +62,25 @@ const {
   mockUserMode,
 } = vi.hoisted(() => {
   const { writable } = require("svelte/store") as typeof import("svelte/store");
-  let streamHandler: ((event: { payload: string }) => void) | null = null;
+  let streamHandler: ((event: { payload: { stream_id: number | null; token: string } }) => void) | null = null;
+  const mockAiChat = vi.fn<(...args: unknown[]) => Promise<ChatResponse>>();
   return {
-    mockAiChat: vi.fn<(...args: unknown[]) => Promise<ChatResponse>>(),
+    mockAiChat,
     mockGetBrowserTabs: vi.fn(),
     mockCloseBrowserTab: vi.fn(),
     mockKillProcess: vi.fn(),
     mockKillProcesses: vi.fn(),
-    mockListen: vi.fn(async (_event: string, cb: (event: { payload: string }) => void) => {
+    mockListen: vi.fn(async (_event: string, cb: (event: { payload: { stream_id: number | null; token: string } }) => void) => {
       streamHandler = cb;
       return () => {
         streamHandler = null;
       };
     }),
-    emitStreamToken: (payload: string) => {
-      streamHandler?.({ payload });
+    // Emits a token for the stream id of the given ai_chat call (default: the latest).
+    emitStreamToken: (token: string, callIndex = -1) => {
+      const calls = mockAiChat.mock.calls;
+      const call = calls[callIndex < 0 ? calls.length + callIndex : callIndex];
+      streamHandler?.({ payload: { stream_id: (call?.[5] as number | undefined) ?? null, token } });
     },
     mockToast: {
       success: vi.fn(),
@@ -212,6 +216,7 @@ describe("AIChat", () => {
         "test-model",
         expect.arrayContaining([expect.arrayContaining(["system", expect.any(String)])]),
         5,
+        expect.any(Number),
       );
     });
   });
@@ -262,6 +267,38 @@ describe("AIChat", () => {
     });
   });
 
+  it("no mezcla tokens tardios de una respuesta borrada con Clear en la siguiente consulta", async () => {
+    const stale = deferred<ChatResponse>();
+    const fresh = deferred<ChatResponse>();
+    mockAiChat.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
+
+    render(AIChat);
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "First question" } });
+    await fireEvent.click(screen.getByText("Send"));
+    emitStreamToken("Old");
+    await waitFor(() => expect(screen.getByText("Old")).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await fireEvent.input(input, { target: { value: "Second question" } });
+    await fireEvent.click(screen.getByText("Send"));
+    expect(mockAiChat).toHaveBeenCalledTimes(2);
+    expect(mockAiChat.mock.calls[1][5]).not.toBe(mockAiChat.mock.calls[0][5]);
+
+    // The cleared call keeps streaming on the backend while the new one runs.
+    emitStreamToken("New", 1);
+    emitStreamToken(" stale tail", 0);
+    emitStreamToken(" tokens", 1);
+    await waitFor(() => expect(screen.getByText("New tokens")).toBeInTheDocument());
+    expect(screen.queryByText(/stale tail/)).not.toBeInTheDocument();
+
+    stale.resolve({ reply: "Old final", tool_call: null });
+    fresh.resolve({ reply: "Fresh final", tool_call: null });
+    await waitFor(() => expect(screen.getByText("Fresh final")).toBeInTheDocument());
+    expect(screen.queryByText("Old final")).not.toBeInTheDocument();
+  });
+
   it("autoenvia solicitudes recibidas desde askAiRequest store", async () => {
     render(AIChat);
 
@@ -274,6 +311,7 @@ describe("AIChat", () => {
         "test-model",
         expect.any(Array),
         5,
+        expect.any(Number),
       );
     });
   });
@@ -333,6 +371,7 @@ describe("AIChat", () => {
         "test-model",
         expect.any(Array),
         5,
+        expect.any(Number),
       );
     });
   });
@@ -349,6 +388,7 @@ describe("AIChat", () => {
         "test-model",
         expect.any(Array),
         5,
+        expect.any(Number),
       );
       expect(screen.getByText("Close all YouTube tabs")).toBeInTheDocument();
     });
@@ -1101,6 +1141,7 @@ describe("AIChat", () => {
       "test-model",
       expect.any(Array),
       5,
+      expect.any(Number),
     );
 
     await waitFor(() => {

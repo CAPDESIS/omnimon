@@ -453,13 +453,15 @@ export async function ipcApplyAiRules(payload: string): Promise<number> {
 }
 
 /** Sends a chat message to the AI backend with tool calling support. */
-export async function ipcAiChat(message: string, provider: string, model: string, history: Array<[string, string]> = [], cacheTtlMinutes = 5): Promise<ChatResponse> {
+/** `streamId` tags the `ai-stream-token` events this call emits. */
+export async function ipcAiChat(message: string, provider: string, model: string, history: Array<[string, string]> = [], cacheTtlMinutes = 5, streamId?: number): Promise<ChatResponse> {
   assertString("ai_chat args.message", message);
   const normalizedMessage = normalizeTextInput(message);
   if (!normalizedMessage || normalizedMessage.length > 4000) {
     throw new IPCValidationError("ai_chat args.message", message, "Message must be 1-4000 chars");
   }
   assertIntegerInRange("ai_chat args.cacheTtlMinutes", cacheTtlMinutes, 0, 60);
+  if (streamId !== undefined) assertIntegerInRange("ai_chat args.streamId", streamId, 1, 0xffffffff);
   if (!Array.isArray(history) || history.length > 24) {
     throw new IPCValidationError("ai_chat args.history", history, "History must be an array up to 24 entries");
   }
@@ -478,7 +480,14 @@ export async function ipcAiChat(message: string, provider: string, model: string
   });
 
   const sanitizedHistory = history.map(([role, content]) => [role, normalizeTextInput(content)] as [string, string]);
-  const result: unknown = await loggedInvoke("ai_chat", { message: normalizedMessage, provider, model, history: sanitizedHistory, cacheTtlMinutes });
+  const result: unknown = await loggedInvoke("ai_chat", {
+    message: normalizedMessage,
+    provider,
+    model,
+    history: sanitizedHistory,
+    cacheTtlMinutes,
+    ...(streamId === undefined ? {} : { streamId }),
+  });
 
   if (result == null || typeof result !== "object") {
     throw new IPCValidationError("ai_chat result", result, "Expected object from ai_chat");
