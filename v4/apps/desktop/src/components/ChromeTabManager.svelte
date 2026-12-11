@@ -2,7 +2,7 @@
 
   import type { BrowserTab } from "../lib/types";
   import { ipcCloseBrowserTab, ipcFocusBrowserTab, ipcCheckCdpAvailability } from "../lib/ipc";
-  import { browserTabs, chromeProcesses } from "../stores/processes";
+  import { browserTabs, browserTabsError, chromeProcesses, fetchBrowserTabs } from "../stores/processes";
   import { confirmAction } from "../lib/confirm";
   import { t } from "../lib/i18n";
   import { detectBrowser } from "../lib/browser";
@@ -23,7 +23,7 @@
   let closingAllLock = false;
   let selectedTabIds = $state<Set<string>>(new Set());
   let cdpStatus = $state<Record<string, boolean>>({});
-  let showCdpHelp = $state(false);
+  let cdpHelpDismissed = $state(false);
   let checkingCdp = $state(false);
 
 
@@ -88,7 +88,7 @@
 
   // Check if we should show CDP help (Windows/Linux with no tabs but browser processes running)
   let shouldShowCdpHelp = $derived.by(() => {
-    if (checkingCdp) return false;
+    if (checkingCdp || cdpHelpDismissed) return false;
     // If we have tabs, everything is working
     if ($browserTabs.length > 0) return false;
     // If we have browser processes but no tabs, might need CDP
@@ -375,6 +375,20 @@
   </div>
 {/snippet}
 
+{#if $browserTabsError && $browserTabs.length === 0}
+  <div class="cdp-help-banner" role="alert">
+    <div class="cdp-help-content">
+      <span class="cdp-help-icon">ℹ️</span>
+      <div class="cdp-help-text">
+        <strong>{t("cdpHelp.automationTitle")}</strong>
+        <p>{t("cdpHelp.automationBody")}</p>
+        <p class="cdp-note">{$browserTabsError}</p>
+        <button class="cdp-help-recheck" onclick={() => fetchBrowserTabs()}>{t("cdpHelp.recheck")}</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if shouldShowCdpHelp}
   <div class="cdp-help-banner">
     <div class="cdp-help-content">
@@ -409,7 +423,7 @@
           </div>
         </details>
       </div>
-      <button class="cdp-help-dismiss" onclick={() => showCdpHelp = false} title={t("cdpHelp.dismiss")} aria-label={t("cdpHelp.dismiss")}>✕</button>
+      <button class="cdp-help-dismiss" onclick={() => cdpHelpDismissed = true} title={t("cdpHelp.dismiss")} aria-label={t("cdpHelp.dismiss")}>✕</button>
     </div>
   </div>
 {/if}

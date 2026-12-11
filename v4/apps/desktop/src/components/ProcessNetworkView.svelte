@@ -87,7 +87,7 @@
     justify-content: center;
     gap: 0.5rem;
     padding: 0.5rem;
-    background: var(--bg-surface-2, #f9f9f9);
+    background: var(--bg-card, var(--bg-secondary));
     border: 1px solid var(--border-color, #eee);
     border-radius: 8px;
     min-height: 200px;

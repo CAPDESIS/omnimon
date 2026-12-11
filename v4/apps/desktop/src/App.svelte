@@ -15,6 +15,7 @@
   import { handleMarkdownLinkClick } from "./lib/externalLinks";
   import LazyLoadError from "./components/LazyLoadError.svelte";
   import AiSuggestionsPanel from "./components/AiSuggestionsPanel.svelte";
+  import { toast } from "./stores/toasts";
   import Button from "./components/Button.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import Skeleton from "./components/Skeleton.svelte";
@@ -503,6 +504,20 @@
     );
 
     registerUnlistener(
+      listen("navigate-dashboard", () => {
+        closeAllModals();
+        activeTab = "processes";
+        dashboardCollapsed = false;
+      }),
+    );
+
+    registerUnlistener(
+      listen("hidden-to-tray", () => {
+        toast.info(t("tray.stillRunningTitle"), t("tray.stillRunningBody"), 8000);
+      }),
+    );
+
+    registerUnlistener(
       listen("open-settings", () => {
         closeAllModals();
         showSettings = true;
@@ -757,7 +772,7 @@
 
     <NavigationTabs
       showNetwork={$profilePreset !== "minimal"}
-      showBrowser={$profilePreset === "power"}
+      showBrowser={$profilePreset !== "minimal"}
       {activeTab}
       ontabchange={(t) => {
         activeTab = t;
@@ -1196,6 +1211,17 @@
   {/snippet}
 </AppLayout>
 <style>
+  @media (prefers-reduced-motion: reduce) {
+    :global(*),
+    :global(*::before),
+    :global(*::after) {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
   /* ==============================
      GLOBAL RESET & BASE
      ============================== */
