@@ -428,7 +428,10 @@
   // Push traffic updates in real time
   $effect(() => {
     const history = $metricsHistory;
-    if (!untrack(() => rxSeriesInstance) || !untrack(() => txSeriesInstance) || !untrack(() => chartInstance)) return;
+    const chart = untrack(() => chartInstance);
+    const rxSeries = untrack(() => rxSeriesInstance);
+    const txSeries = untrack(() => txSeriesInstance);
+    if (!rxSeries || !txSeries || !chart) return;
     if (collapsed || activeTab !== "traffic") return;
     if (history.length === 0) {
       resetTrafficSeries(history);
@@ -445,20 +448,20 @@
 
     if (needsReset) {
       resetTrafficSeries(history);
-      chartInstance.timeScale().fitContent();
+      chart.timeScale().fitContent();
       return;
     }
 
     if (last.time === lastTrafficPointTime) {
-      rxSeriesInstance.update(toTrafficPoint(last, "rx"));
-      txSeriesInstance.update(toTrafficPoint(last, "tx"));
+      rxSeries.update(toTrafficPoint(last, "rx"));
+      txSeries.update(toTrafficPoint(last, "tx"));
       return;
     }
 
     for (let i = lastTrafficHistoryIndex + 1; i < history.length; i++) {
       const point = history[i];
-      rxSeriesInstance.update(toTrafficPoint(point, "rx"));
-      txSeriesInstance.update(toTrafficPoint(point, "tx"));
+      rxSeries.update(toTrafficPoint(point, "rx"));
+      txSeries.update(toTrafficPoint(point, "tx"));
       lastTrafficHistoryIndex = i;
       lastTrafficPointTime = point.time;
     }
