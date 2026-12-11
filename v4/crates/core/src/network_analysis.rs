@@ -906,23 +906,25 @@ fn parse_ss_output(
 }
 
 /// Extract PID from ss process column: "users:((\"name\",pid=1234,fd=5))"
+///
+/// `ss` prints the process name unescaped, so the name may contain quotes,
+/// commas, parentheses or even `",pid=N`. Everything after the name has a
+/// fixed shape, so take the LAST `,pid=` field: a spoofed marker inside any
+/// name always sits to its left. With several tuples (a socket shared by
+/// several processes) every pid owns the socket; the last one is reported.
 #[cfg(any(target_os = "linux", test))]
 fn extract_pid_from_ss_process(s: &str) -> u32 {
-    // Anchor on the quote that closes the process name so a name such as
-    // `x,pid=666` cannot be mistaken for the real pid field.
-    let marker = if s.contains("\",pid=") {
-        "\",pid="
-    } else {
-        "pid="
+    let Some(pid_start) = s.rfind(",pid=") else {
+        return 0;
     };
-    if let Some(pid_start) = s.find(marker) {
-        let after_pid = &s[pid_start + marker.len()..];
-        let end = after_pid
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(after_pid.len());
-        after_pid[..end].parse().unwrap_or(0)
-    } else {
-        0
+    let after_pid = &s[pid_start + ",pid=".len()..];
+    let end = after_pid
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after_pid.len());
+    // The pid field is always followed by `,fd=` or the closing paren.
+    match after_pid[end..].chars().next() {
+        Some(',') | Some(')') => after_pid[..end].parse().unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -2777,6 +2779,35 @@ tcp   LISTEN     0      128    0.0.0.0:22        0.0.0.0:*           users:((\"s
             extract_pid_from_ss_process("users:((\"x,pid=666\",pid=100,fd=3))"),
             100
         );
+    }
+
+    #[test]
+    fn ss_process_name_with_quote_and_pid_marker_is_not_the_pid() {
+        // ss does not escape the comm name, which may contain `"`.
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"a\",pid=9\",pid=100,fd=3))"),
+            100
+        );
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"a\",pid=9,fd=1)\",pid=100,fd=3))"),
+            100
+        );
+    }
+
+    #[test]
+    fn ss_process_names_with_parens_commas_and_multiple_tuples() {
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"w(1),x\",pid=42,fd=7))"),
+            42
+        );
+        assert_eq!(
+            extract_pid_from_ss_process("users:((\"nginx\",pid=10,fd=6),(\"nginx\",pid=11,fd=6))"),
+            11
+        );
+        let text = "tcp   LISTEN 0      511    0.0.0.0:80   0.0.0.0:*   users:((\"nginx: worker\",pid=10,fd=6),(\"nginx: master\",pid=11,fd=6))\n";
+        let conns = parse_ss_output(text, &HashMap::new()).unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0].pid, 11);
     }
 
     #[test]
