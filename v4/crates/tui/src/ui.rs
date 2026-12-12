@@ -138,10 +138,20 @@ fn draw_process_table(f: &mut Frame, app: &mut App, area: Rect) {
         SortColumn::Energy => "NRG",
     };
     let sort_dir = if app.sort_asc { "↑" } else { "↓" };
-    let title = format!(
-        " Processes [{} {}] — s:sort r:reverse K:kill q:quit ",
-        sort_indicator, sort_dir
-    );
+    let title = if let Some(pending) = &app.pending_kill {
+        format!(
+            " CONFIRM KILL PID {} ({})? [y:confirm / n:cancel] ",
+            pending.pid,
+            truncate_to_width(&pending.name, 20)
+        )
+    } else if let Some(status) = &app.status_message {
+        format!(" Processes [{} {}] — {} ", sort_indicator, sort_dir, status)
+    } else {
+        format!(
+            " Processes [{} {}] — s:sort r:reverse K:kill q:quit ",
+            sort_indicator, sort_dir
+        )
+    };
 
     let header = Row::new(vec![
         Cell::from("PID").style(
@@ -212,7 +222,7 @@ fn draw_process_table(f: &mut Frame, app: &mut App, area: Rect) {
         .collect();
 
     // Adjust scroll offset to keep selection in view.
-    let table_height = area.height.saturating_sub(4) as usize; // borders + header
+    let table_height = (area.height.saturating_sub(4) as usize).max(1); // borders + header
     if app.selected < app.scroll_offset {
         app.scroll_offset = app.selected;
     } else if app.selected >= app.scroll_offset + table_height {
