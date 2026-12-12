@@ -72,9 +72,34 @@ impl EncryptedAuditTrail {
         let mut file = crate::secure_fs::open_private_append(&active)
             .map_err(|e| format!("failed to open audit file {}: {e}", active.display()))?;
 
-        file.write_all(line.as_bytes())
-            .and_then(|_| file.write_all(b"\n"))
+        let mut frame = line.into_bytes();
+        frame.push(b'\n');
+        file.write_all(&frame)
+            .and_then(|_| file.flush())
             .map_err(|e| format!("failed to append audit record: {e}"))
+    }
+
+    /// Reads and decrypts all valid records from the active audit trail file.
+    pub fn read_records(&self, key: &[u8; 32]) -> Result<Vec<MitreAlertRecord>, String> {
+        let active = self.active_file();
+        if !active.exists() {
+            return Ok(Vec::new());
+        }
+        let content = fs::read_to_string(&active)
+            .map_err(|e| format!("failed to read audit file {}: {e}", active.display()))?;
+        let mut out = Vec::new();
+        for (idx, raw_line) in content.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let payload: crypto::EncryptedPayload = serde_json::from_str(trimmed)
+                .map_err(|e| format!("corrupt encrypted audit payload at line {}: {e}", idx + 1))?;
+            let record: MitreAlertRecord = crypto::decrypt_json(key, &payload)
+                .map_err(|e| format!("failed to decrypt audit record at line {}: {e}", idx + 1))?;
+            out.push(record);
+        }
+        Ok(out)
     }
 
     fn rotate_if_needed(&self) -> Result<(), String> {
@@ -269,6 +294,12 @@ mod tests {
             vec!["T1055.003".to_string(), "T1003".to_string()]
         );
         assert!((decoded.confidence - 0.88).abs() < 1e-6);
+
+        let all = trail
+            .read_records(&key)
+            .expect("read_records should decrypt");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].pid, 555);
 
         let _ = fs::remove_dir_all(&dir);
     }
