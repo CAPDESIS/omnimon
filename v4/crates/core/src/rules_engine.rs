@@ -278,16 +278,21 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
     events: &[crate::network::ProcessConnectionEvent],
     runtime: &[P],
 ) -> Vec<DynamicAlert> {
-    if let Ok(guard) = state().read() {
+    {
+        let guard = state().read().unwrap_or_else(|poisoned| {
+            tracing::error!("[rules-engine] state lock poisoned on read; recovering");
+            poisoned.into_inner()
+        });
         let has_enabled_rule = guard.rules.iter().any(|r| r.enabled);
         if (events.is_empty() || !has_enabled_rule) && guard.last_matched.is_empty() {
             return Vec::new();
         }
     }
 
-    let Ok(mut guard) = state().write() else {
-        return Vec::new();
-    };
+    let mut guard = state().write().unwrap_or_else(|poisoned| {
+        tracing::error!("[rules-engine] state lock poisoned on write; recovering");
+        poisoned.into_inner()
+    });
 
     let RulesState {
         rules,

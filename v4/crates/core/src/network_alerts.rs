@@ -261,17 +261,28 @@ fn rules_state() -> &'static RwLock<Vec<NetworkAlertRule>> {
     RULES.get_or_init(|| RwLock::new(Vec::new()))
 }
 
+/// Write guard that recovers (and logs) after a previous holder panicked, so
+/// a single panic cannot silently drop every network alert rule.
+fn rules_write() -> std::sync::RwLockWriteGuard<'static, Vec<NetworkAlertRule>> {
+    rules_state().write().unwrap_or_else(|poisoned| {
+        tracing::error!("[network-alerts] rules lock poisoned on write; recovering");
+        poisoned.into_inner()
+    })
+}
+
+fn rules_read() -> std::sync::RwLockReadGuard<'static, Vec<NetworkAlertRule>> {
+    rules_state().read().unwrap_or_else(|poisoned| {
+        tracing::error!("[network-alerts] rules lock poisoned on read; recovering");
+        poisoned.into_inner()
+    })
+}
+
 pub fn set_active_rules(rules: Vec<NetworkAlertRule>) {
-    if let Ok(mut guard) = rules_state().write() {
-        *guard = rules;
-    }
+    *rules_write() = rules;
 }
 
 pub fn active_rules() -> Vec<NetworkAlertRule> {
-    rules_state()
-        .read()
-        .map(|guard| guard.clone())
-        .unwrap_or_default()
+    rules_read().clone()
 }
 
 /// Evaluate alerts against the globally configured rule set.
@@ -286,16 +297,14 @@ pub fn evaluate_active_network_alerts(
     history: &[NetworkSnapshot],
     state: &mut EvaluatorState,
 ) -> Vec<NetworkAlert> {
-    let rules = rules_state()
-        .read()
-        .map(|guard| {
-            if guard.iter().any(|r| r.enabled) {
-                guard.clone()
-            } else {
-                Vec::new()
-            }
-        })
-        .unwrap_or_default();
+    let rules = {
+        let guard = rules_read();
+        if guard.iter().any(|r| r.enabled) {
+            guard.clone()
+        } else {
+            Vec::new()
+        }
+    };
     if rules.is_empty() {
         return Vec::new();
     }
@@ -787,13 +796,34 @@ fn round2(value: f64) -> f64 {
 /// now owned by the caller, so this function no longer resets counters —
 /// callers create a fresh [`EvaluatorState`] for each test.
 pub fn reset_network_alert_state_for_tests() {
-    if let Ok(mut guard) = rules_state().write() {
-        guard.clear();
-    }
+    rules_write().clear();
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn active_rules_survive_poisoned_lock() {
+        // Touches the global RULES store: serialize with the other global test.
+        let _guard = test_guard();
+        let _ = std::thread::spawn(|| {
+            let _guard = rules_state().write().unwrap_or_else(|e| e.into_inner());
+            panic!("poison network alert rules lock");
+        })
+        .join();
+        assert!(rules_state().is_poisoned());
+        // A non-empty round trip: before the recovery, writes on a poisoned
+        // lock were dropped and reads returned an empty default.
+        let rule = rule_with(AlertCondition::NewExternalConnection {
+            exclude_known: false,
+        });
+        set_active_rules(vec![rule]);
+        let rules = active_rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, "r1");
+        reset_network_alert_state_for_tests();
+        assert!(active_rules().is_empty());
+    }
+
     fn rule_with(condition: AlertCondition) -> NetworkAlertRule {
         NetworkAlertRule {
             id: "r1".into(),

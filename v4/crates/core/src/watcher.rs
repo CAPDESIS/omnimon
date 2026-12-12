@@ -2,7 +2,7 @@
 //!
 //! # Zero-Allocation Hot Path
 //!
-//! The watcher tick runs every 2 seconds. To minimize heap churn on a 24/7
+//! The watcher tick runs every [`WATCHER_TICK_SECS`] seconds. To minimize heap churn on a 24/7
 //! daemon, all temporary data structures (`HashMap`, `Vec`) used inside the
 //! tick are pre-allocated in [`WatcherBuffers`] and reused across iterations
 //! via `clear()` + refill, preserving their backing capacity.
@@ -25,8 +25,11 @@ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 const NETWORK_HISTORY_CAPACITY: usize = 60;
 
 /// Network analysis capture interval (every N watcher ticks).
-/// Watcher runs every 2s, so 3 ticks = 6 seconds between network captures.
+/// 3 ticks of [`WATCHER_TICK_SECS`] = 9 seconds between network captures.
 const NET_ANALYSIS_TICK_INTERVAL: u32 = 3;
+
+/// Watcher tick period in seconds (single source for the loop and the docs).
+pub const WATCHER_TICK_SECS: u64 = 3;
 
 fn network_history_handle() -> Arc<RwLock<crate::network_analysis::SnapshotHistory>> {
     Arc::clone(NETWORK_HISTORY.get_or_init(|| {
@@ -297,7 +300,7 @@ pub fn start_watcher() {
                     *guard = initial;
                 }
 
-                let mut interval = tokio::time::interval(Duration::from_secs(3));
+                let mut interval = tokio::time::interval(Duration::from_secs(WATCHER_TICK_SECS));
                 loop {
                     interval.tick().await;
 
