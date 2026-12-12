@@ -6,6 +6,7 @@
   import EmptyState from "./EmptyState.svelte";
   import { Skull } from "lucide-svelte";
   import { t } from "../lib/i18n";
+  import { confirmAction } from "../lib/confirm";
 
   interface Props {
     onclose: () => void;
@@ -137,6 +138,7 @@
 
   async function handleKillOne(zombie: ZombieCandidate) {
     if (killingAllLock || killingPidLocks.has(zombie.pid)) return;
+    if (!(await confirmAction(t("processes.confirmKillSingle", { name: zombie.name, pid: zombie.pid })))) return;
     killingPidLocks.add(zombie.pid);
     killingPids = [...killingPids, zombie.pid];
     error = null;
@@ -153,6 +155,7 @@
 
   async function handleKillAll() {
     if (zombies.length === 0 || killingAllLock) return;
+    if (!(await confirmAction(t("processes.confirmKillSelected", { count: zombies.length })))) return;
     killingAllLock = true;
     killingAll = true;
     error = null;
