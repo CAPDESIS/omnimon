@@ -186,6 +186,13 @@ describe("loadPreferences", () => {
     expect(get(aiProviderConfig)).toEqual(DEFAULT_AI_CONFIG);
   });
 
+  it("persists aiProfile matching the active profile preset (#210)", async () => {
+    activeProfilePreset.set("gaming");
+    await savePreferences();
+    expect(mockStore.set).toHaveBeenCalledWith("activeProfilePreset", "gaming");
+    expect(mockStore.set).toHaveBeenCalledWith("aiProfile", "gaming");
+  });
+
   it("loads and sanitizes columnOrder, appending missing keys", async () => {
     mockStore.get.mockImplementation((key: string) => {
       if (key === "columnOrder") return ["cpu", "name", "invalid-key"];

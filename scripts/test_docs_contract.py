@@ -121,5 +121,44 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("OMNIMON_OLLAMA_API_URL", sec)
         self.assertIn("osascript", sec)
 
+    def test_release_custody_attestation_and_sbom_docs(self):
+        rel = read("v4/docs/RELEASE_SIGNING.md")
+        sec_keys = read("v4/docs/SECURITY_KEYS.md")
+        self.assertIn("Key Escrow", rel)
+        self.assertIn("Key Escrow", sec_keys)
+        self.assertIn("gh attestation verify", rel)
+        self.assertIn("sbom.cdx.json", rel)
+
+    def test_historical_docs_have_status_banners(self):
+        historical = sorted(
+            list((ROOT / "docs/audits").glob("*.md"))
+            + [
+                ROOT / "v4/docs/V4.3_ARCHITECTURE_PROPOSAL.md",
+                ROOT / "v4/docs/gap_analysis_opus.md",
+                ROOT / "v4/docs/gap_analysis_gemini.md",
+                ROOT / "v4/docs/gap_analysis_gpt.md",
+                ROOT / "docs/ui_ai_ux_overhaul.md",
+            ]
+        )
+        for path in historical:
+            head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:5])
+            self.assertRegex(
+                head,
+                r"SUPERSEDED|PARTIALLY",
+                f"Historical doc missing status banner in top 5 lines: {path.relative_to(ROOT)}",
+            )
+        self.assertNotIn("--ai openai", read("docs/audits/COMMANDS_REFERENCE.md"))
+
+    def test_readme_en_es_section_parity(self):
+        readme = read("README.md")
+        en_part, es_part = readme.split("# OmniMon (Espanol)", 1)
+        en_sections = re.findall(r"^## .+$", en_part, re.M)
+        es_sections = re.findall(r"^## .+$", es_part, re.M)
+        self.assertGreaterEqual(
+            len(es_sections),
+            len(en_sections),
+            f"Spanish README has fewer sections ({len(es_sections)}) than English ({len(en_sections)})",
+        )
+
 if __name__ == "__main__":
     unittest.main()

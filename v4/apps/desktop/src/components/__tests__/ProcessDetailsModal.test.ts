@@ -5,12 +5,27 @@ import type { ProcessEntry } from "../../lib/types";
 import { _resetForTest, browserTabs } from "../../stores/processes";
 import { getFocusableElements } from "../../lib/focusTrap";
 
-const { mockUserMode } = vi.hoisted(() => {
+const { mockUserMode, mockConfirmAction, mockToastError } = vi.hoisted(() => {
   const { writable } = require("svelte/store") as typeof import("svelte/store");
   return {
     mockUserMode: writable("pro"),
+    mockConfirmAction: vi.fn(async () => true),
+    mockToastError: vi.fn(),
   };
 });
+
+vi.mock("../../lib/confirm", () => ({
+  confirmAction: mockConfirmAction,
+}));
+
+vi.mock("../../stores/toasts", () => ({
+  toast: {
+    info: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+    error: mockToastError,
+  },
+}));
 
 vi.mock("../../stores/preferences", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../stores/preferences")>();
@@ -428,21 +443,39 @@ describe("tab management", () => {
     expect(screen.getByTitle("Close this tab")).toBeInTheDocument();
   });
 
-  it("closes a tab via the X button", async () => {
+  it("closes a tab via the X button after confirmation and surfaces errors via toast (#186)", async () => {
     browserTabs.set([
       { id: "tab-1", title: "GitHub", url: "https://github.com", browser: "Chrome" },
       { id: "tab-2", title: "Google", url: "https://google.com", browser: "Chrome" },
     ]);
-    mockInvoke.mockResolvedValueOnce(true);
+    mockConfirmAction.mockReset();
+    mockToastError.mockReset();
+    mockConfirmAction.mockResolvedValueOnce(false);
 
     render(ProcessDetailsModal, { props: { process: browserProc, onclose: vi.fn() } });
 
     const closeButtons = screen.getAllByTitle("Close this tab");
     await fireEvent.click(closeButtons[0]);
+    await waitFor(() => {
+      expect(mockConfirmAction).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText("GitHub")).toBeInTheDocument();
+
+    mockConfirmAction.mockResolvedValueOnce(true);
+    mockInvoke.mockResolvedValueOnce(true);
+    await fireEvent.click(closeButtons[0]);
 
     await waitFor(() => {
       expect(screen.queryByText("GitHub")).not.toBeInTheDocument();
       expect(screen.getByText("Google")).toBeInTheDocument();
+    });
+
+    mockConfirmAction.mockResolvedValueOnce(true);
+    mockInvoke.mockRejectedValueOnce(new Error("cdp failed"));
+    const remainingClose = screen.getAllByTitle("Close this tab");
+    await fireEvent.click(remainingClose[0]);
+    await waitFor(() => {
+      expect(mockToastError).toHaveBeenCalled();
     });
   });
 
@@ -461,6 +494,7 @@ describe("tab management", () => {
       { id: "tab-1", title: "Tab A", url: "https://a.com", browser: "Chrome" },
       { id: "tab-2", title: "Tab B", url: "https://b.com", browser: "Chrome" },
     ]);
+    mockConfirmAction.mockResolvedValue(true);
     mockInvoke.mockResolvedValue(true);
 
     render(ProcessDetailsModal, { props: { process: browserProc, onclose: vi.fn() } });

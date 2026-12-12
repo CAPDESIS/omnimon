@@ -68,6 +68,66 @@ describe("network store", () => {
     expect(network.getPerProcessSummary()[0].name).toBe("Chrome");
   });
 
+  it("normalizes real Rust NetworkSnapshot payload with nullable hostname and PascalCase state (#209)", async () => {
+    let handler: ((event: { payload: unknown }) => void) | undefined;
+    mockListen.mockImplementation(async (_eventName: string, cb: (event: { payload: unknown }) => void) => {
+      handler = cb;
+      return vi.fn();
+    });
+
+    const network = await import("../network.svelte");
+    await network.initNetworkListener();
+
+    handler?.({
+      payload: {
+        timestamp: 99,
+        total_bytes_up: 4_000,
+        total_bytes_down: 8_000,
+        total_bytes_per_sec_up: 512,
+        total_bytes_per_sec_down: 1_024,
+        active_connections: 1,
+        per_process_summary: [{ pid: 42, process_name: "curl" }],
+        connections: [
+          {
+            pid: 42,
+            process_name: "curl",
+            protocol: "TCP",
+            local_addr: "192.168.1.5",
+            local_port: 55123,
+            remote_addr: "93.184.216.34",
+            remote_port: 443,
+            remote_hostname: null,
+            state: "Established",
+            bytes_sent: 1_200,
+            bytes_received: 3_400,
+            bytes_per_sec_up: 512,
+            bytes_per_sec_down: 1_024,
+            established_at: 0,
+            country: null,
+            is_encrypted: true,
+          },
+        ],
+      },
+    });
+
+    const state = network.getNetworkState();
+    expect(state.error).toBeNull();
+    expect(state.snapshot?.processes_with_network).toBe(1);
+    const conn = state.snapshot?.connections[0];
+    expect(conn?.process_id).toBe(42);
+    expect(conn?.local_address).toBe("192.168.1.5");
+    expect(conn?.remote_address).toBe("93.184.216.34");
+    expect(conn?.remote_hostname).toBe("");
+    expect(conn?.state).toBe("ESTABLISHED");
+    expect(conn?.bytes_up).toBe(1_200);
+    expect(conn?.bytes_down).toBe(3_400);
+
+    // Filtering by host with remote_hostname === "" must not throw and must match IP.
+    state.filter.host = "93.184";
+    state.filter.onlyEstablished = true;
+    expect(network.getFilteredConnections()).toHaveLength(1);
+  });
+
   it("applies filters to derived connections and summaries", async () => {
     let handler: ((event: { payload: unknown }) => void) | undefined;
     mockListen.mockImplementation(async (_eventName: string, cb: (event: { payload: unknown }) => void) => {

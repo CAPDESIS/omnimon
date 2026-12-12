@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// Validate a tab ID: reject empty, >512 chars, control chars, path traversal chars.
+/// Validate a tab ID: reject empty, >512 chars, control chars, path traversal chars, and URL query/fragment delimiters.
 pub fn sanitize_tab_id(id: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err("error_tab_id_empty".to_string());
@@ -14,7 +14,12 @@ pub fn sanitize_tab_id(id: &str) -> Result<(), String> {
     if id.chars().any(|c| c.is_control()) {
         return Err("error_tab_id_control_chars".to_string());
     }
-    if id.contains('/') || id.contains('\\') || id.contains("..") {
+    if id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.contains('?')
+        || id.contains('#')
+    {
         return Err("error_tab_id_path_traversal".to_string());
     }
     Ok(())
@@ -462,11 +467,10 @@ end tell
             r#"
 on run argv
     set targetID to item 1 of argv
-    set targetURL to item 2 of argv
     tell application "{app}"
         repeat with w in windows
             repeat with t in tabs of w
-                if ((id of t as text) is targetID) or ((URL of t as text) is targetURL) then
+                if (id of t as text) is targetID then
                     close t
                     return "closed"
                 end if
@@ -478,7 +482,7 @@ end run
 "#,
             app = app_name
         );
-        let out = Self::run_osascript(&script, &[&tab.id, &tab.url])?;
+        let out = Self::run_osascript(&script, &[&tab.id])?;
         Ok(out.trim() == "closed")
     }
 
@@ -821,6 +825,8 @@ mod tests {
         assert!(sanitize_tab_id("../etc/passwd").is_err());
         assert!(sanitize_tab_id("foo/bar").is_err());
         assert!(sanitize_tab_id("foo\\bar").is_err());
+        assert!(sanitize_tab_id("tab?x=1").is_err());
+        assert!(sanitize_tab_id("tab#frag").is_err());
     }
 
     #[test]

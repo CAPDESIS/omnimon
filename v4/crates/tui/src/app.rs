@@ -36,6 +36,14 @@ pub enum ChatRole {
     System,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingKill {
+    pub pid: u32,
+    pub name: String,
+    pub start_time: u64,
+    pub exe_path: Option<String>,
+}
+
 /// Top-level application state. All fields are cheaply updatable.
 pub struct App {
     /// Latest system state snapshot from the watcher.
@@ -58,6 +66,10 @@ pub struct App {
     pub chat_input: String,
     /// Whether an AI request is in-flight.
     pub chat_loading: bool,
+    /// Pending kill target awaiting confirmation ('y'/'Enter' to confirm, 'n'/'Esc' to cancel).
+    pub pending_kill: Option<PendingKill>,
+    /// Ephemeral feedback shown in the process header/footer.
+    pub status_message: Option<String>,
     /// Flag to signal exit.
     pub should_quit: bool,
 }
@@ -78,8 +90,28 @@ impl App {
             }],
             chat_input: String::with_capacity(256),
             chat_loading: false,
+            pending_kill: None,
+            status_message: None,
             should_quit: false,
         }
+    }
+
+    pub fn request_kill_selected(&mut self) {
+        if let Some(proc) = self.sorted_processes.get(self.selected) {
+            if proc.pid > 1 && proc.start_time > 0 {
+                self.pending_kill = Some(PendingKill {
+                    pid: proc.pid,
+                    name: proc.name.clone(),
+                    start_time: proc.start_time,
+                    exe_path: proc.exe_path.clone(),
+                });
+                self.status_message = None;
+            }
+        }
+    }
+
+    pub fn cancel_pending_kill(&mut self) {
+        self.pending_kill = None;
     }
 
     /// Pull the latest watcher snapshot and rebuild the sorted process list.
@@ -88,6 +120,10 @@ impl App {
     }
 
     fn refresh_from_state(&mut self, state: SystemState) {
+        let selected_identity = self
+            .sorted_processes
+            .get(self.selected)
+            .map(|p| (p.pid, p.start_time));
         self.state = state;
 
         self.sorted_processes.clear();
@@ -147,11 +183,22 @@ impl App {
             }),
         }
 
-        // Clamp selection.
+        // Keep selection attached to the same (pid, start_time) across 2Hz refreshes,
+        // otherwise clamp cleanly within bounds.
         let len = self.sorted_processes.len();
         if len == 0 {
             self.selected = 0;
             self.scroll_offset = 0;
+        } else if let Some((sel_pid, sel_start)) = selected_identity {
+            if let Some(new_idx) = self
+                .sorted_processes
+                .iter()
+                .position(|p| p.pid == sel_pid && p.start_time == sel_start)
+            {
+                self.selected = new_idx;
+            } else if self.selected >= len {
+                self.selected = len - 1;
+            }
         } else if self.selected >= len {
             self.selected = len - 1;
         }

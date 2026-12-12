@@ -328,6 +328,12 @@ enum NetworkView {
     Top,
 }
 
+const EXIT_ERR: i32 = 1;
+const EXIT_USAGE: i32 = 2;
+const EXIT_NOT_FOUND: i32 = 3;
+const EXIT_IO: i32 = 4;
+const EXIT_CRYPTO: i32 = 5;
+
 impl AiProvider {
     fn to_core_provider(&self) -> core_ai::AiProvider {
         match self {
@@ -338,19 +344,32 @@ impl AiProvider {
     }
 
     fn display_name(&self) -> &'static str {
-        match self {
-            AiProvider::Anthropic => "Anthropic",
-            AiProvider::Openrouter => "OpenRouter",
-            AiProvider::Gemini => "Gemini",
-        }
+        self.to_core_provider().display_name()
     }
 
     fn default_model(&self) -> &'static str {
-        match self {
-            AiProvider::Anthropic => "claude-haiku-4-5-20251001",
-            AiProvider::Openrouter => "meta-llama/llama-3.2-3b-instruct:free",
-            AiProvider::Gemini => "gemini-2.0-flash",
-        }
+        self.to_core_provider().default_model()
+    }
+}
+
+fn truncate_display(s: &str, max_chars: usize) -> String {
+    let char_count = s.chars().count();
+    if char_count <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 1 {
+        return s.chars().take(max_chars).collect();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+fn finite_f32(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
     }
 }
 
@@ -378,8 +397,23 @@ where
 {
     set_fn(encoded).map_err(|e| {
         eprintln!("Error: failed to store encryption key in OS keyring: {}", e);
-        1
+        EXIT_CRYPTO
     })
+}
+
+fn classify_auth_or_io_error<E: std::fmt::Display>(err: &E) -> i32 {
+    let lower = err.to_string().to_ascii_lowercase();
+    if lower.contains("key")
+        || lower.contains("keyring")
+        || lower.contains("auth")
+        || lower.contains("401")
+        || lower.contains("secure storage")
+        || lower.contains("no matching entry")
+    {
+        EXIT_CRYPTO
+    } else {
+        EXIT_IO
+    }
 }
 
 fn build_network_filter(protocol: Option<NetworkProtocolArg>, port: Option<u16>) -> NetworkFilter {
@@ -447,14 +481,17 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
             );
             println!("  {}", "-".repeat(88));
             for conn in &connections {
+                let remote_label = conn
+                    .remote_hostname
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| conn.remote_addr.to_string());
                 println!(
                     "  {:>6}  {:<18}  {:>5}  {:<18}  {:>5}  {:<5}  {:<12}",
                     conn.pid,
                     conn.local_addr,
                     conn.local_port,
-                    conn.remote_hostname
-                        .as_deref()
-                        .unwrap_or(&conn.remote_addr.to_string()),
+                    truncate_display(&remote_label, 18),
                     conn.remote_port,
                     conn.protocol,
                     format!("{:?}", conn.state)
@@ -476,8 +513,8 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
                 println!(
                     "  {:<10}  {:<12}  {:<18}  {}",
                     format!("{:?}", alert.severity),
-                    alert.rule_id,
-                    alert.destination.as_deref().unwrap_or("-"),
+                    truncate_display(&alert.rule_id, 12),
+                    truncate_display(alert.destination.as_deref().unwrap_or("-"), 18),
                     alert.message
                 );
             }
@@ -498,7 +535,7 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
                 println!(
                     "  {:>6}  {:<18}  {:>12}  {:>12}  {:>8}  {:>8}",
                     process.pid,
-                    process.process_name.as_deref().unwrap_or("unknown"),
+                    truncate_display(process.process_name.as_deref().unwrap_or("unknown"), 18),
                     format_bytes(process.rx_bytes_per_sec),
                     format_bytes(process.tx_bytes_per_sec),
                     process.tcp_packets_per_sec,
@@ -512,10 +549,16 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
     }
 }
 
-fn print_network_json(state: &watcher::SystemState, view: NetworkView, filter: &NetworkFilter) {
-    let output = match view {
+fn build_network_json_value(
+    state: &watcher::SystemState,
+    view: NetworkView,
+    filter: &NetworkFilter,
+) -> serde_json::Value {
+    match view {
         NetworkView::Connections => serde_json::json!({
             "view": "connections",
+            "net_rx_bytes_per_sec": state.net_rx_bytes_per_sec,
+            "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
             "capture_backend": state.net_capture_backend,
             "dpi_active": state.net_dpi_active,
             "filters": filter,
@@ -523,6 +566,8 @@ fn print_network_json(state: &watcher::SystemState, view: NetworkView, filter: &
         }),
         NetworkView::Alerts => serde_json::json!({
             "view": "alerts",
+            "net_rx_bytes_per_sec": state.net_rx_bytes_per_sec,
+            "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
             "capture_backend": state.net_capture_backend,
             "dpi_active": state.net_dpi_active,
             "alerts": state.network_alerts,
@@ -535,19 +580,50 @@ fn print_network_json(state: &watcher::SystemState, view: NetworkView, filter: &
             "dpi_active": state.net_dpi_active,
             "top_processes": top_network_processes(state, 10),
         }),
-    };
-
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&output).unwrap_or_default()
-    );
+    }
 }
 
-fn render_network_view(format: &Format, view: NetworkView, filter: &NetworkFilter) {
+fn format_network_json(
+    state: &watcher::SystemState,
+    view: NetworkView,
+    filter: &NetworkFilter,
+    compact: bool,
+) -> Result<String, i32> {
+    let output = build_network_json_value(state, view, filter);
+    let serialized = if compact {
+        serde_json::to_string(&output)
+    } else {
+        serde_json::to_string_pretty(&output)
+    };
+    serialized.map_err(|e| {
+        eprintln!("Error serializing network JSON: {e}");
+        EXIT_ERR
+    })
+}
+
+fn print_network_json(
+    state: &watcher::SystemState,
+    view: NetworkView,
+    filter: &NetworkFilter,
+    compact: bool,
+) -> Result<(), i32> {
+    println!("{}", format_network_json(state, view, filter, compact)?);
+    Ok(())
+}
+
+fn render_network_view(
+    format: &Format,
+    view: NetworkView,
+    filter: &NetworkFilter,
+    compact: bool,
+) -> Result<(), i32> {
     let state = watcher::get_cached_state();
     match format {
-        Format::Json => print_network_json(&state, view, filter),
-        Format::Text => print_network_text(&state, view, filter),
+        Format::Json => print_network_json(&state, view, filter, compact),
+        Format::Text => {
+            print_network_text(&state, view, filter);
+            Ok(())
+        }
     }
 }
 
@@ -613,12 +689,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                 "grouped_name": p.grouped_display_name,
                                 "process_count": p.process_count,
                                 "memory_bytes": p.memory_bytes,
-                                "cpu_usage_percent": p.cpu_usage_percent,
+                                "virtual_memory_bytes": p.virtual_memory_bytes,
+                                "cpu_usage_percent": finite_f32(p.cpu_usage_percent),
                                 "disk_read_bytes": p.disk_read_bytes,
                                 "disk_write_bytes": p.disk_write_bytes,
                                 "net_rx_bytes_per_sec": p.net_rx_bytes_per_sec,
                                 "net_tx_bytes_per_sec": p.net_tx_bytes_per_sec,
-                                "energy_impact_score": p.energy_impact_score,
+                                "energy_impact_score": p.energy_impact_score.map(finite_f32),
+                                "start_time": p.start_time,
+                                "is_system": p.is_system,
                                 "bundle_id": p.bundle_id,
                                 "exe_path": p.exe_path
                             })
@@ -636,12 +715,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                 "identity_type": group.identity_type,
                                 "process_count": group.process_count,
                                 "memory_bytes": group.total_memory_bytes,
-                                "cpu_usage_percent": group.total_cpu_usage_percent,
+                                "cpu_usage_percent": finite_f32(group.total_cpu_usage_percent),
                                 "disk_read_bytes": group.total_disk_read_bytes,
                                 "disk_write_bytes": group.total_disk_write_bytes,
                                 "net_rx_bytes_per_sec": group.total_net_rx_bytes_per_sec,
                                 "net_tx_bytes_per_sec": group.total_net_tx_bytes_per_sec,
-                                "energy_impact_score": group.energy_impact_score,
+                                "energy_impact_score": group.energy_impact_score.map(finite_f32),
                                 "pids": group.pids
                             })
                         })
@@ -654,16 +733,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         "free_memory_bytes": snapshot.free_memory_bytes,
                         "free_percent": snapshot.free_percent,
                         "swap_used_mb": snapshot.swap_used_mb,
-                        "cpu_usage_percent": snapshot.cpu_usage_percent,
+                        "cpu_usage_percent": finite_f32(snapshot.cpu_usage_percent),
                         "net_rx_bytes_per_sec": snapshot.net_rx_bytes_per_sec,
                         "net_tx_bytes_per_sec": snapshot.net_tx_bytes_per_sec,
                         "top_processes": procs_json,
                         "grouped_processes": grouped_json
                     });
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&output).unwrap_or_default()
-                    );
+                    match serde_json::to_string_pretty(&output) {
+                        Ok(json) => println!("{json}"),
+                        Err(e) => {
+                            eprintln!("Error serializing status JSON: {e}");
+                            return Err(EXIT_ERR);
+                        }
+                    }
                 }
                 Format::Text => {
                     println!("omnimon status: running");
@@ -675,7 +757,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         100.0 - snapshot.free_percent as f64
                     );
                     println!("  Swap:   {} MB used", snapshot.swap_used_mb);
-                    println!("  CPU:    {:.1}%", snapshot.cpu_usage_percent);
+                    println!("  CPU:    {:.1}%", finite_f32(snapshot.cpu_usage_percent));
                     println!(
                         "  Net:    rx {} /s  tx {} /s",
                         format_bytes(snapshot.net_rx_bytes_per_sec),
@@ -694,15 +776,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             .saturating_add(p.total_net_tx_bytes_per_sec);
                         println!(
                             "  {:<18}  {:>5}  {:>10}  {:>8}  {:>8}",
-                            if p.display_name.len() > 18 {
-                                &p.display_name[..18]
-                            } else {
-                                &p.display_name
-                            },
+                            truncate_display(&p.display_name, 18),
                             p.process_count,
                             format_bytes(p.total_memory_bytes),
                             format_bytes(net_total),
-                            format!("{:.1}", p.energy_impact_score.unwrap_or_default())
+                            format!(
+                                "{:.1}",
+                                finite_f32(p.energy_impact_score.unwrap_or_default())
+                            )
                         );
                     }
                     println!();
@@ -719,14 +800,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         println!(
                             "  {:>6}  {:<26}  {:>10}  {:>8}  {:>8}",
                             p.pid,
-                            if p.name.len() > 26 {
-                                &p.name[..26]
-                            } else {
-                                &p.name
-                            },
+                            truncate_display(&p.name, 26),
                             format_bytes(p.memory_bytes),
                             format_bytes(net_total),
-                            format!("{:.1}", p.energy_impact_score.unwrap_or_default())
+                            format!(
+                                "{:.1}",
+                                finite_f32(p.energy_impact_score.unwrap_or_default())
+                            )
                         );
                     }
                 }
@@ -743,7 +823,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 }
                 Err(e) => {
                     eprintln!("Error: {}", e);
-                    return Err(1);
+                    return Err(match e {
+                        killer::KillError::ProcessNotFound(_) => EXIT_NOT_FOUND,
+                        killer::KillError::InvalidPid(_) => EXIT_USAGE,
+                        _ => EXIT_ERR,
+                    });
                 }
             }
         }
@@ -802,7 +886,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 }
                 Err(e) => {
                     eprintln!("AI optimization failed: {}", e);
-                    return Err(1);
+                    return Err(classify_auth_or_io_error(&e));
                 }
             }
         }
@@ -831,7 +915,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(k) => k,
                     Err(e) => {
                         eprintln!("Invalid browser '{}': {}", browser, e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
                 let tab = BrowserTab {
@@ -853,7 +937,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(k) => k,
                     Err(e) => {
                         eprintln!("Invalid browser '{}': {}", browser, e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
                 let tab = BrowserTab {
@@ -888,7 +972,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 }
                 Err(e) => {
                     eprintln!("Chat failed: {}", e);
-                    return Err(1);
+                    return Err(classify_auth_or_io_error(&e));
                 }
             }
         }
@@ -903,7 +987,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Ok(()) => println!("API Key successfully validated and saved to native keyring."),
                 Err(e) => {
                     eprintln!("Failed to validate or save API key: {}", e);
-                    return Err(1);
+                    return Err(classify_auth_or_io_error(&e));
                 }
             }
         }
@@ -939,23 +1023,59 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             }
             SettingsCommands::Set { key, value } => {
                 let mut s = settings::read_settings();
-                match key.as_str() {
-                    "theme" => s.theme = Some(value.clone()),
+                let applied = match key.as_str() {
+                    "theme" => {
+                        if !matches!(
+                            value.as_str(),
+                            "auto" | "light" | "dark" | "cyberpunk" | "custom"
+                        ) {
+                            eprintln!(
+                                "Error: theme must be one of auto|light|dark|cyberpunk|custom"
+                            );
+                            return Err(EXIT_USAGE);
+                        }
+                        s.theme = Some(value.clone());
+                        value.clone()
+                    }
                     "font-size" => {
                         if let Ok(fs) = value.parse::<u32>() {
+                            if !(8..=48).contains(&fs) {
+                                eprintln!("Error: font-size must be between 8 and 48");
+                                return Err(EXIT_USAGE);
+                            }
                             s.font_size = Some(fs);
+                            fs.to_string()
                         } else {
                             eprintln!("Error: font-size must be an integer");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
-                    "locale" => s.locale = Some(value.clone()),
+                    "locale" => {
+                        if !matches!(value.as_str(), "auto" | "en" | "es") {
+                            eprintln!("Error: locale must be one of auto|en|es");
+                            return Err(EXIT_USAGE);
+                        }
+                        s.locale = Some(value.clone());
+                        value.clone()
+                    }
                     "idle-threshold" => {
                         if let Ok(thresh) = value.parse::<f64>() {
+                            if !thresh.is_finite()
+                                || !(settings::MIN_IDLE_THRESHOLD..=settings::MAX_IDLE_THRESHOLD)
+                                    .contains(&thresh)
+                            {
+                                eprintln!(
+                                    "Error: idle-threshold must be finite and between {} and {}",
+                                    settings::MIN_IDLE_THRESHOLD,
+                                    settings::MAX_IDLE_THRESHOLD
+                                );
+                                return Err(EXIT_USAGE);
+                            }
                             s.idle_threshold = Some(thresh);
+                            thresh.to_string()
                         } else {
                             eprintln!("Error: idle-threshold must be a number");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "ai-profile" => {
@@ -964,42 +1084,75 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             "general" | "developer" | "gaming" | "battery"
                         ) {
                             s.ai_profile = Some(value.clone());
+                            value.clone()
                         } else {
                             eprintln!(
                                 "Error: ai-profile must be one of general|developer|gaming|battery"
                             );
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "poll-interval-ms" => {
                         if let Ok(interval) = value.parse::<u64>() {
+                            if !(settings::MIN_POLL_INTERVAL_MS..=settings::MAX_POLL_INTERVAL_MS)
+                                .contains(&interval)
+                            {
+                                eprintln!(
+                                    "Error: poll-interval-ms must be between {} and {}",
+                                    settings::MIN_POLL_INTERVAL_MS,
+                                    settings::MAX_POLL_INTERVAL_MS
+                                );
+                                return Err(EXIT_USAGE);
+                            }
                             s.poll_interval_ms = Some(interval);
+                            interval.to_string()
                         } else {
                             eprintln!("Error: poll-interval-ms must be a positive integer");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "automation-interval-secs" => {
                         if let Ok(interval) = value.parse::<u64>() {
+                            if !(settings::MIN_AUTOMATION_INTERVAL_SECS
+                                ..=settings::MAX_AUTOMATION_INTERVAL_SECS)
+                                .contains(&interval)
+                            {
+                                eprintln!(
+                                    "Error: automation-interval-secs must be between {} and {}",
+                                    settings::MIN_AUTOMATION_INTERVAL_SECS,
+                                    settings::MAX_AUTOMATION_INTERVAL_SECS
+                                );
+                                return Err(EXIT_USAGE);
+                            }
                             s.automation_interval_secs = Some(interval);
+                            interval.to_string()
                         } else {
                             eprintln!("Error: automation-interval-secs must be a positive integer");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "active-profile-preset" => {
+                        if !s.profile_presets.iter().any(|p| p.id == *value) {
+                            eprintln!(
+                                "Error: active-profile-preset '{}' does not match any configured preset",
+                                value
+                            );
+                            return Err(EXIT_USAGE);
+                        }
                         s.active_profile_preset = Some(value.clone());
+                        value.clone()
                     }
                     _ => {
                         eprintln!("Error: unknown setting '{}'", key);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
-                }
+                };
+                settings::sanitize_settings(&mut s);
                 match settings::write_settings(&s) {
-                    Ok(_) => println!("Setting '{}' updated to '{}'", key, value),
+                    Ok(_) => println!("Setting '{}' updated to '{}'", key, applied),
                     Err(e) => {
                         eprintln!("Failed to save settings: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 }
             }
@@ -1022,7 +1175,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     .cloned()
                 else {
                     eprintln!("Error: preset '{}' not found", id);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 };
                 s.active_profile_preset = Some(preset.id.clone());
                 s.ai_profile = Some(preset.ai_profile.clone());
@@ -1036,7 +1189,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Failed to save settings: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 }
             }
@@ -1048,7 +1201,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error: cannot access OS keyring: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 };
 
@@ -1117,7 +1270,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                                             "Error: failed to write re-encrypted report: {}",
                                                             e
                                                         );
-                                                        return Err(1);
+                                                        return Err(EXIT_IO);
                                                     }
                                                     println!("Existing report re-encrypted with new key.");
                                                 }
@@ -1137,7 +1290,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Error: failed to save new key to keyring: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
@@ -1149,7 +1302,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(_) => println!("CrabNebula API Key securely saved to the OS keyring."),
                     Err(e) => {
                         eprintln!("Failed to save CrabNebula API Key: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
@@ -1164,7 +1317,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(content) => content,
                     Err(e) => {
                         eprintln!("Error: failed to read report {}: {}", report_path, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
                 let report_json = match serde_json::from_str::<serde_json::Value>(&raw) {
@@ -1186,7 +1339,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Error: failed to sync report to CrabNebula Cloud: {}", e);
-                        return Err(1);
+                        return Err(classify_auth_or_io_error(&e));
                     }
                 }
             }
@@ -1198,11 +1351,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(db) => db,
                     Err(e) => {
                         eprintln!("Failed to load CVE DB: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 }
             } else {
-                println!("No custom CVE DB provided, using empty fallback...");
+                eprintln!(
+                    "Warning: no --cve-db provided; CVE matching skipped (0 database entries)."
+                );
                 core::audit::LocalCveDatabase {
                     schema_version: 1,
                     entries: vec![],
@@ -1216,12 +1371,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 proc_info.push(core::audit::ProcessVersionInfo {
                     pid: p.pid,
                     process_name: p.name.clone(),
-                    product: p.name.clone(),      // Naive mapping
-                    version: "1.0.0".to_string(), // In a real app we'd fetch actual version
+                    product: p.name.clone(),
+                    version: "unknown".to_string(),
                 });
             }
 
-            let findings = core::audit::audit_processes_against_cves(&proc_info, &db);
+            let (findings, skipped_reqs) =
+                core::audit::audit_processes_against_cves_with_stats(&proc_info, &db);
+            if skipped_reqs > 0 {
+                eprintln!(
+                    "Warning: skipped {} invalid semver requirement(s) in CVE DB.",
+                    skipped_reqs
+                );
+            }
 
             let heartbeat = core::audit::build_security_heartbeat(
                 proc_info.len(),
@@ -1302,7 +1464,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Err(e) => {
                     eprintln!("Error: cannot access OS keyring for encryption key: {}", e);
                     eprintln!("Hint: ensure your OS keyring service is running.");
-                    return Err(1);
+                    return Err(EXIT_CRYPTO);
                 }
             };
             match core::audit::persist_encrypted_security_heartbeat(&report_path, &key, &heartbeat)
@@ -1310,56 +1472,28 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Ok(_) => println!("Encrypted report saved to: {}", report_path.display()),
                 Err(e) => {
                     eprintln!("Failed to save encrypted report: {}", e);
-                    return Err(1);
+                    return Err(EXIT_IO);
                 }
             }
         }
         Commands::Tui => {
             if let Err(e) = omnimon_tui::run() {
                 eprintln!("TUI error: {}", e);
-                return Err(1);
+                return Err(EXIT_IO);
             }
         }
         Commands::Doctor => {
-            println!("🩺 OmniMon System Health Check\n");
-
-            let os = std::env::consts::OS;
-            println!("Operating System: {}", os);
-            println!("Architecture:   {}", std::env::consts::ARCH);
-            println!("CLI Version:    {}", env!("CARGO_PKG_VERSION"));
-
-            println!("\n[Drivers & Network Capture]");
-            match os {
-                "macos" => {
-                    let pcap_exists = std::path::Path::new("/usr/lib/libpcap.dylib").exists()
-                        || std::path::Path::new("/usr/lib/libpcap.A.dylib").exists()
-                        || std::path::Path::new("/opt/homebrew/lib/libpcap.dylib").exists();
-                    if pcap_exists {
-                        println!("✅ libpcap (macOS native packet capture) found.");
-                    } else {
-                        println!(
-                            "✅ libpcap assumed available via dyld shared cache (native to macOS)."
-                        );
-                    }
+            run_doctor_with(|| {
+                let entry = keyring::Entry::new("omnimon_crabnebula", "doctor_probe")
+                    .map_err(|e| e.to_string())?;
+                entry.set_password("probe").map_err(|e| e.to_string())?;
+                let got = entry.get_password().map_err(|e| e.to_string())?;
+                let _ = entry.delete_credential();
+                if got != "probe" {
+                    return Err("keyring roundtrip mismatch".to_string());
                 }
-                "windows" => {
-                    // Placeholder for WinDivert
-                    println!("✅ WinDivert (Windows packet capture) assumed ready in deployment.");
-                }
-                "linux" => {
-                    println!("✅ eBPF (aya) support enabled.");
-                    println!("⚠️ Note: Full eBPF capture requires root (CAP_BPF/CAP_NET_ADMIN) privileges.");
-                }
-                _ => println!("⚠️ Unknown OS driver status."),
-            }
-
-            println!("\n[Security & Keyring]");
-            match keyring::Entry::new("omnimon_crabnebula", "test_ping") {
-                Ok(_) => println!("✅ Native OS Keyring access successful."),
-                Err(e) => println!("❌ Native OS Keyring error: {}", e),
-            }
-
-            println!("\nHealth check complete.");
+                Ok(())
+            })?;
         }
         Commands::Network {
             format,
@@ -1372,6 +1506,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             watch_interval_ms,
             watch_iterations,
         } => {
+            if *watch && (*watch_interval_ms == 0 || *watch_iterations == Some(0)) {
+                eprintln!(
+                    "Error: --watch-interval-ms and --watch-iterations must be greater than 0"
+                );
+                return Err(EXIT_USAGE);
+            }
             watcher::start_watcher();
             cli_startup_wait();
 
@@ -1388,7 +1528,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
 
                 let mut remaining = *watch_iterations;
                 loop {
-                    render_network_view(format, view, &connection_filter);
+                    render_network_view(format, view, &connection_filter, true)?;
                     if let Some(ref mut iterations) = remaining {
                         if *iterations == 1 {
                             break;
@@ -1401,7 +1541,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     std::thread::sleep(std::time::Duration::from_millis(*watch_interval_ms));
                 }
             } else {
-                render_network_view(format, view, &connection_filter);
+                render_network_view(format, view, &connection_filter, false)?;
             }
         }
         Commands::Rules { command } => match command {
@@ -1419,16 +1559,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     for rule in &rules {
                         println!(
                             "  {:<12}  {:<30}  {:<16}  {:>7}",
-                            if rule.id.len() > 12 {
-                                &rule.id[..12]
-                            } else {
-                                &rule.id
-                            },
-                            if rule.name.len() > 30 {
-                                &rule.name[..30]
-                            } else {
-                                &rule.name
-                            },
+                            truncate_display(&rule.id, 12),
+                            truncate_display(&rule.name, 30),
                             format!("{:?}", rule.kind),
                             if rule.enabled { "yes" } else { "no" }
                         );
@@ -1440,14 +1572,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("Error reading rules file '{}': {}", path, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
                 match rules_engine::upsert_rules_from_ai_json(&content) {
                     Ok(count) => println!("Successfully loaded {} security rules.", count),
                     Err(e) => {
                         eprintln!("Error loading rules: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 }
             }
@@ -1455,11 +1587,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Ok(true) => println!("Rule '{}' removed.", id),
                 Ok(false) => {
                     eprintln!("Rule '{}' not found.", id);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 }
                 Err(e) => {
                     eprintln!("Error removing rule: {}", e);
-                    return Err(1);
+                    return Err(EXIT_ERR);
                 }
             },
             RulesCommands::Schema => {
@@ -1475,7 +1607,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error: cannot access OS keyring: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 };
 
@@ -1486,7 +1618,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Error: failed to store signing key: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
 
@@ -1508,7 +1640,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1517,14 +1649,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(j) => j,
                     Err(e) => {
                         eprintln!("Error serializing signature: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
                 let sig_path = format!("{}.sig.json", file);
                 if let Err(e) = std::fs::write(&sig_path, &sig_json) {
                     eprintln!("Error writing signature: {}", e);
-                    return Err(1);
+                    return Err(EXIT_IO);
                 }
 
                 println!("SHA-256:   {}", sig.sha256);
@@ -1536,7 +1668,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1544,7 +1676,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("Error reading signature '{}': {}", sig, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1553,7 +1685,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("Error parsing signature JSON: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1572,7 +1704,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Verification FAILED: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
@@ -1581,7 +1713,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
                 let hash = crypto::sha256_hex(&data);
@@ -1598,14 +1730,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 let dir_path = std::path::Path::new(dir.as_str());
                 if !dir_path.is_dir() {
                     eprintln!("Error: '{}' is not a directory", dir);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 }
 
                 let entries = match std::fs::read_dir(dir_path) {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error reading directory: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1649,7 +1781,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
 
                 if artifacts.is_empty() {
                     eprintln!("No artifacts found in '{}'", dir);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 }
 
                 let date = chrono_date_today();
@@ -1660,7 +1792,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(j) => j,
                     Err(e) => {
                         eprintln!("Error serializing manifest: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1669,7 +1801,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     .unwrap_or_else(|| format!("{}/releases.json", dir));
                 if let Err(e) = std::fs::write(&output_path, &manifest_json) {
                     eprintln!("Error writing manifest: {}", e);
-                    return Err(1);
+                    return Err(EXIT_IO);
                 }
                 println!(
                     "Release manifest written to {} ({} artifacts)",
@@ -1682,7 +1814,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1690,7 +1822,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(m) => m,
                     Err(e) => {
                         eprintln!("Error parsing manifest JSON: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1698,7 +1830,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Some(k) => k.clone(),
                     None => {
                         eprintln!("Error: --pubkey is required to verify a manifest");
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1706,7 +1838,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(k) => k,
                     Err(e) => {
                         eprintln!("Error loading public key: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 };
 
@@ -1725,12 +1857,93 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Manifest verification FAILED: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
         },
     }
+    Ok(())
+}
+
+fn run_doctor_with<F>(keyring_probe: F) -> Result<(), i32>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    println!("🩺 OmniMon System Health Check\n");
+
+    let os = std::env::consts::OS;
+    println!("Operating System: {}", os);
+    println!("Architecture:   {}", std::env::consts::ARCH);
+    println!("CLI Version:    {}", env!("CARGO_PKG_VERSION"));
+
+    println!("\n[Drivers & Network Capture]");
+    match os {
+        "macos" => {
+            let pcap_exists = std::path::Path::new("/usr/lib/libpcap.dylib").exists()
+                || std::path::Path::new("/usr/lib/libpcap.A.dylib").exists()
+                || std::path::Path::new("/opt/homebrew/lib/libpcap.dylib").exists();
+            let bpf_readable = std::fs::OpenOptions::new()
+                .read(true)
+                .open("/dev/bpf0")
+                .is_ok();
+            if pcap_exists {
+                println!("✅ libpcap (macOS native packet capture) found.");
+            } else {
+                println!("⚠️ libpcap dylib not found at standard paths (relying on dyld cache).");
+            }
+            if bpf_readable {
+                println!("✅ /dev/bpf0 is readable (ChmodBPF/root active).");
+            } else {
+                println!("⚠️ /dev/bpf0 not readable by current user (packet capture requires ChmodBPF or sudo).");
+            }
+        }
+        "windows" => {
+            let windivert_present = std::path::Path::new("WinDivert.dll").exists()
+                || std::path::Path::new("C:\\Windows\\System32\\drivers\\WinDivert64.sys").exists();
+            if windivert_present {
+                println!("✅ WinDivert driver/DLL detected.");
+            } else {
+                println!(
+                    "⚠️ WinDivert driver/DLL not found in current directory or System32\\drivers."
+                );
+            }
+        }
+        "linux" => {
+            let btf_exists = std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
+            let ebpf_obj = std::env::var("OMNIMON_EBPF_OBJECT")
+                .unwrap_or_else(|_| "/opt/omnimon/tcp_udp_sendmsg.bpf.o".to_string());
+            let obj_exists = std::path::Path::new(&ebpf_obj).exists();
+            println!(
+                "{} Kernel BTF: {}",
+                if btf_exists { "✅" } else { "⚠️" },
+                if btf_exists {
+                    "available"
+                } else {
+                    "missing (/sys/kernel/btf/vmlinux)"
+                }
+            );
+            println!(
+                "{} eBPF object ({}): {}",
+                if obj_exists { "✅" } else { "⚠️" },
+                ebpf_obj,
+                if obj_exists {
+                    "found"
+                } else {
+                    "not found (falling back to /proc/net)"
+                }
+            );
+        }
+        _ => println!("⚠️ Unknown OS driver status."),
+    }
+
+    println!("\n[Security & Keyring]");
+    if let Err(e) = keyring_probe() {
+        eprintln!("❌ Native OS Keyring probe failed: {}", e);
+        return Err(EXIT_CRYPTO);
+    }
+    println!("✅ Native OS Keyring roundtrip successful.");
+    println!("\nHealth check complete.");
     Ok(())
 }
 
@@ -1741,14 +1954,14 @@ fn load_signing_key(key_file: Option<&str>) -> Result<crypto::SigningKey, i32> {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("Error reading key file '{}': {}", path, e);
-                return Err(1);
+                return Err(EXIT_IO);
             }
         };
         match crypto::import_signing_key(content.trim()) {
             Ok(k) => Ok(k),
             Err(e) => {
                 eprintln!("Error parsing signing key: {}", e);
-                Err(1)
+                Err(EXIT_CRYPTO)
             }
         }
     } else {
@@ -1757,7 +1970,7 @@ fn load_signing_key(key_file: Option<&str>) -> Result<crypto::SigningKey, i32> {
             Err(e) => {
                 eprintln!("Error: cannot access OS keyring: {}", e);
                 eprintln!("Hint: run 'omnimon release generate-keypair' first, or use --key-file");
-                return Err(1);
+                return Err(EXIT_CRYPTO);
             }
         };
         let stored = match entry.get_password() {
@@ -1765,14 +1978,14 @@ fn load_signing_key(key_file: Option<&str>) -> Result<crypto::SigningKey, i32> {
             Err(_) => {
                 eprintln!("Error: no signing key found in OS keyring.");
                 eprintln!("Run 'omnimon release generate-keypair' or provide --key-file");
-                return Err(1);
+                return Err(EXIT_NOT_FOUND);
             }
         };
         match crypto::import_signing_key(&stored) {
             Ok(k) => Ok(k),
             Err(e) => {
                 eprintln!("Error: signing key in keyring is corrupted: {}", e);
-                Err(1)
+                Err(EXIT_CRYPTO)
             }
         }
     }
@@ -1903,9 +2116,9 @@ mod tests {
     }
 
     #[test]
-    fn save_key_with_propagates_keyring_failure_as_exit_1() {
+    fn save_key_with_propagates_keyring_failure_as_exit_crypto() {
         let res = save_key_with(|_| Err("keyring locked".to_string()), "abc");
-        assert_eq!(res, Err(1));
+        assert_eq!(res, Err(EXIT_CRYPTO));
         let ok = save_key_with(|_| Ok(()), "abc");
         assert_eq!(ok, Ok(()));
     }
@@ -2007,8 +2220,15 @@ mod tests {
 
     #[test]
     fn doctor_subcommand_succeeds() {
+        hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "doctor"]);
         assert!(run_cli(cli).is_ok());
+    }
+
+    #[test]
+    fn doctor_with_broken_keyring_returns_error() {
+        let res = run_doctor_with(|| Err("keyring unavailable".to_string()));
+        assert_eq!(res, Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2026,13 +2246,13 @@ mod tests {
     #[test]
     fn kill_missing_pid_returns_error_code() {
         let cli = Cli::parse_from(["omnimon", "kill", "99999999"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_NOT_FOUND));
     }
 
     #[test]
     fn rules_remove_missing_returns_error_code() {
         let cli = Cli::parse_from(["omnimon", "rules", "remove", "no-such-rule-xyz"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_NOT_FOUND));
     }
 
     #[test]
@@ -2043,7 +2263,7 @@ mod tests {
             "load",
             "/tmp/omnimon-missing-rules-file-does-not-exist.json",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2054,7 +2274,7 @@ mod tests {
             "checksum",
             "/tmp/omnimon-missing-artifact.bin",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2069,9 +2289,9 @@ mod tests {
     #[test]
     fn security_scan_without_cve_db_succeeds() {
         let cli = Cli::parse_from(["omnimon", "security-scan"]);
-        // May fail if keyring unavailable; accept Ok or Err(1)
+        // May fail if keyring unavailable; accept Ok or Err(EXIT_CRYPTO)/Err(EXIT_IO)
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_CRYPTO) || result == Err(EXIT_IO));
     }
 
     #[test]
@@ -2084,7 +2304,7 @@ mod tests {
             "--report-path",
             "/tmp/omnimon-missing-report.enc",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2100,19 +2320,19 @@ mod tests {
             "--url",
             "https://example.com",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
     fn settings_set_invalid_key_returns_error() {
         let cli = Cli::parse_from(["omnimon", "settings", "set", "not-a-real-key", "value"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
     fn settings_use_unknown_preset_returns_error() {
         let cli = Cli::parse_from(["omnimon", "settings", "use", "no-such-preset-id"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_NOT_FOUND));
     }
 
     #[test]
@@ -2142,9 +2362,18 @@ mod tests {
         print_network_text(&state, NetworkView::Top, &filter);
         print_network_text(&state, NetworkView::Alerts, &filter);
         print_network_text(&state, NetworkView::Connections, &filter);
-        print_network_json(&state, NetworkView::Top, &filter);
-        print_network_json(&state, NetworkView::Alerts, &filter);
-        print_network_json(&state, NetworkView::Connections, &filter);
+        print_network_json(&state, NetworkView::Top, &filter, false).unwrap();
+        print_network_json(&state, NetworkView::Alerts, &filter, false).unwrap();
+        print_network_json(&state, NetworkView::Connections, &filter, false).unwrap();
+        let conn_json =
+            format_network_json(&state, NetworkView::Connections, &filter, true).unwrap();
+        assert!(
+            !conn_json.contains('\n'),
+            "watch NDJSON must stay single-line"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&conn_json).unwrap();
+        assert!(parsed.get("net_rx_bytes_per_sec").is_some());
+        assert!(parsed.get("net_tx_bytes_per_sec").is_some());
     }
 
     #[test]
@@ -2182,6 +2411,7 @@ mod tests {
 
     #[test]
     fn sync_keychain_flag_runs_without_panic() {
+        hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "--sync-keychain", "doctor"]);
         assert!(run_cli(cli).is_ok());
     }
@@ -2279,9 +2509,9 @@ mod tests {
         )
         .unwrap();
         let cli = Cli::parse_from(["omnimon", "rules", "load", path.to_str().unwrap()]);
-        // Schema may reject depending on exact rule shape; accept Ok or Err(1).
+        // Schema may reject depending on exact rule shape; accept Ok or Err(EXIT_USAGE).
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_USAGE));
         let _ = std::fs::remove_file(path);
     }
 
@@ -2299,9 +2529,37 @@ mod tests {
             assert!(run_cli(cli).is_ok(), "settings set {key}");
         }
         let bad_font = Cli::parse_from(["omnimon", "settings", "set", "font-size", "nope"]);
-        assert_eq!(run_cli(bad_font), Err(1));
+        assert_eq!(run_cli(bad_font), Err(EXIT_USAGE));
+        let zero_font = Cli::parse_from(["omnimon", "settings", "set", "font-size", "0"]);
+        assert_eq!(run_cli(zero_font), Err(EXIT_USAGE));
         let bad_idle = Cli::parse_from(["omnimon", "settings", "set", "idle-threshold", "x"]);
-        assert_eq!(run_cli(bad_idle), Err(1));
+        assert_eq!(run_cli(bad_idle), Err(EXIT_USAGE));
+        let nan_idle = Cli::parse_from(["omnimon", "settings", "set", "idle-threshold", "NaN"]);
+        assert_eq!(run_cli(nan_idle), Err(EXIT_USAGE));
+        let bad_preset = Cli::parse_from([
+            "omnimon",
+            "settings",
+            "set",
+            "active-profile-preset",
+            "nonexistent",
+        ]);
+        assert_eq!(run_cli(bad_preset), Err(EXIT_USAGE));
+    }
+
+    #[test]
+    fn truncate_display_handles_multibyte_utf8_and_finite_guard() {
+        let name = "🚀🔥ProcesoMuyLargoEspañol";
+        let truncated = truncate_display(name, 10);
+        assert_eq!(truncated.chars().count(), 10);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(finite_f32(f32::NAN), 0.0);
+        assert_eq!(finite_f32(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn network_watch_rejects_zero_iterations() {
+        let cli = Cli::parse_from(["omnimon", "network", "--watch", "--watch-iterations", "0"]);
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
@@ -2314,13 +2572,13 @@ mod tests {
             "--target",
             "all",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_CRYPTO));
     }
 
     #[test]
     fn chat_without_key_returns_error() {
         let cli = Cli::parse_from(["omnimon", "chat", "--ai", "anthropic", "hello"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2390,7 +2648,7 @@ mod tests {
             "--key-file",
             "/tmp/omnimon-definitely-missing-signing-key.b64",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
         let _ = std::fs::remove_file(artifact);
     }
 
@@ -2414,7 +2672,7 @@ mod tests {
     fn release_generate_keypair_runs() {
         let cli = Cli::parse_from(["omnimon", "release", "generate-keypair"]);
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2425,7 +2683,7 @@ mod tests {
             "--cve-db",
             "/tmp/omnimon-missing-cve-db.json",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2441,7 +2699,7 @@ mod tests {
             "--report-path",
             path.to_str().unwrap(),
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2453,9 +2711,8 @@ mod tests {
         ));
         std::fs::write(&report_path, r#"{"ok":true}"#).unwrap();
 
-        // Ensure no key is stored -> sync must return Err(1), never fake success.
+        // Ensure key fails on unreachable endpoint with EXIT_IO.
         let _ = cloud::save_cloud_key("cn_live_cli_sync_test_key");
-        // Point to an unroutable local port -> must fail with Err(1).
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -2473,7 +2730,10 @@ mod tests {
         let res = run_cli(cli);
         std::env::remove_var("OMNIMON_CN_API_BASE");
         let _ = std::fs::remove_file(&report_path);
-        assert_eq!(res, Err(1));
+        assert!(
+            matches!(res, Err(EXIT_CRYPTO) | Err(EXIT_IO)),
+            "unexpected exit code: {res:?}"
+        );
     }
 
     #[test]
@@ -2489,7 +2749,7 @@ mod tests {
             "--url",
             "https://example.com",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
@@ -2502,7 +2762,7 @@ mod tests {
             "--sig",
             "/tmp/omnimon-missing.sig.json",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2518,7 +2778,7 @@ mod tests {
             "--key-file",
             "/tmp/omnimon-missing-key.b64",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2550,7 +2810,7 @@ mod tests {
             "anthropic",
             "definitely-not-a-valid-anthropic-key",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2567,7 +2827,7 @@ mod tests {
             "https://example.com/",
         ]);
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_IO));
     }
 
     #[test]
@@ -2606,7 +2866,7 @@ mod tests {
         let filter = NetworkFilter::default();
         print_network_text(&state, NetworkView::Alerts, &filter);
         print_network_text(&state, NetworkView::Top, &filter);
-        print_network_json(&state, NetworkView::Alerts, &filter);
-        print_network_json(&state, NetworkView::Top, &filter);
+        print_network_json(&state, NetworkView::Alerts, &filter, false).unwrap();
+        print_network_json(&state, NetworkView::Top, &filter, false).unwrap();
     }
 }

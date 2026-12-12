@@ -2,7 +2,7 @@
 
 use crate::app::{ActivePanel, App, ChatMessage, ChatRole};
 use crate::ui;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use ratatui::prelude::*;
 use std::io;
 use std::path::PathBuf;
@@ -28,8 +28,21 @@ where
 
         let timeout = TICK_RATE.saturating_sub(last_tick.elapsed());
         if event::poll(timeout)? {
-            if let Event::Key(key) = event::read()? {
-                handle_key(app, key);
+            match event::read()? {
+                Event::Key(key) => handle_key(app, key),
+                Event::Mouse(mouse) => match mouse.kind {
+                    MouseEventKind::ScrollUp if app.active_panel == ActivePanel::Processes => {
+                        app.select_up();
+                    }
+                    MouseEventKind::ScrollDown if app.active_panel == ActivePanel::Processes => {
+                        app.select_down();
+                    }
+                    _ => {}
+                },
+                Event::Resize(_, _) => {
+                    // Redraw immediately at new terminal dimensions.
+                }
+                _ => {}
             }
         }
 
@@ -68,6 +81,40 @@ fn handle_key(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_process_key(app: &mut App, key: KeyEvent) {
+    if let Some(pending) = app.pending_kill.clone() {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                app.cancel_pending_kill();
+                let expected = core::killer::KillIdentity {
+                    pid: pending.pid,
+                    start_time: Some(pending.start_time),
+                    name: Some(pending.name.clone()),
+                    exe_path: pending.exe_path.as_ref().map(PathBuf::from),
+                };
+                match core::killer::kill_process_identified(expected, &[]) {
+                    Ok(_) => {
+                        app.status_message =
+                            Some(format!("Killed {} (PID {})", pending.name, pending.pid));
+                    }
+                    Err(e) => {
+                        app.status_message = Some(format!(
+                            "Failed to kill {} (PID {}): {}",
+                            pending.name, pending.pid, e
+                        ));
+                    }
+                }
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                app.cancel_pending_kill();
+                app.status_message = Some("Kill cancelled".to_string());
+            }
+            _ => {
+                app.cancel_pending_kill();
+            }
+        }
+        return;
+    }
+
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
         KeyCode::Up | KeyCode::Char('k') => app.select_up(),
@@ -80,20 +127,7 @@ fn handle_process_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('s') => app.next_sort(),
         KeyCode::Char('r') => app.toggle_sort_dir(),
-        KeyCode::Char('K') => {
-            // Kill selected process by (pid, start_time), never PID alone.
-            if let Some(proc) = app.sorted_processes.get(app.selected) {
-                if proc.pid > 1 && proc.start_time > 0 {
-                    let expected = core::killer::KillIdentity {
-                        pid: proc.pid,
-                        start_time: Some(proc.start_time),
-                        name: Some(proc.name.clone()),
-                        exe_path: proc.exe_path.as_ref().map(PathBuf::from),
-                    };
-                    let _ = core::killer::kill_process_identified(expected, &[]);
-                }
-            }
-        }
+        KeyCode::Char('K') => app.request_kill_selected(),
         _ => {}
     }
 }
@@ -212,13 +246,17 @@ pub fn poll_ai_response(app: &mut App) {
 fn resolve_ai_config() -> (core::ai::AiProvider, String, String) {
     // Prefer Ollama (local, no key required).
     if let Ok(key) = core::ai::get_api_key(core::ai::AiProvider::Ollama) {
-        return (core::ai::AiProvider::Ollama, "llama3.2".into(), key);
+        return (
+            core::ai::AiProvider::Ollama,
+            core::ai::AiProvider::Ollama.default_model().into(),
+            key,
+        );
     }
     // Then Anthropic.
     if let Ok(key) = core::ai::get_api_key(core::ai::AiProvider::Anthropic) {
         return (
             core::ai::AiProvider::Anthropic,
-            "claude-haiku-4-5-20251001".into(),
+            core::ai::AiProvider::Anthropic.default_model().into(),
             key,
         );
     }
@@ -226,7 +264,7 @@ fn resolve_ai_config() -> (core::ai::AiProvider, String, String) {
     if let Ok(key) = core::ai::get_api_key(core::ai::AiProvider::OpenRouter) {
         return (
             core::ai::AiProvider::OpenRouter,
-            "meta-llama/llama-3.2-3b-instruct:free".into(),
+            core::ai::AiProvider::OpenRouter.default_model().into(),
             key,
         );
     }
@@ -235,7 +273,7 @@ fn resolve_ai_config() -> (core::ai::AiProvider, String, String) {
     // models are reached through OpenRouter above.)
     (
         core::ai::AiProvider::Ollama,
-        "llama3.2".into(),
+        core::ai::AiProvider::Ollama.default_model().into(),
         String::new(),
     )
 }
@@ -517,7 +555,32 @@ mod tests {
             &mut app,
             KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE),
         );
+        assert!(app.pending_kill.is_none());
         assert_eq!(app.sorted_processes[1].pid, 4242);
         assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn kill_key_requires_confirmation_and_supports_cancel() {
+        let mut app = App::new();
+        app.sorted_processes = sample_processes(3);
+        app.sorted_processes[1].pid = 4242;
+        app.sorted_processes[1].start_time = 12345;
+        app.selected = 1;
+
+        // First 'K' arms pending_kill without terminating.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE),
+        );
+        assert_eq!(app.pending_kill.as_ref().map(|p| p.pid), Some(4242));
+
+        // Pressing 'n' cancels cleanly.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        );
+        assert!(app.pending_kill.is_none());
+        assert_eq!(app.status_message.as_deref(), Some("Kill cancelled"));
     }
 }

@@ -1,5 +1,6 @@
 import { writable, get } from "svelte/store";
 import { t, type LocaleCode } from "../lib/i18n";
+import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../lib/constants";
 import type { CustomThemeOverrides } from "../lib/theme";
 import type { NetworkAlertRule, ProfilePreset } from "../lib/types";
 import { setCustomThemeOverrides } from "../lib/theme";
@@ -49,8 +50,8 @@ const DEFAULT_COLUMNS: ColumnConfig = {
 };
 
 const DEFAULT_AI_CONFIG: AiProviderConfig = {
-  provider: "openrouter",
-  model: "meta-llama/llama-3.2-3b-instruct:free",
+  provider: AI_DEFAULT_PROVIDER,
+  model: AI_DEFAULT_MODEL,
 };
 
 const DEFAULT_PROFILE_PRESETS: ProfilePreset[] = [
@@ -675,7 +676,12 @@ export async function savePreferences(): Promise<void> {
     await store.set("pollIntervalMs", get(pollIntervalMs));
     await store.set("automationIntervalSecs", get(automationIntervalSecs));
     await store.set("aiCacheTtlMinutes", get(aiCacheTtlMinutes));
-    await store.set("activeProfilePreset", get(activeProfilePreset));
+    const activePresetId = get(activeProfilePreset);
+    const matchedPreset = get(profilePresets).find((p) => p.id === activePresetId);
+    const effectiveAiProfile = matchedPreset?.aiProfile ?? "general";
+
+    await store.set("activeProfilePreset", activePresetId);
+    await store.set("aiProfile", effectiveAiProfile);
     await store.set("profilePresets", get(profilePresets));
     await store.set("theme", get(theme));
     await store.set("userMode", get(userMode));

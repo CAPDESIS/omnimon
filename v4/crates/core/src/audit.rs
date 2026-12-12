@@ -72,7 +72,15 @@ pub struct SecurityHeartbeat {
 
 impl LocalCveDatabase {
     pub fn from_json_str(content: &str) -> Result<Self, String> {
-        serde_json::from_str(content).map_err(|e| format!("failed to parse CVE database JSON: {e}"))
+        let db: Self = serde_json::from_str(content)
+            .map_err(|e| format!("failed to parse CVE database JSON: {e}"))?;
+        if db.schema_version != 1 {
+            return Err(format!(
+                "unsupported CVE database schema_version: {} (expected 1)",
+                db.schema_version
+            ));
+        }
+        Ok(db)
     }
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
@@ -90,7 +98,17 @@ pub fn audit_processes_against_cves(
     processes: &[ProcessVersionInfo],
     db: &LocalCveDatabase,
 ) -> Vec<CveMatch> {
+    audit_processes_against_cves_with_stats(processes, db).0
+}
+
+/// Audits processes against `db`, returning `(matches, skipped_invalid_version_reqs)`.
+pub fn audit_processes_against_cves_with_stats(
+    processes: &[ProcessVersionInfo],
+    db: &LocalCveDatabase,
+) -> (Vec<CveMatch>, usize) {
     let mut findings = Vec::new();
+    let mut invalid_reqs = 0usize;
+    let mut counted_invalid = false;
 
     for process in processes {
         let Some(version) = parse_semver(&process.version) else {
@@ -102,11 +120,21 @@ pub fn audit_processes_against_cves(
                 continue;
             }
 
-            let affected = entry
-                .affected_version_reqs
-                .iter()
-                .filter_map(|req| VersionReq::parse(req).ok())
-                .any(|req| req.matches(&version));
+            let mut affected = false;
+            for req_str in &entry.affected_version_reqs {
+                match VersionReq::parse(req_str) {
+                    Ok(req) => {
+                        if req.matches(&version) {
+                            affected = true;
+                        }
+                    }
+                    Err(_) => {
+                        if !counted_invalid {
+                            invalid_reqs += 1;
+                        }
+                    }
+                }
+            }
 
             if affected {
                 findings.push(CveMatch {
@@ -120,9 +148,20 @@ pub fn audit_processes_against_cves(
                 });
             }
         }
+        counted_invalid = true;
     }
 
-    findings
+    if !counted_invalid {
+        for entry in &db.entries {
+            for req_str in &entry.affected_version_reqs {
+                if VersionReq::parse(req_str).is_err() {
+                    invalid_reqs += 1;
+                }
+            }
+        }
+    }
+
+    (findings, invalid_reqs)
 }
 
 fn parse_semver(raw: &str) -> Option<Version> {
@@ -200,8 +239,10 @@ pub fn persist_encrypted_security_heartbeat(
         )
     })?;
 
-    file.write_all(encoded.as_bytes())
-        .and_then(|_| file.write_all(b"\n"))
+    let mut frame = encoded.into_bytes();
+    frame.push(b'\n');
+    file.write_all(&frame)
+        .and_then(|_| file.flush())
         .map_err(|e| format!("failed to write encrypted heartbeat: {e}"))
 }
 
@@ -288,5 +329,32 @@ mod tests {
             crate::crypto::decrypt_json(&key, &encrypted).expect("decrypt heartbeat");
 
         assert_eq!(decrypted.identification.tracked_processes, 10);
+    }
+
+    #[test]
+    fn rejects_unsupported_cve_db_schema_and_counts_invalid_reqs() {
+        let bad_schema = r#"{"schema_version": 2, "entries": []}"#;
+        let err = LocalCveDatabase::from_json_str(bad_schema).unwrap_err();
+        assert!(err.contains("schema_version"));
+
+        let db = LocalCveDatabase {
+            schema_version: 1,
+            entries: vec![CveEntry {
+                cve_id: "CVE-2025-9999".to_string(),
+                product: "chrome".to_string(),
+                affected_version_reqs: vec!["not-a-semver-req".to_string(), "<130.0.0".to_string()],
+                severity: None,
+                summary: None,
+            }],
+        };
+        let procs = vec![ProcessVersionInfo {
+            pid: 1,
+            process_name: "chrome".to_string(),
+            product: "chrome".to_string(),
+            version: "120.0.0".to_string(),
+        }];
+        let (findings, invalid) = audit_processes_against_cves_with_stats(&procs, &db);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(invalid, 1);
     }
 }

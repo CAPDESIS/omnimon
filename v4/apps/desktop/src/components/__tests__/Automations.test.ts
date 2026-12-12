@@ -13,6 +13,13 @@ type AutomationRule = {
 };
 
 const mockInvoke = vi.mocked(invoke);
+const { mockConfirmAction } = vi.hoisted(() => ({
+  mockConfirmAction: vi.fn(async () => true),
+}));
+
+vi.mock("../../lib/confirm", () => ({
+  confirmAction: mockConfirmAction,
+}));
 
 describe("Automations", () => {
   let rules: AutomationRule[];
@@ -42,6 +49,8 @@ describe("Automations", () => {
     ];
 
     mockInvoke.mockReset();
+    mockConfirmAction.mockReset();
+    mockConfirmAction.mockResolvedValue(true);
     mockInvoke.mockImplementation(async (command, payload) => {
       if (command === "get_automation_rules") {
         return [...rules];
@@ -85,6 +94,34 @@ describe("Automations", () => {
       expect(mockInvoke).toHaveBeenCalledWith("remove_automation_rule", { id: "rule-1" });
       expect(screen.queryByText(/Chrome > 80 cpu for 60s -> alert/)).not.toBeInTheDocument();
       expect(screen.getByText(/node > 1024 ram for 120s -> kill/)).toBeInTheDocument();
+    });
+  });
+
+  it("pide confirmación al crear regla con action=kill y al cancelar no la guarda (#195)", async () => {
+    rules = [];
+    const { container } = render(Automations, { props: { onclose: vi.fn() } });
+
+    await waitFor(() => {
+      expect(container.querySelector(".builder")).not.toBeNull();
+    });
+
+    const patternInput = screen.getByLabelText(/Process name/i);
+    await fireEvent.input(patternInput, { target: { value: "runaway" } });
+    const actionSelect = screen.getByLabelText(/Action/i);
+    await fireEvent.change(actionSelect, { target: { value: "kill" } });
+
+    mockConfirmAction.mockResolvedValueOnce(false);
+    await fireEvent.click(container.querySelector('.builder button[data-variant="primary"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(mockConfirmAction).toHaveBeenCalledTimes(1);
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("add_automation_rule", expect.anything());
+
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    mockConfirmAction.mockResolvedValueOnce(true);
+    await fireEvent.click(container.querySelector('.builder button[data-variant="primary"]') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("add_automation_rule", expect.anything());
     });
   });
 

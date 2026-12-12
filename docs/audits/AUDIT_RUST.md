@@ -1,3 +1,5 @@
+> SUPERSEDED (2026-12-11): Historical v6.0.1/2026-03-08 audit snapshot preserved for reference. Current architecture and compliance live in root docs (`README.md`, `COMMANDS_REFERENCE.md`, `SECURITY.md`, `NIST_COMPLIANCE.md`, `CVE_REPORT.md`).
+
 # AUDIT_RUST.md — Auditoría Exhaustiva del Backend Rust
 
 **Proyecto:** OmniMon v6.0.1

@@ -98,6 +98,7 @@ const MAX_TOKENS_VALIDATION: u32 = 1;
 const VALIDATION_MODEL_ANTHROPIC: &str = "claude-haiku-4-5-20251001";
 const VALIDATION_MODEL_OPENROUTER: &str = "meta-llama/llama-3.2-3b-instruct:free";
 const VALIDATION_MODEL_GEMINI: &str = "gemini-2.0-flash";
+const DEFAULT_MODEL_OLLAMA: &str = "llama3.2";
 
 // --- Byte conversion constants ---
 const BYTES_PER_GB: f64 = 1_073_741_824.0;
@@ -143,6 +144,16 @@ impl AiProvider {
     /// Returns true if this provider requires an API key.
     pub fn requires_api_key(&self) -> bool {
         !matches!(self, AiProvider::Ollama)
+    }
+
+    /// Default model identifier for this provider.
+    pub fn default_model(&self) -> &'static str {
+        match self {
+            AiProvider::OpenRouter => VALIDATION_MODEL_OPENROUTER,
+            AiProvider::Gemini => VALIDATION_MODEL_GEMINI,
+            AiProvider::Anthropic => VALIDATION_MODEL_ANTHROPIC,
+            AiProvider::Ollama => DEFAULT_MODEL_OLLAMA,
+        }
     }
 }
 
@@ -991,13 +1002,8 @@ pub fn execute_tool_call(
             }
         }
         "add_automation_rule" => {
-            let id = args["id"].as_str().unwrap_or("").to_string();
-            let process_pattern = args["process_pattern"].as_str().unwrap_or("").to_string();
-            let metric = args["metric"].as_str().unwrap_or("cpu").to_string();
-            let threshold = args["threshold"].as_f64().unwrap_or(0.0);
-            let duration_secs = args["duration_secs"].as_u64().unwrap_or(30);
-            let action = args["action"].as_str().unwrap_or("alert").to_string();
-
+            let id = args["id"].as_str().unwrap_or("");
+            let process_pattern = args["process_pattern"].as_str().unwrap_or("");
             if id.is_empty() || process_pattern.is_empty() {
                 return tool_result(
                     "add_automation_rule",
@@ -1005,25 +1011,61 @@ pub fn execute_tool_call(
                     "tool_automation_rule_missing_fields",
                 );
             }
-
-            let rule_json = serde_json::json!([{
-                "id": id,
-                "process_pattern": process_pattern,
-                "metric": metric,
-                "threshold": threshold,
-                "duration_secs": duration_secs,
-                "action": action,
-            }]);
-
-            match crate::rules_engine::upsert_rules_from_ai_json(&rule_json.to_string()) {
-                Ok(count) => tool_result(
-                    "add_automation_rule",
-                    true,
-                    format!(
-                        "Added {} automation rule(s): {} on {} {} > {}",
-                        count, id, process_pattern, metric, threshold
-                    ),
-                ),
+            let call = RawToolCall {
+                tool: "add_automation_rule".to_string(),
+                args: args.clone(),
+                reason: String::new(),
+            };
+            match validate_tool_call(call) {
+                Ok(_) => {
+                    let metric = args["metric"].as_str().unwrap_or("cpu");
+                    let threshold = args["threshold"].as_f64().unwrap_or(0.0);
+                    let duration_secs = args["duration_secs"].as_u64().unwrap_or(30);
+                    let action = args["action"].as_str().unwrap_or("alert");
+                    let mut rules = crate::rules_engine::active_rules();
+                    rules.retain(|r| r.id != id);
+                    rules.push(crate::rules_engine::AlertRule {
+                        id: id.to_string(),
+                        name: format!(
+                            "{} {} > {} for {}s ({})",
+                            process_pattern, metric, threshold, duration_secs, action
+                        ),
+                        enabled: true,
+                        kind: crate::rules_engine::RuleKind::ProcessMemory,
+                        process_contains: Some(process_pattern.to_string()),
+                        country_code: None,
+                        destination_ip: None,
+                        destination_cidr: None,
+                        destination_port: None,
+                        protocol: None,
+                        process_memory_mb_gt: if metric == "ram" {
+                            Some(threshold.ceil().max(1.0) as u64)
+                        } else {
+                            None
+                        },
+                        mitre_technique_id: None,
+                        temporal_correlation: None,
+                    });
+                    let rule_json = serde_json::json!({
+                        "schema_version": crate::rules_engine::AI_RULES_SCHEMA_VERSION,
+                        "rules": rules,
+                    });
+                    match crate::rules_engine::upsert_rules_from_ai_json(&rule_json.to_string()) {
+                        Ok(count) => tool_result(
+                            "add_automation_rule",
+                            true,
+                            format!(
+                                "Added {} automation rule(s): {} on {} {} > {}",
+                                count, id, process_pattern, metric, threshold
+                            ),
+                        ),
+                        Err(e) => tool_result(
+                            "add_automation_rule",
+                            false,
+                            format!("tool_automation_rule_add_failed:{}", e),
+                        ),
+                    }
+                }
                 Err(e) => tool_result(
                     "add_automation_rule",
                     false,
@@ -2494,12 +2536,36 @@ mod tests {
             .details
             .contains("tool_automation_rule_missing_fields"));
 
-        let add_failure = execute_tool_call(
+        let add_valid = execute_tool_call(
             "add_automation_rule",
             &serde_json::json!({
                 "id": "ram-watch",
                 "process_pattern": "Chrome",
                 "metric": "ram",
+                "threshold": 2048,
+                "duration_secs": 30,
+                "action": "alert"
+            }),
+            &state,
+        );
+        assert!(add_valid.success);
+        assert!(add_valid.details.contains("ram-watch"));
+        assert!(
+            crate::rules_engine::active_rules()
+                .iter()
+                .any(|r| r.id == "ram-watch"
+                    && r.process_contains.as_deref() == Some("Chrome")
+                    && r.process_memory_mb_gt == Some(2048)),
+            "add_automation_rule must persist rule in rules_engine"
+        );
+        assert!(crate::rules_engine::remove_rule_by_id("ram-watch").unwrap());
+
+        let add_failure = execute_tool_call(
+            "add_automation_rule",
+            &serde_json::json!({
+                "id": "ram-watch",
+                "process_pattern": "Chrome",
+                "metric": "gpu",
                 "threshold": 2048,
                 "duration_secs": 30,
                 "action": "alert"

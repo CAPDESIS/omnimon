@@ -1,7 +1,8 @@
 //! Cross-platform network traffic capture. Utilizes native drivers (libpcap on macOS, WinDivert on Windows, eBPF on Linux) to monitor connections and correlate them with PIDs.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,6 +12,8 @@ use tokio::sync::mpsc::{self, Receiver};
 const CAPTURE_WINDOW_MS: u64 = 250;
 const MAX_CONNECTION_EVENTS: usize = 256;
 const CAPTURE_QUEUE_DEPTH: usize = 8;
+const CAPTURE_BACKOFF_MIN_MS: u64 = 15;
+const CAPTURE_BACKOFF_MAX_MS: u64 = 250;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NetworkCaptureBackend {
@@ -31,7 +34,7 @@ impl NetworkCaptureBackend {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum TransportProtocol {
     Tcp,
     Udp,
@@ -92,6 +95,7 @@ struct ProcessTrafficAcc {
 struct CollectorWindow {
     process_traffic: HashMap<u32, ProcessTrafficAcc>,
     recent_connections: Vec<ProcessConnectionEvent>,
+    pcap_packets_dropped: u64,
 }
 
 impl CollectorWindow {
@@ -103,6 +107,8 @@ impl CollectorWindow {
             target.tcp_packets = target.tcp_packets.saturating_add(acc.tcp_packets);
             target.udp_packets = target.udp_packets.saturating_add(acc.udp_packets);
         }
+
+        self.pcap_packets_dropped = self.pcap_packets_dropped.max(incoming.pcap_packets_dropped);
 
         self.recent_connections.extend(
             incoming
@@ -165,6 +171,7 @@ pub struct NetworkTelemetryEngine {
     deep_packet_inspection_active: bool,
     capture_rx: Receiver<CollectorWindow>,
     dropped_windows: Arc<AtomicU64>,
+    pcap_packets_dropped: u64,
     pending_capture: CollectorWindow,
     networks: Networks,
     prev_rx: u64,
@@ -176,6 +183,26 @@ impl Default for NetworkTelemetryEngine {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Computes the next capture loop sleep duration when the consumer queue is
+/// full, using bounded exponential-style backoff without permanently shutting
+/// down packet capture on cumulative backpressure.
+fn next_capture_sleep_ms(consecutive_drops: u32) -> u64 {
+    if consecutive_drops == 0 {
+        CAPTURE_BACKOFF_MIN_MS
+    } else {
+        let shift = consecutive_drops.min(5);
+        CAPTURE_BACKOFF_MIN_MS
+            .saturating_mul(1u64 << shift)
+            .min(CAPTURE_BACKOFF_MAX_MS)
+    }
+}
+
+/// Converts libpcap `ps_drop` and `ps_ifdrop` counters into a cumulative drop total.
+#[allow(dead_code)]
+fn pcap_stat_total_drops(ps_drop: u32, ps_ifdrop: u32) -> u64 {
+    u64::from(ps_drop).saturating_add(u64::from(ps_ifdrop))
 }
 
 impl NetworkTelemetryEngine {
@@ -199,19 +226,22 @@ impl NetworkTelemetryEngine {
         std::thread::spawn(move || {
             let mut collector = choice.collector;
             let interval = Duration::from_millis(CAPTURE_WINDOW_MS);
+            let mut consecutive_drops: u32 = 0;
             loop {
                 let window = collector.capture_window(interval);
                 match capture_tx.try_send(window) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        consecutive_drops = 0;
+                    }
                     Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                         dropped_windows_thread.fetch_add(1, Ordering::Relaxed);
+                        consecutive_drops = consecutive_drops.saturating_add(1);
                     }
                 }
-                if dropped_windows_thread.load(Ordering::Relaxed) > 10_000 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(next_capture_sleep_ms(
+                    consecutive_drops,
+                )));
             }
         });
 
@@ -221,12 +251,19 @@ impl NetworkTelemetryEngine {
             deep_packet_inspection_active,
             capture_rx,
             dropped_windows,
+            pcap_packets_dropped: 0,
             pending_capture: CollectorWindow::default(),
             networks,
             prev_rx,
             prev_tx,
             last_tick: Instant::now(),
         }
+    }
+
+    /// Returns the latest cumulative packet drop count reported by the native
+    /// packet filter (libpcap `ps_drop + ps_ifdrop`), if available.
+    pub fn capture_packets_dropped(&self) -> u64 {
+        self.pcap_packets_dropped
     }
 
     pub fn sample(&mut self) -> NetworkFlowSample {
@@ -255,6 +292,7 @@ impl NetworkTelemetryEngine {
         self.prev_tx = total_tx;
 
         let capture = std::mem::take(&mut self.pending_capture);
+        self.pcap_packets_dropped = self.pcap_packets_dropped.max(capture.pcap_packets_dropped);
         let (process_throughput, recent_connections) = capture.into_rates(interval_ms);
 
         NetworkFlowSample {
@@ -348,11 +386,169 @@ fn make_collector() -> CollectorChoice {
     }
 }
 
+/// Endpoint-aware socket attribution table so remote packets cannot hijack a
+/// local listener by port number alone and sockets bound to distinct local IPs
+/// on the same port do not overwrite one another.
+#[allow(dead_code)]
+#[derive(Debug, Default)]
+struct SocketAttributionTable {
+    connected: HashMap<(TransportProtocol, Option<IpAddr>, u16, IpAddr, u16), u32>,
+    local_endpoints: HashMap<(TransportProtocol, Option<IpAddr>, u16), u32>,
+    local_ips: HashSet<IpAddr>,
+}
+
+#[allow(dead_code)]
+impl SocketAttributionTable {
+    fn insert_socket(
+        &mut self,
+        protocol: TransportProtocol,
+        local_ip: Option<IpAddr>,
+        local_port: u16,
+        remote: Option<(IpAddr, u16)>,
+        pid: u32,
+    ) {
+        if let Some(ip) = local_ip {
+            if !ip.is_unspecified() {
+                self.local_ips.insert(ip);
+            }
+        }
+        let normalized_local = local_ip.filter(|ip| !ip.is_unspecified());
+        if let Some((remote_ip, remote_port)) = remote {
+            self.connected
+                .entry((
+                    protocol,
+                    normalized_local,
+                    local_port,
+                    remote_ip,
+                    remote_port,
+                ))
+                .or_insert(pid);
+        }
+        self.local_endpoints
+            .entry((protocol, normalized_local, local_port))
+            .or_insert(pid);
+    }
+
+    fn attribute_packet(
+        &self,
+        protocol: TransportProtocol,
+        src_ip: IpAddr,
+        src_port: u16,
+        dst_ip: IpAddr,
+        dst_port: u16,
+    ) -> Option<(u32, TrafficDirection)> {
+        // Outbound: source matches a local socket (5-tuple first, then local IP+port).
+        if let Some(&pid) = self
+            .connected
+            .get(&(protocol, Some(src_ip), src_port, dst_ip, dst_port))
+            .or_else(|| {
+                self.connected
+                    .get(&(protocol, None, src_port, dst_ip, dst_port))
+            })
+        {
+            return Some((pid, TrafficDirection::Outbound));
+        }
+
+        if let Some(&pid) = self
+            .local_endpoints
+            .get(&(protocol, Some(src_ip), src_port))
+        {
+            return Some((pid, TrafficDirection::Outbound));
+        }
+
+        if self.local_ips.contains(&src_ip) {
+            if let Some(&pid) = self.local_endpoints.get(&(protocol, None, src_port)) {
+                return Some((pid, TrafficDirection::Outbound));
+            }
+        }
+
+        // Inbound: destination matches a local socket (5-tuple first, then local IP+port,
+        // or wildcard listener when dst_ip is local or no local IPs were enumerated).
+        if let Some(&pid) = self
+            .connected
+            .get(&(protocol, Some(dst_ip), dst_port, src_ip, src_port))
+            .or_else(|| {
+                self.connected
+                    .get(&(protocol, None, dst_port, src_ip, src_port))
+            })
+        {
+            return Some((pid, TrafficDirection::Inbound));
+        }
+
+        if let Some(&pid) = self
+            .local_endpoints
+            .get(&(protocol, Some(dst_ip), dst_port))
+        {
+            return Some((pid, TrafficDirection::Inbound));
+        }
+
+        if self.local_ips.contains(&dst_ip) || self.local_ips.is_empty() {
+            if let Some(&pid) = self.local_endpoints.get(&(protocol, None, dst_port)) {
+                return Some((pid, TrafficDirection::Inbound));
+            }
+        }
+
+        None
+    }
+}
+
+#[allow(dead_code)]
+fn parse_endpoint_token(token: &str) -> Option<(Option<IpAddr>, u16)> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (host_raw, port_raw) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let (host, after) = rest.split_once("]:")?;
+        (host, after)
+    } else {
+        trimmed.rsplit_once(':')?
+    };
+    let port = port_raw.parse::<u16>().ok()?;
+    let host_clean = host_raw.trim();
+    let ip = if host_clean == "*" || host_clean == "0.0.0.0" || host_clean == "::" {
+        None
+    } else {
+        host_clean.parse::<IpAddr>().ok()
+    };
+    Some((ip, port))
+}
+
+#[allow(dead_code)]
+struct ParsedLsofSocket {
+    local_ip: Option<IpAddr>,
+    local_port: u16,
+    remote: Option<(IpAddr, u16)>,
+}
+
+#[allow(dead_code)]
+fn parse_lsof_socket_line(net_raw: &str) -> Option<ParsedLsofSocket> {
+    let trimmed = net_raw.trim();
+    if let Some((local_part, remote_part)) = trimmed.split_once("->") {
+        let (local_ip, local_port) = parse_endpoint_token(local_part)?;
+        let (remote_ip, remote_port) = parse_endpoint_token(remote_part)?;
+        let remote = remote_ip.map(|ip| (ip, remote_port));
+        Some(ParsedLsofSocket {
+            local_ip,
+            local_port,
+            remote,
+        })
+    } else {
+        let (local_ip, local_port) = parse_endpoint_token(trimmed)?;
+        Some(ParsedLsofSocket {
+            local_ip,
+            local_port,
+            remote: None,
+        })
+    }
+}
+
 #[cfg(all(target_os = "macos", feature = "network-capture"))]
 mod macos {
     use super::{
-        CollectorWindow, NativeCollector, ProcessConnectionEvent, ProcessTrafficAcc,
-        TrafficDirection, TransportProtocol,
+        parse_lsof_socket_line, pcap_stat_total_drops, CollectorWindow, NativeCollector,
+        ProcessConnectionEvent, ProcessTrafficAcc, SocketAttributionTable, TrafficDirection,
+        TransportProtocol,
     };
     use pcap::{Active, Capture, Device};
     use std::collections::HashMap;
@@ -362,7 +558,7 @@ mod macos {
     pub struct MacPcapCollector {
         cap: Option<Capture<Active>>,
         active: bool,
-        port_pid_map: HashMap<u16, u32>,
+        sockets: SocketAttributionTable,
         map_refreshed_at: Instant,
     }
 
@@ -376,6 +572,8 @@ mod macos {
             let cap = Capture::from_device(device)
                 .map_err(|e| format!("pcap from_device failed: {e}"))?
                 .promisc(false)
+                .snaplen(256)
+                .buffer_size(2 * 1024 * 1024)
                 .immediate_mode(true)
                 .timeout(100)
                 .open()
@@ -384,7 +582,7 @@ mod macos {
             Ok(Self {
                 cap: Some(cap),
                 active: true,
-                port_pid_map: HashMap::new(),
+                sockets: SocketAttributionTable::default(),
                 map_refreshed_at: Instant::now() - Duration::from_secs(10),
             })
         }
@@ -393,7 +591,7 @@ mod macos {
             if self.map_refreshed_at.elapsed() < Duration::from_secs(2) {
                 return;
             }
-            self.port_pid_map = build_port_pid_map();
+            self.sockets = build_socket_table();
             self.map_refreshed_at = Instant::now();
         }
     }
@@ -421,9 +619,26 @@ mod macos {
                     continue;
                 };
 
-                if let Some(pid) = self.port_pid_map.get(&meta.src_port) {
-                    let entry = process_traffic.entry(*pid).or_default();
-                    entry.tx_bytes = entry.tx_bytes.saturating_add(meta.total_len);
+                let (Ok(src_ip), Ok(dst_ip)) = (meta.src_ip.parse(), meta.dst_ip.parse()) else {
+                    continue;
+                };
+
+                if let Some((pid, direction)) = self.sockets.attribute_packet(
+                    meta.protocol,
+                    src_ip,
+                    meta.src_port,
+                    dst_ip,
+                    meta.dst_port,
+                ) {
+                    let entry = process_traffic.entry(pid).or_default();
+                    match direction {
+                        TrafficDirection::Outbound => {
+                            entry.tx_bytes = entry.tx_bytes.saturating_add(meta.total_len);
+                        }
+                        TrafficDirection::Inbound => {
+                            entry.rx_bytes = entry.rx_bytes.saturating_add(meta.total_len);
+                        }
+                    }
                     if meta.protocol == TransportProtocol::Tcp {
                         entry.tcp_packets = entry.tcp_packets.saturating_add(1);
                     } else {
@@ -431,30 +646,9 @@ mod macos {
                     }
 
                     recent_connections.push(ProcessConnectionEvent {
-                        pid: *pid,
+                        pid,
                         protocol: meta.protocol,
-                        direction: TrafficDirection::Outbound,
-                        src_ip: meta.src_ip.clone(),
-                        dst_ip: meta.dst_ip.clone(),
-                        src_port: meta.src_port,
-                        dst_port: meta.dst_port,
-                        bytes: meta.total_len,
-                    });
-                }
-
-                if let Some(pid) = self.port_pid_map.get(&meta.dst_port) {
-                    let entry = process_traffic.entry(*pid).or_default();
-                    entry.rx_bytes = entry.rx_bytes.saturating_add(meta.total_len);
-                    if meta.protocol == TransportProtocol::Tcp {
-                        entry.tcp_packets = entry.tcp_packets.saturating_add(1);
-                    } else {
-                        entry.udp_packets = entry.udp_packets.saturating_add(1);
-                    }
-
-                    recent_connections.push(ProcessConnectionEvent {
-                        pid: *pid,
-                        protocol: meta.protocol,
-                        direction: TrafficDirection::Inbound,
+                        direction,
                         src_ip: meta.src_ip,
                         dst_ip: meta.dst_ip,
                         src_port: meta.src_port,
@@ -468,51 +662,66 @@ mod macos {
                 }
             }
 
+            let pcap_packets_dropped = cap
+                .stats()
+                .map(|s| pcap_stat_total_drops(s.dropped, s.if_dropped))
+                .unwrap_or(0);
+
             CollectorWindow {
                 process_traffic,
                 recent_connections,
+                pcap_packets_dropped,
             }
         }
     }
 
-    fn build_port_pid_map() -> HashMap<u16, u32> {
-        let mut map = HashMap::new();
+    fn build_socket_table() -> SocketAttributionTable {
+        let mut table = SocketAttributionTable::default();
         let output = Command::new("lsof")
-            .args(["-nP", "-iTCP", "-iUDP", "-Fpn"])
+            .args(["-nP", "-iTCP", "-iUDP", "-FpnP"])
             .output();
 
         let Ok(output) = output else {
-            return map;
+            return table;
         };
         if !output.status.success() {
-            return map;
+            return table;
         }
 
         let text = String::from_utf8_lossy(&output.stdout);
         let mut current_pid: Option<u32> = None;
+        let mut current_proto = TransportProtocol::Tcp;
 
         for line in text.lines() {
             if let Some(pid_raw) = line.strip_prefix('p') {
                 current_pid = pid_raw.parse::<u32>().ok();
                 continue;
             }
+            if let Some(proto_raw) = line.strip_prefix('P') {
+                current_proto = if proto_raw.eq_ignore_ascii_case("UDP") {
+                    TransportProtocol::Udp
+                } else {
+                    TransportProtocol::Tcp
+                };
+                continue;
+            }
             if let Some(net_raw) = line.strip_prefix('n') {
                 let Some(pid) = current_pid else {
                     continue;
                 };
-                if let Some(port) = extract_port(net_raw) {
-                    map.insert(port, pid);
+                if let Some(parsed) = parse_lsof_socket_line(net_raw) {
+                    table.insert_socket(
+                        current_proto,
+                        parsed.local_ip,
+                        parsed.local_port,
+                        parsed.remote,
+                        pid,
+                    );
                 }
             }
         }
 
-        map
-    }
-
-    fn extract_port(socket_repr: &str) -> Option<u16> {
-        let normalized = socket_repr.split("->").next().unwrap_or(socket_repr).trim();
-        let port_part = normalized.rsplit(':').next()?;
-        port_part.parse::<u16>().ok()
+        table
     }
 }
 
@@ -669,6 +878,7 @@ mod linux_ebpf {
             CollectorWindow {
                 process_traffic,
                 recent_connections,
+                pcap_packets_dropped: 0,
             }
         }
     }
@@ -712,11 +922,37 @@ mod linux_ebpf {
     }
 }
 
+/// WinDivert 2.x `WINDIVERT_ADDRESS` ABI layout (80 bytes, 8-byte aligned).
+/// Pinned against WinDivert 2.2.2 headers so `WinDivertRecv` never corrupts
+/// stack memory on 64-bit Windows targets.
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WinDivertAddress {
+    timestamp: i64,
+    layer_event_flags: u64,
+    reserved3: u64,
+    union_data: [u64; 7],
+}
+
+#[allow(dead_code)]
+impl WinDivertAddress {
+    fn zeroed() -> Self {
+        Self {
+            timestamp: 0,
+            layer_event_flags: 0,
+            reserved3: 0,
+            union_data: [0; 7],
+        }
+    }
+}
+
 #[cfg(all(target_os = "windows", feature = "network-capture"))]
 mod windows_collector {
     use super::{
-        CollectorWindow, NativeCollector, ProcessConnectionEvent, ProcessTrafficAcc,
-        TrafficDirection, TransportProtocol,
+        parse_endpoint_token, CollectorWindow, NativeCollector, ProcessConnectionEvent,
+        ProcessTrafficAcc, SocketAttributionTable, TrafficDirection, TransportProtocol,
+        WinDivertAddress,
     };
     use std::collections::HashMap;
     use std::process::Command;
@@ -724,11 +960,7 @@ mod windows_collector {
 
     type Handle = isize;
 
-    #[repr(C)]
-    struct WinDivertAddress {
-        _raw: [u8; 64],
-    }
-
+    // Pinned to WinDivert 2.x ABI (`WinDivertRecv(handle, pPacket, packetLen, pRecvLen, pAddr)`).
     #[link(name = "WinDivert")]
     extern "system" {
         fn WinDivertOpen(filter: *const i8, layer: u32, priority: i16, flags: u64) -> Handle;
@@ -736,15 +968,15 @@ mod windows_collector {
             handle: Handle,
             packet: *mut core::ffi::c_void,
             packet_len: u32,
-            addr: *mut WinDivertAddress,
             read_len: *mut u32,
+            addr: *mut WinDivertAddress,
         ) -> i32;
         fn WinDivertClose(handle: Handle) -> i32;
     }
 
     pub struct WinDivertCollector {
         handle: Option<Handle>,
-        port_pid_map: HashMap<u16, u32>,
+        sockets: SocketAttributionTable,
         map_refreshed_at: Instant,
     }
 
@@ -760,7 +992,7 @@ mod windows_collector {
             }
             Ok(Self {
                 handle: Some(handle),
-                port_pid_map: HashMap::new(),
+                sockets: SocketAttributionTable::default(),
                 map_refreshed_at: Instant::now() - Duration::from_secs(10),
             })
         }
@@ -769,7 +1001,7 @@ mod windows_collector {
             if self.map_refreshed_at.elapsed() < Duration::from_secs(2) {
                 return;
             }
-            self.port_pid_map = build_port_pid_map();
+            self.sockets = build_socket_table();
             self.map_refreshed_at = Instant::now();
         }
     }
@@ -787,20 +1019,20 @@ mod windows_collector {
             self.maybe_refresh_socket_map();
             let started = Instant::now();
             let mut buf = [0u8; 2000];
-            let mut addr = WinDivertAddress { _raw: [0; 64] };
+            let mut addr = WinDivertAddress::zeroed();
             let mut read_len: u32 = 0;
             let mut process_traffic: HashMap<u32, ProcessTrafficAcc> = HashMap::new();
             let mut recent_connections = Vec::new();
 
             while started.elapsed() < interval {
-                // SAFETY: Buffer and output pointers are valid for the call duration.
+                // SAFETY: Buffer and output pointers are valid for the call duration (WinDivert 2.x arg order).
                 let ok = unsafe {
                     WinDivertRecv(
                         handle,
                         buf.as_mut_ptr().cast(),
                         buf.len() as u32,
-                        &mut addr,
                         &mut read_len,
+                        &mut addr,
                     )
                 };
                 if ok == 0 || read_len == 0 {
@@ -812,9 +1044,26 @@ mod windows_collector {
                     continue;
                 };
 
-                if let Some(pid) = self.port_pid_map.get(&meta.src_port) {
-                    let entry = process_traffic.entry(*pid).or_default();
-                    entry.tx_bytes = entry.tx_bytes.saturating_add(meta.total_len);
+                let (Ok(src_ip), Ok(dst_ip)) = (meta.src_ip.parse(), meta.dst_ip.parse()) else {
+                    continue;
+                };
+
+                if let Some((pid, direction)) = self.sockets.attribute_packet(
+                    meta.protocol,
+                    src_ip,
+                    meta.src_port,
+                    dst_ip,
+                    meta.dst_port,
+                ) {
+                    let entry = process_traffic.entry(pid).or_default();
+                    match direction {
+                        TrafficDirection::Outbound => {
+                            entry.tx_bytes = entry.tx_bytes.saturating_add(meta.total_len);
+                        }
+                        TrafficDirection::Inbound => {
+                            entry.rx_bytes = entry.rx_bytes.saturating_add(meta.total_len);
+                        }
+                    }
                     if meta.protocol == TransportProtocol::Tcp {
                         entry.tcp_packets = entry.tcp_packets.saturating_add(1);
                     } else {
@@ -822,9 +1071,9 @@ mod windows_collector {
                     }
 
                     recent_connections.push(ProcessConnectionEvent {
-                        pid: *pid,
+                        pid,
                         protocol: meta.protocol,
-                        direction: TrafficDirection::Outbound,
+                        direction,
                         src_ip: meta.src_ip,
                         dst_ip: meta.dst_ip,
                         src_port: meta.src_port,
@@ -841,6 +1090,7 @@ mod windows_collector {
             CollectorWindow {
                 process_traffic,
                 recent_connections,
+                pcap_packets_dropped: 0,
             }
         }
     }
@@ -854,12 +1104,15 @@ mod windows_collector {
         }
     }
 
-    fn build_port_pid_map() -> HashMap<u16, u32> {
+    fn build_socket_table() -> SocketAttributionTable {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-        let mut map = HashMap::new();
-        for command in [["-ano", "-p", "tcp"], ["-ano", "-p", "udp"]] {
+        let mut table = SocketAttributionTable::default();
+        for (proto, command) in [
+            (TransportProtocol::Tcp, ["-ano", "-p", "tcp"]),
+            (TransportProtocol::Udp, ["-ano", "-p", "udp"]),
+        ] {
             let output = Command::new("netstat")
                 .args(command)
                 .creation_flags(CREATE_NO_WINDOW)
@@ -873,19 +1126,19 @@ mod windows_collector {
                 if cols.len() < 4 {
                     continue;
                 }
-                let local = cols[1];
-                let pid_col = cols.last().copied().unwrap_or_default();
-                let Some(port) = local.rsplit(':').next().and_then(|p| p.parse::<u16>().ok())
-                else {
+                let Some((local_ip, local_port)) = parse_endpoint_token(cols[1]) else {
                     continue;
                 };
+                let remote = parse_endpoint_token(cols[2])
+                    .and_then(|(ip, port)| ip.map(|addr| (addr, port)));
+                let pid_col = cols.last().copied().unwrap_or_default();
                 let Some(pid) = pid_col.parse::<u32>().ok() else {
                     continue;
                 };
-                map.insert(port, pid);
+                table.insert_socket(proto, local_ip, local_port, remote, pid);
             }
         }
-        map
+        table
     }
 }
 
@@ -929,8 +1182,24 @@ fn parse_ipv4_transport_inner(frame: &[u8], ip_offset: usize) -> Option<ParsedTr
     }
 
     let ihl = usize::from(frame[ip_offset] & 0x0F) * 4;
+    if ihl < 20 {
+        return None;
+    }
+
     let proto = frame[ip_offset + 9];
-    let total_len = u16::from_be_bytes([frame[ip_offset + 2], frame[ip_offset + 3]]) as u64;
+    let declared_total_len = usize::from(u16::from_be_bytes([
+        frame[ip_offset + 2],
+        frame[ip_offset + 3],
+    ]));
+    let available_ip_bytes = frame.len().saturating_sub(ip_offset);
+    if declared_total_len < ihl + 4 {
+        return None;
+    }
+    let bounded_len = declared_total_len.min(available_ip_bytes);
+    if bounded_len < ihl + 4 {
+        return None;
+    }
+
     let transport_offset = ip_offset + ihl;
     if frame.len() < transport_offset + 4 {
         return None;
@@ -965,7 +1234,7 @@ fn parse_ipv4_transport_inner(frame: &[u8], ip_offset: usize) -> Option<ParsedTr
         dst_ip,
         src_port,
         dst_port,
-        total_len,
+        total_len: bounded_len as u64,
     })
 }
 
@@ -1165,5 +1434,87 @@ mod tests {
         assert_eq!(prev_tcp[&200], 3000);
         assert_eq!(prev_udp.len(), 1);
         assert_eq!(prev_udp[&100], 2000);
+    }
+
+    #[test]
+    fn parse_ipv4_rejects_invalid_ihl_and_bounds_total_len() {
+        // IHL=0 with proto=6 and bytes looking like dst_port=443 at ip_offset+2..4 must be rejected.
+        let mut bad_ihl = vec![0u8; 40];
+        bad_ihl[12] = 0x08;
+        bad_ihl[13] = 0x00;
+        bad_ihl[14] = 0x40; // version=4, IHL=0
+        bad_ihl[16..18].copy_from_slice(&443u16.to_be_bytes());
+        bad_ihl[23] = 6;
+        assert!(parse_ipv4_transport(&bad_ihl).is_none());
+
+        // Declared total_len=65535 on a 38-byte frame (24 IP+TCP bytes) must be clamped.
+        let mut oversized = vec![0u8; 38];
+        oversized[12] = 0x08;
+        oversized[13] = 0x00;
+        oversized[14] = 0x45;
+        oversized[16..18].copy_from_slice(&u16::MAX.to_be_bytes());
+        oversized[23] = 6;
+        oversized[26..30].copy_from_slice(&[10, 0, 0, 2]);
+        oversized[30..34].copy_from_slice(&[8, 8, 8, 8]);
+        oversized[34..36].copy_from_slice(&50000u16.to_be_bytes());
+        oversized[36..38].copy_from_slice(&443u16.to_be_bytes());
+        let parsed = parse_ipv4_transport(&oversized).expect("clamped frame parses");
+        assert_eq!(parsed.total_len, 24);
+    }
+
+    #[test]
+    fn socket_attribution_prevents_remote_port_spoofing_and_multi_ip_collisions() {
+        let mut table = SocketAttributionTable::default();
+        let local_dns: IpAddr = "10.0.0.5".parse().unwrap();
+        let other_local: IpAddr = "127.0.0.1".parse().unwrap();
+        let remote_dns: IpAddr = "8.8.8.8".parse().unwrap();
+
+        // Local listener on port 53 (PID 111) and two distinct local IPs on port 8080.
+        table.insert_socket(TransportProtocol::Udp, None, 53, None, 111);
+        table.insert_socket(TransportProtocol::Tcp, Some(local_dns), 8080, None, 222);
+        table.insert_socket(TransportProtocol::Tcp, Some(other_local), 8080, None, 333);
+
+        // Remote packet with src_port=53 from 8.8.8.8 must NOT credit local listener PID 111.
+        assert!(table
+            .attribute_packet(TransportProtocol::Udp, remote_dns, 53, local_dns, 55555)
+            .is_none());
+
+        // Distinct local IPs on same port 8080 resolve to their own PIDs.
+        let out_a = table
+            .attribute_packet(TransportProtocol::Tcp, local_dns, 8080, remote_dns, 40000)
+            .expect("local_dns attribution");
+        assert_eq!(out_a, (222, TrafficDirection::Outbound));
+
+        let out_b = table
+            .attribute_packet(TransportProtocol::Tcp, other_local, 8080, remote_dns, 40001)
+            .expect("other_local attribution");
+        assert_eq!(out_b, (333, TrafficDirection::Outbound));
+    }
+
+    #[test]
+    fn windivert_address_layout_matches_v2_abi() {
+        assert!(std::mem::size_of::<WinDivertAddress>() >= 80);
+        assert_eq!(std::mem::align_of::<WinDivertAddress>(), 8);
+        assert_eq!(std::mem::offset_of!(WinDivertAddress, reserved3), 16);
+    }
+
+    #[test]
+    fn capture_backoff_and_pcap_drop_accounting() {
+        assert_eq!(next_capture_sleep_ms(0), CAPTURE_BACKOFF_MIN_MS);
+        assert_eq!(next_capture_sleep_ms(1), 30);
+        assert_eq!(next_capture_sleep_ms(4), 240);
+        assert_eq!(next_capture_sleep_ms(20), CAPTURE_BACKOFF_MAX_MS);
+        assert_eq!(pcap_stat_total_drops(12, 3), 15);
+        assert_eq!(
+            pcap_stat_total_drops(u32::MAX, u32::MAX),
+            2 * u64::from(u32::MAX)
+        );
+
+        let mut base = CollectorWindow::default();
+        base.merge_from(CollectorWindow {
+            pcap_packets_dropped: 42,
+            ..Default::default()
+        });
+        assert_eq!(base.pcap_packets_dropped, 42);
     }
 }
