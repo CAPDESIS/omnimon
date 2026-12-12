@@ -5,6 +5,7 @@
   import Button from "./Button.svelte";
   import { Settings } from "lucide-svelte";
   import { t } from "../lib/i18n";
+  import { confirmAction } from "../lib/confirm";
 
   interface Props {
     onclose: () => void;
@@ -45,9 +46,17 @@
 
   async function addRule() {
     if (busyLock || busy) return;
-    if (!process_pattern.trim()) {
+    const trimmedPattern = process_pattern.trim();
+    if (!trimmedPattern) {
       error = t("automations.ruleMissingFields");
       return;
+    }
+    if (action === "kill") {
+      const confirmed = await confirmAction(
+        `${t("automations.killProcess")}: ${t("automations.ruleDescription", { process: trimmedPattern, threshold, metric, duration: duration_secs, action })}`,
+        [{ label: trimmedPattern, detail: `${metric} > ${threshold} (${duration_secs}s)` }],
+      );
+      if (!confirmed) return;
     }
     busyLock = true;
     busy = true;
@@ -55,7 +64,7 @@
     try {
       const rule: AutomationRule = {
         id: crypto.randomUUID(),
-        process_pattern,
+        process_pattern: trimmedPattern,
         metric,
         threshold,
         duration_secs,
@@ -73,6 +82,25 @@
 
   async function removeRule(id: string) {
     if (busyLock || busy) return;
+    const target = rules.find((rule) => rule.id === id);
+    const confirmed = await confirmAction(
+      `${t("automations.delete")}?`,
+      target
+        ? [
+            {
+              label: target.process_pattern,
+              detail: t("automations.ruleDescription", {
+                process: target.process_pattern,
+                threshold: target.threshold,
+                metric: target.metric,
+                duration: target.duration_secs,
+                action: target.action,
+              }),
+            },
+          ]
+        : [],
+    );
+    if (!confirmed) return;
     busyLock = true;
     busy = true;
     error = null;
@@ -117,13 +145,29 @@
       {:else}
         <div class="builder">
           <input class="auto-input" type="text" maxlength="256" bind:value={process_pattern} placeholder={t("automations.processNameRegex")} aria-label={t("automations.processNameRegex")} disabled={busy} />
-          <select class="auto-select" bind:value={metric} disabled={busy} aria-label={t("automations.metricLabel")}>
+          <select
+            class="auto-select"
+            value={metric}
+            onchange={(event) => {
+              metric = (event.currentTarget as HTMLSelectElement).value;
+            }}
+            disabled={busy}
+            aria-label={t("automations.metricLabel")}
+          >
             <option value="ram">{t("automations.ramMb")}</option>
             <option value="cpu">{t("automations.cpuPct")}</option>
           </select>
           <input class="auto-input" type="number" bind:value={threshold} placeholder={t("automations.threshold")} aria-label={t("automations.threshold")} disabled={busy} />
           <input class="auto-input" type="number" min="1" max="86400" bind:value={duration_secs} placeholder={t("automations.durationSeconds")} aria-label={t("automations.durationSeconds")} disabled={busy} />
-          <select class="auto-select" bind:value={action} disabled={busy} aria-label={t("automations.actionLabel")}>
+          <select
+            class="auto-select"
+            value={action}
+            onchange={(event) => {
+              action = (event.currentTarget as HTMLSelectElement).value;
+            }}
+            disabled={busy}
+            aria-label={t("automations.actionLabel")}
+          >
             <option value="alert">{t("automations.alert")}</option>
             <option value="kill">{t("automations.killProcess")}</option>
           </select>

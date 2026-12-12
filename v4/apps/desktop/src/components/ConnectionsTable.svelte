@@ -114,7 +114,7 @@
           <td>{formatProtocolLabel(conn.protocol)}</td>
           <td>{conn.local_address}:{conn.local_port}</td>
           <td>{conn.remote_address}:{conn.remote_port}</td>
-          <td>{conn.remote_hostname}</td>
+          <td>{conn.remote_hostname || conn.remote_address}</td>
           <td class={getSpeedColor(conn.bytes_per_sec_up)}>{formatSpeed(conn.bytes_per_sec_up)}</td>
           <td class={getSpeedColor(conn.bytes_per_sec_down)}>{formatSpeed(conn.bytes_per_sec_down)}</td>
           <td>{formatConnectionState(conn.state)}</td>

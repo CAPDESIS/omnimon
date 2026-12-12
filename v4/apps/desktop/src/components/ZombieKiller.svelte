@@ -7,6 +7,7 @@
   import { Skull } from "lucide-svelte";
   import { t } from "../lib/i18n";
   import { confirmAction } from "../lib/confirm";
+  import { toast } from "../stores/toasts";
 
   interface Props {
     onclose: () => void;
@@ -138,15 +139,22 @@
 
   async function handleKillOne(zombie: ZombieCandidate) {
     if (killingAllLock || killingPidLocks.has(zombie.pid)) return;
-    if (!(await confirmAction(t("processes.confirmKillSingle", { name: zombie.name, pid: zombie.pid })))) return;
+    const confirmed = await confirmAction(
+      t("processes.confirmKillSingle", { name: zombie.name, pid: zombie.pid }),
+      [{ label: zombie.name, detail: `PID ${zombie.pid}` }],
+    );
+    if (!confirmed) return;
     killingPidLocks.add(zombie.pid);
     killingPids = [...killingPids, zombie.pid];
     error = null;
     try {
       await invoke("kill_zombie", { pid: zombie.pid, startTime: zombie.startTime });
       zombies = zombies.filter((z) => !(z.pid === zombie.pid && z.startTime === zombie.startTime));
+      toast.info(t("zombieKiller.title"), t("processes.killedProcess", { name: zombie.name, pid: zombie.pid }));
     } catch (e) {
-      error = t("zombieKiller.errorKillOne", { pid: zombie.pid, error: String(e) });
+      const msg = t("zombieKiller.errorKillOne", { pid: zombie.pid, error: String(e) });
+      error = msg;
+      toast.error(t("processes.killErrorTitle"), msg);
     } finally {
       killingPidLocks.delete(zombie.pid);
       killingPids = killingPids.filter((pid) => pid !== zombie.pid);
@@ -155,18 +163,50 @@
 
   async function handleKillAll() {
     if (zombies.length === 0 || killingAllLock) return;
-    if (!(await confirmAction(t("processes.confirmKillSelected", { count: zombies.length })))) return;
+    const confirmed = await confirmAction(
+      t("processes.confirmKillSelected", { count: zombies.length }),
+      zombies.map((z) => ({ label: z.name, detail: `PID ${z.pid}` })),
+    );
+    if (!confirmed) return;
     killingAllLock = true;
     killingAll = true;
     error = null;
     try {
-      await invoke("kill_all_zombies");
-      zombies = [];
+      const results = await invoke<Array<{ pid: number; killed?: boolean }> | null>("kill_all_zombies");
+      const killedPids = new Set(
+        (results ?? []).filter((r) => r.killed !== false).map((r) => r.pid),
+      );
+      const beforeCount = zombies.length;
+      zombies = zombies.filter((z) => !killedPids.has(z.pid));
+      if (zombies.length > 0) {
+        const msg = t("zombieKiller.errorKillAll", {
+          error: `${killedPids.size}/${beforeCount}`,
+        });
+        error = msg;
+        toast.error(t("processes.killErrorTitle"), msg);
+      } else {
+        toast.info(t("zombieKiller.title"), t("zombieKiller.killAll"));
+      }
     } catch (e) {
-      error = t("zombieKiller.errorKillAll", { error: String(e) });
+      const msg = t("zombieKiller.errorKillAll", { error: String(e) });
+      error = msg;
+      toast.error(t("processes.killErrorTitle"), msg);
     } finally {
       killingAllLock = false;
       killingAll = false;
+    }
+  }
+
+  async function handleAutoKillChange(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    if (!input.checked) {
+      config.autoKill = false;
+      return;
+    }
+    input.checked = false;
+    const confirmed = await confirmAction(t("zombieKiller.autoKill"));
+    if (confirmed) {
+      config.autoKill = true;
     }
   }
 
@@ -261,7 +301,7 @@
               <span>{t("zombieKiller.enabled")}</span>
             </label>
             <label class="zk-toggle">
-              <input type="checkbox" bind:checked={config.autoKill} />
+              <input type="checkbox" checked={config.autoKill} onchange={handleAutoKillChange} />
               <span>{t("zombieKiller.autoKill")}</span>
             </label>
           </div>
