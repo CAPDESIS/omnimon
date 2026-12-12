@@ -328,6 +328,12 @@ enum NetworkView {
     Top,
 }
 
+const EXIT_ERR: i32 = 1;
+const EXIT_USAGE: i32 = 2;
+const EXIT_NOT_FOUND: i32 = 3;
+const EXIT_IO: i32 = 4;
+const EXIT_CRYPTO: i32 = 5;
+
 impl AiProvider {
     fn to_core_provider(&self) -> core_ai::AiProvider {
         match self {
@@ -338,19 +344,32 @@ impl AiProvider {
     }
 
     fn display_name(&self) -> &'static str {
-        match self {
-            AiProvider::Anthropic => "Anthropic",
-            AiProvider::Openrouter => "OpenRouter",
-            AiProvider::Gemini => "Gemini",
-        }
+        self.to_core_provider().display_name()
     }
 
     fn default_model(&self) -> &'static str {
-        match self {
-            AiProvider::Anthropic => "claude-haiku-4-5-20251001",
-            AiProvider::Openrouter => "meta-llama/llama-3.2-3b-instruct:free",
-            AiProvider::Gemini => "gemini-2.0-flash",
-        }
+        self.to_core_provider().default_model()
+    }
+}
+
+fn truncate_display(s: &str, max_chars: usize) -> String {
+    let char_count = s.chars().count();
+    if char_count <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 1 {
+        return s.chars().take(max_chars).collect();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+fn finite_f32(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
     }
 }
 
@@ -539,7 +558,10 @@ fn print_network_json(state: &watcher::SystemState, view: NetworkView, filter: &
 
     println!(
         "{}",
-        serde_json::to_string_pretty(&output).unwrap_or_default()
+        serde_json::to_string_pretty(&output).unwrap_or_else(|e| {
+            eprintln!("Error serializing network JSON: {e}");
+            "{}".to_string()
+        })
     );
 }
 
@@ -613,12 +635,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                 "grouped_name": p.grouped_display_name,
                                 "process_count": p.process_count,
                                 "memory_bytes": p.memory_bytes,
-                                "cpu_usage_percent": p.cpu_usage_percent,
+                                "cpu_usage_percent": finite_f32(p.cpu_usage_percent),
                                 "disk_read_bytes": p.disk_read_bytes,
                                 "disk_write_bytes": p.disk_write_bytes,
                                 "net_rx_bytes_per_sec": p.net_rx_bytes_per_sec,
                                 "net_tx_bytes_per_sec": p.net_tx_bytes_per_sec,
-                                "energy_impact_score": p.energy_impact_score,
+                                "energy_impact_score": p.energy_impact_score.map(finite_f32),
                                 "bundle_id": p.bundle_id,
                                 "exe_path": p.exe_path
                             })
@@ -636,12 +658,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                 "identity_type": group.identity_type,
                                 "process_count": group.process_count,
                                 "memory_bytes": group.total_memory_bytes,
-                                "cpu_usage_percent": group.total_cpu_usage_percent,
+                                "cpu_usage_percent": finite_f32(group.total_cpu_usage_percent),
                                 "disk_read_bytes": group.total_disk_read_bytes,
                                 "disk_write_bytes": group.total_disk_write_bytes,
                                 "net_rx_bytes_per_sec": group.total_net_rx_bytes_per_sec,
                                 "net_tx_bytes_per_sec": group.total_net_tx_bytes_per_sec,
-                                "energy_impact_score": group.energy_impact_score,
+                                "energy_impact_score": group.energy_impact_score.map(finite_f32),
                                 "pids": group.pids
                             })
                         })
@@ -654,16 +676,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         "free_memory_bytes": snapshot.free_memory_bytes,
                         "free_percent": snapshot.free_percent,
                         "swap_used_mb": snapshot.swap_used_mb,
-                        "cpu_usage_percent": snapshot.cpu_usage_percent,
+                        "cpu_usage_percent": finite_f32(snapshot.cpu_usage_percent),
                         "net_rx_bytes_per_sec": snapshot.net_rx_bytes_per_sec,
                         "net_tx_bytes_per_sec": snapshot.net_tx_bytes_per_sec,
                         "top_processes": procs_json,
                         "grouped_processes": grouped_json
                     });
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&output).unwrap_or_default()
-                    );
+                    match serde_json::to_string_pretty(&output) {
+                        Ok(json) => println!("{json}"),
+                        Err(e) => {
+                            eprintln!("Error serializing status JSON: {e}");
+                            return Err(EXIT_ERR);
+                        }
+                    }
                 }
                 Format::Text => {
                     println!("omnimon status: running");
@@ -675,7 +700,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         100.0 - snapshot.free_percent as f64
                     );
                     println!("  Swap:   {} MB used", snapshot.swap_used_mb);
-                    println!("  CPU:    {:.1}%", snapshot.cpu_usage_percent);
+                    println!("  CPU:    {:.1}%", finite_f32(snapshot.cpu_usage_percent));
                     println!(
                         "  Net:    rx {} /s  tx {} /s",
                         format_bytes(snapshot.net_rx_bytes_per_sec),
@@ -694,15 +719,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             .saturating_add(p.total_net_tx_bytes_per_sec);
                         println!(
                             "  {:<18}  {:>5}  {:>10}  {:>8}  {:>8}",
-                            if p.display_name.len() > 18 {
-                                &p.display_name[..18]
-                            } else {
-                                &p.display_name
-                            },
+                            truncate_display(&p.display_name, 18),
                             p.process_count,
                             format_bytes(p.total_memory_bytes),
                             format_bytes(net_total),
-                            format!("{:.1}", p.energy_impact_score.unwrap_or_default())
+                            format!(
+                                "{:.1}",
+                                finite_f32(p.energy_impact_score.unwrap_or_default())
+                            )
                         );
                     }
                     println!();
@@ -719,14 +743,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         println!(
                             "  {:>6}  {:<26}  {:>10}  {:>8}  {:>8}",
                             p.pid,
-                            if p.name.len() > 26 {
-                                &p.name[..26]
-                            } else {
-                                &p.name
-                            },
+                            truncate_display(&p.name, 26),
                             format_bytes(p.memory_bytes),
                             format_bytes(net_total),
-                            format!("{:.1}", p.energy_impact_score.unwrap_or_default())
+                            format!(
+                                "{:.1}",
+                                finite_f32(p.energy_impact_score.unwrap_or_default())
+                            )
                         );
                     }
                 }
@@ -831,7 +854,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(k) => k,
                     Err(e) => {
                         eprintln!("Invalid browser '{}': {}", browser, e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
                 let tab = BrowserTab {
@@ -853,7 +876,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(k) => k,
                     Err(e) => {
                         eprintln!("Invalid browser '{}': {}", browser, e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
                 let tab = BrowserTab {
@@ -939,23 +962,59 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             }
             SettingsCommands::Set { key, value } => {
                 let mut s = settings::read_settings();
-                match key.as_str() {
-                    "theme" => s.theme = Some(value.clone()),
+                let applied = match key.as_str() {
+                    "theme" => {
+                        if !matches!(
+                            value.as_str(),
+                            "auto" | "light" | "dark" | "cyberpunk" | "custom"
+                        ) {
+                            eprintln!(
+                                "Error: theme must be one of auto|light|dark|cyberpunk|custom"
+                            );
+                            return Err(EXIT_USAGE);
+                        }
+                        s.theme = Some(value.clone());
+                        value.clone()
+                    }
                     "font-size" => {
                         if let Ok(fs) = value.parse::<u32>() {
+                            if !(8..=48).contains(&fs) {
+                                eprintln!("Error: font-size must be between 8 and 48");
+                                return Err(EXIT_USAGE);
+                            }
                             s.font_size = Some(fs);
+                            fs.to_string()
                         } else {
                             eprintln!("Error: font-size must be an integer");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
-                    "locale" => s.locale = Some(value.clone()),
+                    "locale" => {
+                        if !matches!(value.as_str(), "auto" | "en" | "es") {
+                            eprintln!("Error: locale must be one of auto|en|es");
+                            return Err(EXIT_USAGE);
+                        }
+                        s.locale = Some(value.clone());
+                        value.clone()
+                    }
                     "idle-threshold" => {
                         if let Ok(thresh) = value.parse::<f64>() {
+                            if !thresh.is_finite()
+                                || !(settings::MIN_IDLE_THRESHOLD..=settings::MAX_IDLE_THRESHOLD)
+                                    .contains(&thresh)
+                            {
+                                eprintln!(
+                                    "Error: idle-threshold must be finite and between {} and {}",
+                                    settings::MIN_IDLE_THRESHOLD,
+                                    settings::MAX_IDLE_THRESHOLD
+                                );
+                                return Err(EXIT_USAGE);
+                            }
                             s.idle_threshold = Some(thresh);
+                            thresh.to_string()
                         } else {
                             eprintln!("Error: idle-threshold must be a number");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "ai-profile" => {
@@ -964,42 +1023,75 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             "general" | "developer" | "gaming" | "battery"
                         ) {
                             s.ai_profile = Some(value.clone());
+                            value.clone()
                         } else {
                             eprintln!(
                                 "Error: ai-profile must be one of general|developer|gaming|battery"
                             );
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "poll-interval-ms" => {
                         if let Ok(interval) = value.parse::<u64>() {
+                            if !(settings::MIN_POLL_INTERVAL_MS..=settings::MAX_POLL_INTERVAL_MS)
+                                .contains(&interval)
+                            {
+                                eprintln!(
+                                    "Error: poll-interval-ms must be between {} and {}",
+                                    settings::MIN_POLL_INTERVAL_MS,
+                                    settings::MAX_POLL_INTERVAL_MS
+                                );
+                                return Err(EXIT_USAGE);
+                            }
                             s.poll_interval_ms = Some(interval);
+                            interval.to_string()
                         } else {
                             eprintln!("Error: poll-interval-ms must be a positive integer");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "automation-interval-secs" => {
                         if let Ok(interval) = value.parse::<u64>() {
+                            if !(settings::MIN_AUTOMATION_INTERVAL_SECS
+                                ..=settings::MAX_AUTOMATION_INTERVAL_SECS)
+                                .contains(&interval)
+                            {
+                                eprintln!(
+                                    "Error: automation-interval-secs must be between {} and {}",
+                                    settings::MIN_AUTOMATION_INTERVAL_SECS,
+                                    settings::MAX_AUTOMATION_INTERVAL_SECS
+                                );
+                                return Err(EXIT_USAGE);
+                            }
                             s.automation_interval_secs = Some(interval);
+                            interval.to_string()
                         } else {
                             eprintln!("Error: automation-interval-secs must be a positive integer");
-                            return Err(1);
+                            return Err(EXIT_USAGE);
                         }
                     }
                     "active-profile-preset" => {
+                        if !s.profile_presets.iter().any(|p| p.id == *value) {
+                            eprintln!(
+                                "Error: active-profile-preset '{}' does not match any configured preset",
+                                value
+                            );
+                            return Err(EXIT_USAGE);
+                        }
                         s.active_profile_preset = Some(value.clone());
+                        value.clone()
                     }
                     _ => {
                         eprintln!("Error: unknown setting '{}'", key);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
-                }
+                };
+                settings::sanitize_settings(&mut s);
                 match settings::write_settings(&s) {
-                    Ok(_) => println!("Setting '{}' updated to '{}'", key, value),
+                    Ok(_) => println!("Setting '{}' updated to '{}'", key, applied),
                     Err(e) => {
                         eprintln!("Failed to save settings: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 }
             }
@@ -1022,7 +1114,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     .cloned()
                 else {
                     eprintln!("Error: preset '{}' not found", id);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 };
                 s.active_profile_preset = Some(preset.id.clone());
                 s.ai_profile = Some(preset.ai_profile.clone());
@@ -1036,7 +1128,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Failed to save settings: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 }
             }
@@ -1198,11 +1290,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(db) => db,
                     Err(e) => {
                         eprintln!("Failed to load CVE DB: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 }
             } else {
-                println!("No custom CVE DB provided, using empty fallback...");
+                eprintln!(
+                    "Warning: no --cve-db provided; CVE matching skipped (0 database entries)."
+                );
                 core::audit::LocalCveDatabase {
                     schema_version: 1,
                     entries: vec![],
@@ -1216,12 +1310,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 proc_info.push(core::audit::ProcessVersionInfo {
                     pid: p.pid,
                     process_name: p.name.clone(),
-                    product: p.name.clone(),      // Naive mapping
-                    version: "1.0.0".to_string(), // In a real app we'd fetch actual version
+                    product: p.name.clone(),
+                    version: "unknown".to_string(),
                 });
             }
 
-            let findings = core::audit::audit_processes_against_cves(&proc_info, &db);
+            let (findings, skipped_reqs) =
+                core::audit::audit_processes_against_cves_with_stats(&proc_info, &db);
+            if skipped_reqs > 0 {
+                eprintln!(
+                    "Warning: skipped {} invalid semver requirement(s) in CVE DB.",
+                    skipped_reqs
+                );
+            }
 
             let heartbeat = core::audit::build_security_heartbeat(
                 proc_info.len(),
@@ -1321,45 +1422,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             }
         }
         Commands::Doctor => {
-            println!("🩺 OmniMon System Health Check\n");
-
-            let os = std::env::consts::OS;
-            println!("Operating System: {}", os);
-            println!("Architecture:   {}", std::env::consts::ARCH);
-            println!("CLI Version:    {}", env!("CARGO_PKG_VERSION"));
-
-            println!("\n[Drivers & Network Capture]");
-            match os {
-                "macos" => {
-                    let pcap_exists = std::path::Path::new("/usr/lib/libpcap.dylib").exists()
-                        || std::path::Path::new("/usr/lib/libpcap.A.dylib").exists()
-                        || std::path::Path::new("/opt/homebrew/lib/libpcap.dylib").exists();
-                    if pcap_exists {
-                        println!("✅ libpcap (macOS native packet capture) found.");
-                    } else {
-                        println!(
-                            "✅ libpcap assumed available via dyld shared cache (native to macOS)."
-                        );
-                    }
+            run_doctor_with(|| {
+                let entry = keyring::Entry::new("omnimon_crabnebula", "doctor_probe")
+                    .map_err(|e| e.to_string())?;
+                entry.set_password("probe").map_err(|e| e.to_string())?;
+                let got = entry.get_password().map_err(|e| e.to_string())?;
+                let _ = entry.delete_credential();
+                if got != "probe" {
+                    return Err("keyring roundtrip mismatch".to_string());
                 }
-                "windows" => {
-                    // Placeholder for WinDivert
-                    println!("✅ WinDivert (Windows packet capture) assumed ready in deployment.");
-                }
-                "linux" => {
-                    println!("✅ eBPF (aya) support enabled.");
-                    println!("⚠️ Note: Full eBPF capture requires root (CAP_BPF/CAP_NET_ADMIN) privileges.");
-                }
-                _ => println!("⚠️ Unknown OS driver status."),
-            }
-
-            println!("\n[Security & Keyring]");
-            match keyring::Entry::new("omnimon_crabnebula", "test_ping") {
-                Ok(_) => println!("✅ Native OS Keyring access successful."),
-                Err(e) => println!("❌ Native OS Keyring error: {}", e),
-            }
-
-            println!("\nHealth check complete.");
+                Ok(())
+            })?;
         }
         Commands::Network {
             format,
@@ -1372,6 +1445,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             watch_interval_ms,
             watch_iterations,
         } => {
+            if *watch && (*watch_interval_ms == 0 || *watch_iterations == Some(0)) {
+                eprintln!(
+                    "Error: --watch-interval-ms and --watch-iterations must be greater than 0"
+                );
+                return Err(EXIT_USAGE);
+            }
             watcher::start_watcher();
             cli_startup_wait();
 
@@ -1419,16 +1498,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     for rule in &rules {
                         println!(
                             "  {:<12}  {:<30}  {:<16}  {:>7}",
-                            if rule.id.len() > 12 {
-                                &rule.id[..12]
-                            } else {
-                                &rule.id
-                            },
-                            if rule.name.len() > 30 {
-                                &rule.name[..30]
-                            } else {
-                                &rule.name
-                            },
+                            truncate_display(&rule.id, 12),
+                            truncate_display(&rule.name, 30),
                             format!("{:?}", rule.kind),
                             if rule.enabled { "yes" } else { "no" }
                         );
@@ -1440,14 +1511,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("Error reading rules file '{}': {}", path, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
                 match rules_engine::upsert_rules_from_ai_json(&content) {
                     Ok(count) => println!("Successfully loaded {} security rules.", count),
                     Err(e) => {
                         eprintln!("Error loading rules: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 }
             }
@@ -1455,11 +1526,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Ok(true) => println!("Rule '{}' removed.", id),
                 Ok(false) => {
                     eprintln!("Rule '{}' not found.", id);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 }
                 Err(e) => {
                     eprintln!("Error removing rule: {}", e);
-                    return Err(1);
+                    return Err(EXIT_ERR);
                 }
             },
             RulesCommands::Schema => {
@@ -1581,7 +1652,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
                 let hash = crypto::sha256_hex(&data);
@@ -1731,6 +1802,87 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             }
         },
     }
+    Ok(())
+}
+
+fn run_doctor_with<F>(keyring_probe: F) -> Result<(), i32>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    println!("🩺 OmniMon System Health Check\n");
+
+    let os = std::env::consts::OS;
+    println!("Operating System: {}", os);
+    println!("Architecture:   {}", std::env::consts::ARCH);
+    println!("CLI Version:    {}", env!("CARGO_PKG_VERSION"));
+
+    println!("\n[Drivers & Network Capture]");
+    match os {
+        "macos" => {
+            let pcap_exists = std::path::Path::new("/usr/lib/libpcap.dylib").exists()
+                || std::path::Path::new("/usr/lib/libpcap.A.dylib").exists()
+                || std::path::Path::new("/opt/homebrew/lib/libpcap.dylib").exists();
+            let bpf_readable = std::fs::OpenOptions::new()
+                .read(true)
+                .open("/dev/bpf0")
+                .is_ok();
+            if pcap_exists {
+                println!("✅ libpcap (macOS native packet capture) found.");
+            } else {
+                println!("⚠️ libpcap dylib not found at standard paths (relying on dyld cache).");
+            }
+            if bpf_readable {
+                println!("✅ /dev/bpf0 is readable (ChmodBPF/root active).");
+            } else {
+                println!("⚠️ /dev/bpf0 not readable by current user (packet capture requires ChmodBPF or sudo).");
+            }
+        }
+        "windows" => {
+            let windivert_present = std::path::Path::new("WinDivert.dll").exists()
+                || std::path::Path::new("C:\\Windows\\System32\\drivers\\WinDivert64.sys").exists();
+            if windivert_present {
+                println!("✅ WinDivert driver/DLL detected.");
+            } else {
+                println!(
+                    "⚠️ WinDivert driver/DLL not found in current directory or System32\\drivers."
+                );
+            }
+        }
+        "linux" => {
+            let btf_exists = std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
+            let ebpf_obj = std::env::var("OMNIMON_EBPF_OBJECT")
+                .unwrap_or_else(|_| "/opt/omnimon/tcp_udp_sendmsg.bpf.o".to_string());
+            let obj_exists = std::path::Path::new(&ebpf_obj).exists();
+            println!(
+                "{} Kernel BTF: {}",
+                if btf_exists { "✅" } else { "⚠️" },
+                if btf_exists {
+                    "available"
+                } else {
+                    "missing (/sys/kernel/btf/vmlinux)"
+                }
+            );
+            println!(
+                "{} eBPF object ({}): {}",
+                if obj_exists { "✅" } else { "⚠️" },
+                ebpf_obj,
+                if obj_exists {
+                    "found"
+                } else {
+                    "not found (falling back to /proc/net)"
+                }
+            );
+        }
+        _ => println!("⚠️ Unknown OS driver status."),
+    }
+
+    println!("\n[Security & Keyring]");
+    if let Err(e) = keyring_probe() {
+        eprintln!("❌ Native OS Keyring probe failed: {}", e);
+        return Err(EXIT_CRYPTO);
+    }
+    println!("✅ Native OS Keyring roundtrip successful.");
+    println!("\nHealth check complete.");
     Ok(())
 }
 
@@ -2007,8 +2159,15 @@ mod tests {
 
     #[test]
     fn doctor_subcommand_succeeds() {
+        hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "doctor"]);
         assert!(run_cli(cli).is_ok());
+    }
+
+    #[test]
+    fn doctor_with_broken_keyring_returns_error() {
+        let res = run_doctor_with(|| Err("keyring unavailable".to_string()));
+        assert_eq!(res, Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2032,7 +2191,7 @@ mod tests {
     #[test]
     fn rules_remove_missing_returns_error_code() {
         let cli = Cli::parse_from(["omnimon", "rules", "remove", "no-such-rule-xyz"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_NOT_FOUND));
     }
 
     #[test]
@@ -2043,7 +2202,7 @@ mod tests {
             "load",
             "/tmp/omnimon-missing-rules-file-does-not-exist.json",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2054,7 +2213,7 @@ mod tests {
             "checksum",
             "/tmp/omnimon-missing-artifact.bin",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2100,19 +2259,19 @@ mod tests {
             "--url",
             "https://example.com",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
     fn settings_set_invalid_key_returns_error() {
         let cli = Cli::parse_from(["omnimon", "settings", "set", "not-a-real-key", "value"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
     fn settings_use_unknown_preset_returns_error() {
         let cli = Cli::parse_from(["omnimon", "settings", "use", "no-such-preset-id"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_NOT_FOUND));
     }
 
     #[test]
@@ -2182,6 +2341,7 @@ mod tests {
 
     #[test]
     fn sync_keychain_flag_runs_without_panic() {
+        hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "--sync-keychain", "doctor"]);
         assert!(run_cli(cli).is_ok());
     }
@@ -2299,9 +2459,37 @@ mod tests {
             assert!(run_cli(cli).is_ok(), "settings set {key}");
         }
         let bad_font = Cli::parse_from(["omnimon", "settings", "set", "font-size", "nope"]);
-        assert_eq!(run_cli(bad_font), Err(1));
+        assert_eq!(run_cli(bad_font), Err(EXIT_USAGE));
+        let zero_font = Cli::parse_from(["omnimon", "settings", "set", "font-size", "0"]);
+        assert_eq!(run_cli(zero_font), Err(EXIT_USAGE));
         let bad_idle = Cli::parse_from(["omnimon", "settings", "set", "idle-threshold", "x"]);
-        assert_eq!(run_cli(bad_idle), Err(1));
+        assert_eq!(run_cli(bad_idle), Err(EXIT_USAGE));
+        let nan_idle = Cli::parse_from(["omnimon", "settings", "set", "idle-threshold", "NaN"]);
+        assert_eq!(run_cli(nan_idle), Err(EXIT_USAGE));
+        let bad_preset = Cli::parse_from([
+            "omnimon",
+            "settings",
+            "set",
+            "active-profile-preset",
+            "nonexistent",
+        ]);
+        assert_eq!(run_cli(bad_preset), Err(EXIT_USAGE));
+    }
+
+    #[test]
+    fn truncate_display_handles_multibyte_utf8_and_finite_guard() {
+        let name = "🚀🔥ProcesoMuyLargoEspañol";
+        let truncated = truncate_display(name, 10);
+        assert_eq!(truncated.chars().count(), 10);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(finite_f32(f32::NAN), 0.0);
+        assert_eq!(finite_f32(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn network_watch_rejects_zero_iterations() {
+        let cli = Cli::parse_from(["omnimon", "network", "--watch", "--watch-iterations", "0"]);
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
@@ -2425,7 +2613,7 @@ mod tests {
             "--cve-db",
             "/tmp/omnimon-missing-cve-db.json",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2489,7 +2677,7 @@ mod tests {
             "--url",
             "https://example.com",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
     }
 
     #[test]
