@@ -13,6 +13,8 @@
     aiDailyLimit,
   } from "../stores/preferences";
   import { t } from "../lib/i18n";
+  import { confirmAction } from "../lib/confirm";
+  import { toast } from "../stores/toasts";
   import Button from "./Button.svelte";
 
   let newFavorite = $state("");
@@ -61,7 +63,9 @@
 
   const DEFAULT_DISPLAY_NAME = "";
 
-  function resetToDefaults() {
+  async function resetToDefaults() {
+    const confirmed = await confirmAction(`${t("profileSettings.resetDefaults")}?`);
+    if (!confirmed) return;
     $displayName = DEFAULT_DISPLAY_NAME;
     $profilePreset = "balanced";
     $dashboardLayout = "standard";
@@ -70,6 +74,7 @@
     $notificationLevel = "all";
     $aiPrivacyMode = false;
     $aiDailyLimit = null;
+    toast.info(t("toast.configTitle"), t("profileSettings.resetDefaults"));
   }
 
   function addFavorite() {
@@ -92,7 +97,7 @@
       $notificationLevel = "off";
     } else if (preset === "balanced") {
       $dashboardLayout = "standard";
-      $refreshInterval = 500;
+      $refreshInterval = DEFAULT_REFRESH_INTERVAL_MS;
       $notificationLevel = "all";
     } else if (preset === "power") {
       $dashboardLayout = "expanded";

@@ -15,6 +15,13 @@ import {
 import { get } from "svelte/store";
 
 const mockedInvoke = vi.mocked(invoke);
+const { mockConfirmAction } = vi.hoisted(() => ({
+  mockConfirmAction: vi.fn(async () => true),
+}));
+
+vi.mock("../../lib/confirm", () => ({
+  confirmAction: mockConfirmAction,
+}));
 
 describe("ProfileSettings", () => {
   beforeEach(() => {
@@ -28,6 +35,8 @@ describe("ProfileSettings", () => {
     aiDailyLimit.set(null);
     mockedInvoke.mockReset();
     mockedInvoke.mockResolvedValue([0, 200]);
+    mockConfirmAction.mockReset();
+    mockConfirmAction.mockResolvedValue(true);
   });
 
   it("renders all controls", () => {
@@ -50,6 +59,11 @@ describe("ProfileSettings", () => {
     expect(get(dashboardLayout)).toBe("compact");
     expect(get(refreshInterval)).toBe(5000);
     expect(get(notificationLevel)).toBe("off");
+
+    const balancedBtn = screen.getByText("Balanced");
+    await fireEvent.click(balancedBtn);
+    expect(get(profilePreset)).toBe("balanced");
+    expect(get(refreshInterval)).toBe(3000);
   });
 
   it("adds and removes favorite processes", async () => {
@@ -68,21 +82,33 @@ describe("ProfileSettings", () => {
     expect(get(favoriteProcesses)).not.toContain("firefox");
   });
 
-  it("reset to defaults works", async () => {
+  it("reset to defaults requires confirmation and works when confirmed", async () => {
     aiPrivacyMode.set(true);
     aiDailyLimit.set(50);
     render(ProfileSettings);
     const resetBtn = screen.getByText(/Reset to Defaults/i);
-    await fireEvent.click(resetBtn);
 
-    expect(get(displayName)).toBe("");
-    expect(get(profilePreset)).toBe("balanced");
-    expect(get(dashboardLayout)).toBe("standard");
-    expect(get(refreshInterval)).toBe(3000);
-    expect(get(favoriteProcesses)).toEqual([]);
-    expect(get(notificationLevel)).toBe("all");
-    expect(get(aiPrivacyMode)).toBe(false);
-    expect(get(aiDailyLimit)).toBeNull();
+    mockConfirmAction.mockResolvedValueOnce(false);
+    await fireEvent.click(resetBtn);
+    await waitFor(() => {
+      expect(mockConfirmAction).toHaveBeenCalledTimes(1);
+    });
+    expect(get(aiPrivacyMode)).toBe(true);
+    expect(get(displayName)).toBe("Test User");
+
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    mockConfirmAction.mockResolvedValueOnce(true);
+    await fireEvent.click(resetBtn);
+    await waitFor(() => {
+      expect(get(displayName)).toBe("");
+      expect(get(profilePreset)).toBe("balanced");
+      expect(get(dashboardLayout)).toBe("standard");
+      expect(get(refreshInterval)).toBe(3000);
+      expect(get(favoriteProcesses)).toEqual([]);
+      expect(get(notificationLevel)).toBe("all");
+      expect(get(aiPrivacyMode)).toBe(false);
+      expect(get(aiDailyLimit)).toBeNull();
+    });
   });
 
   it("toggles AI privacy mode", async () => {

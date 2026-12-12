@@ -28,6 +28,13 @@ type ZombieKillerConfig = {
 
 const mockInvoke = vi.mocked(invoke);
 const mockListen = vi.mocked(listen);
+const { mockConfirmAction } = vi.hoisted(() => ({
+  mockConfirmAction: vi.fn(async () => true),
+}));
+
+vi.mock("../../lib/confirm", () => ({
+  confirmAction: mockConfirmAction,
+}));
 
 function baseConfig(): ZombieKillerConfig {
   return {
@@ -69,6 +76,8 @@ describe("ZombieKiller", () => {
     zombies = [];
 
     mockInvoke.mockReset();
+    mockConfirmAction.mockReset();
+    mockConfirmAction.mockResolvedValue(true);
     mockInvoke.mockImplementation(async (command, payload) => {
       if (command === "get_zombie_killer_config") return { ...config };
       if (command === "list_zombie_candidates") return [...zombies];
@@ -158,6 +167,43 @@ describe("ZombieKiller", () => {
       expect(screen.queryByText("proc-a")).not.toBeInTheDocument();
       expect(screen.queryByText("proc-b")).not.toBeInTheDocument();
     });
+  });
+
+  it("mantiene candidatos fallidos tras kill_all parcial y exige confirmación para autoKill (#185)", async () => {
+    zombies = [
+      makeCandidate({ pid: 100, name: "proc-a" }),
+      makeCandidate({ pid: 200, name: "proc-b" }),
+    ];
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "get_zombie_killer_config") return { ...config };
+      if (command === "list_zombie_candidates") return [...zombies];
+      if (command === "kill_all_zombies") {
+        // Only pid 100 succeeded; pid 200 failed on backend.
+        return [{ pid: 100, processName: "proc-a", killed: true }];
+      }
+      return undefined;
+    });
+
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+    await waitFor(() => {
+      expect(screen.getByText("proc-b")).toBeInTheDocument();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Kill all/ }));
+    await waitFor(() => {
+      expect(screen.queryByText("proc-a")).not.toBeInTheDocument();
+      expect(screen.getByText("proc-b")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    });
+
+    // autoKill requires confirmation: rejecting leaves it unchecked.
+    mockConfirmAction.mockResolvedValueOnce(false);
+    const autoKillCheckbox = screen.getByLabelText(/Auto-kill/i) as HTMLInputElement;
+    await fireEvent.click(autoKillCheckbox);
+    await waitFor(() => {
+      expect(mockConfirmAction).toHaveBeenCalled();
+    });
+    expect(autoKillCheckbox.checked).toBe(false);
   });
 
   it("guarda configuración con clamps aplicados", async () => {
