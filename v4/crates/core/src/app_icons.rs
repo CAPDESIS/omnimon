@@ -4,8 +4,10 @@ use std::fs;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use std::time::{Duration, Instant};
 
 const MAX_ICON_CACHE_ENTRIES: usize = 2048;
@@ -155,6 +157,7 @@ where
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
