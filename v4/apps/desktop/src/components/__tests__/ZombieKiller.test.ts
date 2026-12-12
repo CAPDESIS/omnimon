@@ -3,6 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import ZombieKiller from "../ZombieKiller.svelte";
+import { confirmAction } from "../../lib/confirm";
+
+vi.mock("../../lib/confirm", () => ({
+  confirmAction: vi.fn(() => Promise.resolve(true)),
+}));
 
 type ZombieCandidate = {
   pid: number;
@@ -67,6 +72,8 @@ describe("ZombieKiller", () => {
   beforeEach(() => {
     config = baseConfig();
     zombies = [];
+    vi.mocked(confirmAction).mockReset();
+    vi.mocked(confirmAction).mockResolvedValue(true);
 
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (command, payload) => {
@@ -391,5 +398,28 @@ describe("ZombieKiller", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toMatch(/event bus unavailable/);
     });
+  });
+  it("no envia kill_zombie si el usuario cancela la confirmacion", async () => {
+    zombies = [makeCandidate({ pid: 4242, name: "adobe" })];
+    vi.mocked(confirmAction).mockResolvedValue(false);
+    render(ZombieKiller, { props: { onclose: () => {} } });
+
+    const killBtn = await screen.findByRole("button", { name: /^Kill$/ });
+    await fireEvent.click(killBtn);
+
+    await waitFor(() => expect(vi.mocked(confirmAction)).toHaveBeenCalledTimes(1));
+    expect(mockInvoke).not.toHaveBeenCalledWith("kill_zombie", expect.anything());
+  });
+
+  it("no envia kill_all_zombies si el usuario cancela la confirmacion", async () => {
+    zombies = [makeCandidate({ pid: 4242 }), makeCandidate({ pid: 4243, startTime: 1_700_000_001 })];
+    vi.mocked(confirmAction).mockResolvedValue(false);
+    render(ZombieKiller, { props: { onclose: () => {} } });
+
+    const killAllBtn = await screen.findByRole("button", { name: /Kill all/ });
+    await fireEvent.click(killAllBtn);
+
+    await waitFor(() => expect(vi.mocked(confirmAction)).toHaveBeenCalledTimes(1));
+    expect(mockInvoke).not.toHaveBeenCalledWith("kill_all_zombies");
   });
 });
