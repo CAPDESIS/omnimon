@@ -103,7 +103,7 @@
   async function closeTab(tab: BrowserTab) {
     if (closingTabLocks.has(tab.id) || closingSelectedLock) return;
     const confirmed = await confirmAction(
-      t("browser.confirmCloseTab", { title: tab.title || tab.url }),
+      t("tabs.confirmCloseTab", { title: tab.title || tab.url }),
       [{ label: tab.title || tab.url, detail: tab.url }],
     );
     if (!confirmed) return;
@@ -118,7 +118,7 @@
     } catch (e) {
       console.error("Failed to close tab:", e);
       toast.error(
-        t("browser.closeErrorTitle"),
+        t("tabs.closeErrorTitle"),
         e instanceof Error ? e.message : String(e),
       );
     } finally {
@@ -134,7 +134,7 @@
     const toClose = allBrowserTabs.filter((t) => selectedTabIds.has(t.id));
     if (toClose.length === 0) return;
     const confirmed = await confirmAction(
-      t("browser.confirmCloseSelected", { count: toClose.length }),
+      t("tabs.confirmCloseSelected", { count: toClose.length }),
       toClose.map((tab) => ({ label: tab.title || tab.url, detail: tab.url })),
     );
     if (!confirmed) return;
@@ -164,8 +164,8 @@
       }
       if (failedCount > 0) {
         toast.error(
-          t("browser.closeErrorTitle"),
-          t("browser.closeCountFailed", { count: failedCount }),
+          t("tabs.closeErrorTitle"),
+          t("tabs.closeCountFailed", { count: failedCount }),
         );
       }
     } finally {

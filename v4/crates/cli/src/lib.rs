@@ -397,8 +397,23 @@ where
 {
     set_fn(encoded).map_err(|e| {
         eprintln!("Error: failed to store encryption key in OS keyring: {}", e);
-        1
+        EXIT_CRYPTO
     })
+}
+
+fn classify_auth_or_io_error<E: std::fmt::Display>(err: &E) -> i32 {
+    let lower = err.to_string().to_ascii_lowercase();
+    if lower.contains("key")
+        || lower.contains("keyring")
+        || lower.contains("auth")
+        || lower.contains("401")
+        || lower.contains("secure storage")
+        || lower.contains("no matching entry")
+    {
+        EXIT_CRYPTO
+    } else {
+        EXIT_IO
+    }
 }
 
 fn build_network_filter(protocol: Option<NetworkProtocolArg>, port: Option<u16>) -> NetworkFilter {
@@ -466,14 +481,17 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
             );
             println!("  {}", "-".repeat(88));
             for conn in &connections {
+                let remote_label = conn
+                    .remote_hostname
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| conn.remote_addr.to_string());
                 println!(
                     "  {:>6}  {:<18}  {:>5}  {:<18}  {:>5}  {:<5}  {:<12}",
                     conn.pid,
                     conn.local_addr,
                     conn.local_port,
-                    conn.remote_hostname
-                        .as_deref()
-                        .unwrap_or(&conn.remote_addr.to_string()),
+                    truncate_display(&remote_label, 18),
                     conn.remote_port,
                     conn.protocol,
                     format!("{:?}", conn.state)
@@ -495,8 +513,8 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
                 println!(
                     "  {:<10}  {:<12}  {:<18}  {}",
                     format!("{:?}", alert.severity),
-                    alert.rule_id,
-                    alert.destination.as_deref().unwrap_or("-"),
+                    truncate_display(&alert.rule_id, 12),
+                    truncate_display(alert.destination.as_deref().unwrap_or("-"), 18),
                     alert.message
                 );
             }
@@ -517,7 +535,7 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
                 println!(
                     "  {:>6}  {:<18}  {:>12}  {:>12}  {:>8}  {:>8}",
                     process.pid,
-                    process.process_name.as_deref().unwrap_or("unknown"),
+                    truncate_display(process.process_name.as_deref().unwrap_or("unknown"), 18),
                     format_bytes(process.rx_bytes_per_sec),
                     format_bytes(process.tx_bytes_per_sec),
                     process.tcp_packets_per_sec,
@@ -531,10 +549,16 @@ fn print_network_text(state: &watcher::SystemState, view: NetworkView, filter: &
     }
 }
 
-fn print_network_json(state: &watcher::SystemState, view: NetworkView, filter: &NetworkFilter) {
-    let output = match view {
+fn build_network_json_value(
+    state: &watcher::SystemState,
+    view: NetworkView,
+    filter: &NetworkFilter,
+) -> serde_json::Value {
+    match view {
         NetworkView::Connections => serde_json::json!({
             "view": "connections",
+            "net_rx_bytes_per_sec": state.net_rx_bytes_per_sec,
+            "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
             "capture_backend": state.net_capture_backend,
             "dpi_active": state.net_dpi_active,
             "filters": filter,
@@ -542,6 +566,8 @@ fn print_network_json(state: &watcher::SystemState, view: NetworkView, filter: &
         }),
         NetworkView::Alerts => serde_json::json!({
             "view": "alerts",
+            "net_rx_bytes_per_sec": state.net_rx_bytes_per_sec,
+            "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
             "capture_backend": state.net_capture_backend,
             "dpi_active": state.net_dpi_active,
             "alerts": state.network_alerts,
@@ -554,22 +580,50 @@ fn print_network_json(state: &watcher::SystemState, view: NetworkView, filter: &
             "dpi_active": state.net_dpi_active,
             "top_processes": top_network_processes(state, 10),
         }),
-    };
-
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&output).unwrap_or_else(|e| {
-            eprintln!("Error serializing network JSON: {e}");
-            "{}".to_string()
-        })
-    );
+    }
 }
 
-fn render_network_view(format: &Format, view: NetworkView, filter: &NetworkFilter) {
+fn format_network_json(
+    state: &watcher::SystemState,
+    view: NetworkView,
+    filter: &NetworkFilter,
+    compact: bool,
+) -> Result<String, i32> {
+    let output = build_network_json_value(state, view, filter);
+    let serialized = if compact {
+        serde_json::to_string(&output)
+    } else {
+        serde_json::to_string_pretty(&output)
+    };
+    serialized.map_err(|e| {
+        eprintln!("Error serializing network JSON: {e}");
+        EXIT_ERR
+    })
+}
+
+fn print_network_json(
+    state: &watcher::SystemState,
+    view: NetworkView,
+    filter: &NetworkFilter,
+    compact: bool,
+) -> Result<(), i32> {
+    println!("{}", format_network_json(state, view, filter, compact)?);
+    Ok(())
+}
+
+fn render_network_view(
+    format: &Format,
+    view: NetworkView,
+    filter: &NetworkFilter,
+    compact: bool,
+) -> Result<(), i32> {
     let state = watcher::get_cached_state();
     match format {
-        Format::Json => print_network_json(&state, view, filter),
-        Format::Text => print_network_text(&state, view, filter),
+        Format::Json => print_network_json(&state, view, filter, compact),
+        Format::Text => {
+            print_network_text(&state, view, filter);
+            Ok(())
+        }
     }
 }
 
@@ -674,12 +728,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                 "grouped_name": p.grouped_display_name,
                                 "process_count": p.process_count,
                                 "memory_bytes": p.memory_bytes,
+                                "virtual_memory_bytes": p.virtual_memory_bytes,
                                 "cpu_usage_percent": finite_f32(p.cpu_usage_percent),
                                 "disk_read_bytes": p.disk_read_bytes,
                                 "disk_write_bytes": p.disk_write_bytes,
                                 "net_rx_bytes_per_sec": p.net_rx_bytes_per_sec,
                                 "net_tx_bytes_per_sec": p.net_tx_bytes_per_sec,
                                 "energy_impact_score": p.energy_impact_score.map(finite_f32),
+                                "start_time": p.start_time,
+                                "is_system": p.is_system,
                                 "bundle_id": p.bundle_id,
                                 "exe_path": p.exe_path
                             })
@@ -805,7 +862,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 }
                 Err(e) => {
                     eprintln!("Error: {}", e);
-                    return Err(1);
+                    return Err(match e {
+                        killer::KillError::ProcessNotFound(_) => EXIT_NOT_FOUND,
+                        killer::KillError::InvalidPid(_) => EXIT_USAGE,
+                        _ => EXIT_ERR,
+                    });
                 }
             }
         }
@@ -875,7 +936,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 }
                 Err(e) => {
                     eprintln!("AI optimization failed: {}", e);
-                    return Err(1);
+                    return Err(classify_auth_or_io_error(&e));
                 }
             }
         }
@@ -954,7 +1015,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 }
                 Err(e) => {
                     eprintln!("Chat failed: {}", e);
-                    return Err(1);
+                    return Err(classify_auth_or_io_error(&e));
                 }
             }
         }
@@ -969,7 +1030,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Ok(()) => println!("API Key successfully validated and saved to native keyring."),
                 Err(e) => {
                     eprintln!("Failed to validate or save API key: {}", e);
-                    return Err(1);
+                    return Err(classify_auth_or_io_error(&e));
                 }
             }
         }
@@ -1183,7 +1244,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error: cannot access OS keyring: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 };
 
@@ -1260,7 +1321,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                                             "Error: failed to write re-encrypted report: {}",
                                                             e
                                                         );
-                                                        return Err(1);
+                                                        return Err(EXIT_IO);
                                                     }
                                                     println!("Existing report re-encrypted with new key.");
                                                 }
@@ -1280,7 +1341,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Error: failed to save new key to keyring: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
@@ -1292,7 +1353,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(_) => println!("CrabNebula API Key securely saved to the OS keyring."),
                     Err(e) => {
                         eprintln!("Failed to save CrabNebula API Key: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
@@ -1307,7 +1368,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(content) => content,
                     Err(e) => {
                         eprintln!("Error: failed to read report {}: {}", report_path, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
                 let report_json = match serde_json::from_str::<serde_json::Value>(&raw) {
@@ -1329,7 +1390,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Error: failed to sync report to CrabNebula Cloud: {}", e);
-                        return Err(1);
+                        return Err(classify_auth_or_io_error(&e));
                     }
                 }
             }
@@ -1454,7 +1515,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Err(e) => {
                     eprintln!("Error: cannot access OS keyring for encryption key: {}", e);
                     eprintln!("Hint: ensure your OS keyring service is running.");
-                    return Err(1);
+                    return Err(EXIT_CRYPTO);
                 }
             };
             match core::audit::persist_encrypted_security_heartbeat(&report_path, &key, &heartbeat)
@@ -1462,14 +1523,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 Ok(_) => println!("Encrypted report saved to: {}", report_path.display()),
                 Err(e) => {
                     eprintln!("Failed to save encrypted report: {}", e);
-                    return Err(1);
+                    return Err(EXIT_IO);
                 }
             }
         }
         Commands::Tui => {
             if let Err(e) = omnimon_tui::run() {
                 eprintln!("TUI error: {}", e);
-                return Err(1);
+                return Err(EXIT_IO);
             }
         }
         Commands::Doctor => {
@@ -1518,7 +1579,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
 
                 let mut remaining = *watch_iterations;
                 loop {
-                    render_network_view(format, view, &connection_filter);
+                    render_network_view(format, view, &connection_filter, true)?;
                     if let Some(ref mut iterations) = remaining {
                         if *iterations == 1 {
                             break;
@@ -1531,7 +1592,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     std::thread::sleep(std::time::Duration::from_millis(*watch_interval_ms));
                 }
             } else {
-                render_network_view(format, view, &connection_filter);
+                render_network_view(format, view, &connection_filter, false)?;
             }
         }
         Commands::Rules { command } => match command {
@@ -1597,7 +1658,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error: cannot access OS keyring: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 };
 
@@ -1608,7 +1669,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Error: failed to store signing key: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
 
@@ -1630,7 +1691,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1639,14 +1700,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(j) => j,
                     Err(e) => {
                         eprintln!("Error serializing signature: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
                 let sig_path = format!("{}.sig.json", file);
                 if let Err(e) = std::fs::write(&sig_path, &sig_json) {
                     eprintln!("Error writing signature: {}", e);
-                    return Err(1);
+                    return Err(EXIT_IO);
                 }
 
                 println!("SHA-256:   {}", sig.sha256);
@@ -1658,7 +1719,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1666,7 +1727,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("Error reading signature '{}': {}", sig, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1675,7 +1736,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("Error parsing signature JSON: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1694,7 +1755,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Verification FAILED: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
@@ -1720,14 +1781,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 let dir_path = std::path::Path::new(dir.as_str());
                 if !dir_path.is_dir() {
                     eprintln!("Error: '{}' is not a directory", dir);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 }
 
                 let entries = match std::fs::read_dir(dir_path) {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error reading directory: {}", e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1771,7 +1832,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
 
                 if artifacts.is_empty() {
                     eprintln!("No artifacts found in '{}'", dir);
-                    return Err(1);
+                    return Err(EXIT_NOT_FOUND);
                 }
 
                 let date = chrono_date_today();
@@ -1782,7 +1843,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(j) => j,
                     Err(e) => {
                         eprintln!("Error serializing manifest: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1791,7 +1852,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     .unwrap_or_else(|| format!("{}/releases.json", dir));
                 if let Err(e) = std::fs::write(&output_path, &manifest_json) {
                     eprintln!("Error writing manifest: {}", e);
-                    return Err(1);
+                    return Err(EXIT_IO);
                 }
                 println!(
                     "Release manifest written to {} ({} artifacts)",
@@ -1804,7 +1865,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(c) => c,
                     Err(e) => {
                         eprintln!("Error reading '{}': {}", file, e);
-                        return Err(1);
+                        return Err(EXIT_IO);
                     }
                 };
 
@@ -1812,7 +1873,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(m) => m,
                     Err(e) => {
                         eprintln!("Error parsing manifest JSON: {}", e);
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1820,7 +1881,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Some(k) => k.clone(),
                     None => {
                         eprintln!("Error: --pubkey is required to verify a manifest");
-                        return Err(1);
+                        return Err(EXIT_USAGE);
                     }
                 };
 
@@ -1828,7 +1889,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     Ok(k) => k,
                     Err(e) => {
                         eprintln!("Error loading public key: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 };
 
@@ -1847,7 +1908,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                     Err(e) => {
                         eprintln!("Manifest verification FAILED: {}", e);
-                        return Err(1);
+                        return Err(EXIT_CRYPTO);
                     }
                 }
             }
@@ -1944,14 +2005,14 @@ fn load_signing_key(key_file: Option<&str>) -> Result<crypto::SigningKey, i32> {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("Error reading key file '{}': {}", path, e);
-                return Err(1);
+                return Err(EXIT_IO);
             }
         };
         match crypto::import_signing_key(content.trim()) {
             Ok(k) => Ok(k),
             Err(e) => {
                 eprintln!("Error parsing signing key: {}", e);
-                Err(1)
+                Err(EXIT_CRYPTO)
             }
         }
     } else {
@@ -1960,7 +2021,7 @@ fn load_signing_key(key_file: Option<&str>) -> Result<crypto::SigningKey, i32> {
             Err(e) => {
                 eprintln!("Error: cannot access OS keyring: {}", e);
                 eprintln!("Hint: run 'omnimon release generate-keypair' first, or use --key-file");
-                return Err(1);
+                return Err(EXIT_CRYPTO);
             }
         };
         let stored = match entry.get_password() {
@@ -1968,14 +2029,14 @@ fn load_signing_key(key_file: Option<&str>) -> Result<crypto::SigningKey, i32> {
             Err(_) => {
                 eprintln!("Error: no signing key found in OS keyring.");
                 eprintln!("Run 'omnimon release generate-keypair' or provide --key-file");
-                return Err(1);
+                return Err(EXIT_NOT_FOUND);
             }
         };
         match crypto::import_signing_key(&stored) {
             Ok(k) => Ok(k),
             Err(e) => {
                 eprintln!("Error: signing key in keyring is corrupted: {}", e);
-                Err(1)
+                Err(EXIT_CRYPTO)
             }
         }
     }
@@ -2122,9 +2183,9 @@ mod tests {
     }
 
     #[test]
-    fn save_key_with_propagates_keyring_failure_as_exit_1() {
+    fn save_key_with_propagates_keyring_failure_as_exit_crypto() {
         let res = save_key_with(|_| Err("keyring locked".to_string()), "abc");
-        assert_eq!(res, Err(1));
+        assert_eq!(res, Err(EXIT_CRYPTO));
         let ok = save_key_with(|_| Ok(()), "abc");
         assert_eq!(ok, Ok(()));
     }
@@ -2252,7 +2313,7 @@ mod tests {
     #[test]
     fn kill_missing_pid_returns_error_code() {
         let cli = Cli::parse_from(["omnimon", "kill", "99999999"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_NOT_FOUND));
     }
 
     #[test]
@@ -2295,9 +2356,9 @@ mod tests {
     #[test]
     fn security_scan_without_cve_db_succeeds() {
         let cli = Cli::parse_from(["omnimon", "security-scan"]);
-        // May fail if keyring unavailable; accept Ok or Err(1)
+        // May fail if keyring unavailable; accept Ok or Err(EXIT_CRYPTO)/Err(EXIT_IO)
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_CRYPTO) || result == Err(EXIT_IO));
     }
 
     #[test]
@@ -2310,7 +2371,7 @@ mod tests {
             "--report-path",
             "/tmp/omnimon-missing-report.enc",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2368,9 +2429,18 @@ mod tests {
         print_network_text(&state, NetworkView::Top, &filter);
         print_network_text(&state, NetworkView::Alerts, &filter);
         print_network_text(&state, NetworkView::Connections, &filter);
-        print_network_json(&state, NetworkView::Top, &filter);
-        print_network_json(&state, NetworkView::Alerts, &filter);
-        print_network_json(&state, NetworkView::Connections, &filter);
+        print_network_json(&state, NetworkView::Top, &filter, false).unwrap();
+        print_network_json(&state, NetworkView::Alerts, &filter, false).unwrap();
+        print_network_json(&state, NetworkView::Connections, &filter, false).unwrap();
+        let conn_json =
+            format_network_json(&state, NetworkView::Connections, &filter, true).unwrap();
+        assert!(
+            !conn_json.contains('\n'),
+            "watch NDJSON must stay single-line"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&conn_json).unwrap();
+        assert!(parsed.get("net_rx_bytes_per_sec").is_some());
+        assert!(parsed.get("net_tx_bytes_per_sec").is_some());
     }
 
     #[test]
@@ -2506,9 +2576,9 @@ mod tests {
         )
         .unwrap();
         let cli = Cli::parse_from(["omnimon", "rules", "load", path.to_str().unwrap()]);
-        // Schema may reject depending on exact rule shape; accept Ok or Err(1).
+        // Schema may reject depending on exact rule shape; accept Ok or Err(EXIT_USAGE).
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_USAGE));
         let _ = std::fs::remove_file(path);
     }
 
@@ -2569,13 +2639,13 @@ mod tests {
             "--target",
             "all",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_CRYPTO));
     }
 
     #[test]
     fn chat_without_key_returns_error() {
         let cli = Cli::parse_from(["omnimon", "chat", "--ai", "anthropic", "hello"]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2645,7 +2715,7 @@ mod tests {
             "--key-file",
             "/tmp/omnimon-definitely-missing-signing-key.b64",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
         let _ = std::fs::remove_file(artifact);
     }
 
@@ -2669,7 +2739,7 @@ mod tests {
     fn release_generate_keypair_runs() {
         let cli = Cli::parse_from(["omnimon", "release", "generate-keypair"]);
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2696,7 +2766,7 @@ mod tests {
             "--report-path",
             path.to_str().unwrap(),
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2708,9 +2778,8 @@ mod tests {
         ));
         std::fs::write(&report_path, r#"{"ok":true}"#).unwrap();
 
-        // Ensure no key is stored -> sync must return Err(1), never fake success.
+        // Ensure key fails on unreachable endpoint with EXIT_IO.
         let _ = cloud::save_cloud_key("cn_live_cli_sync_test_key");
-        // Point to an unroutable local port -> must fail with Err(1).
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -2728,7 +2797,10 @@ mod tests {
         let res = run_cli(cli);
         std::env::remove_var("OMNIMON_CN_API_BASE");
         let _ = std::fs::remove_file(&report_path);
-        assert_eq!(res, Err(1));
+        assert!(
+            matches!(res, Err(EXIT_CRYPTO) | Err(EXIT_IO)),
+            "unexpected exit code: {res:?}"
+        );
     }
 
     #[test]
@@ -2757,7 +2829,7 @@ mod tests {
             "--sig",
             "/tmp/omnimon-missing.sig.json",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2773,7 +2845,7 @@ mod tests {
             "--key-file",
             "/tmp/omnimon-missing-key.b64",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_IO));
     }
 
     #[test]
@@ -2805,7 +2877,7 @@ mod tests {
             "anthropic",
             "definitely-not-a-valid-anthropic-key",
         ]);
-        assert_eq!(run_cli(cli), Err(1));
+        assert_eq!(run_cli(cli), Err(EXIT_CRYPTO));
     }
 
     #[test]
@@ -2822,7 +2894,7 @@ mod tests {
             "https://example.com/",
         ]);
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(1));
+        assert!(result.is_ok() || result == Err(EXIT_IO));
     }
 
     #[test]
@@ -2861,7 +2933,7 @@ mod tests {
         let filter = NetworkFilter::default();
         print_network_text(&state, NetworkView::Alerts, &filter);
         print_network_text(&state, NetworkView::Top, &filter);
-        print_network_json(&state, NetworkView::Alerts, &filter);
-        print_network_json(&state, NetworkView::Top, &filter);
+        print_network_json(&state, NetworkView::Alerts, &filter, false).unwrap();
+        print_network_json(&state, NetworkView::Top, &filter, false).unwrap();
     }
 }

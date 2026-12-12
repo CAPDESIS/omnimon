@@ -202,8 +202,14 @@ class WorkflowGraphTests(unittest.TestCase):
         self.assertEqual(perms.get("attestations"), "write")
         steps = sign_job.get("steps", [])
         uses = [str(s.get("uses", "")) for s in steps]
-        self.assertTrue(any(u.startswith("actions/attest-build-provenance@") for u in uses))
-        self.assertTrue(any(u.startswith("actions/attest-sbom@") for u in uses))
+        self.assertTrue(
+            any(re.fullmatch(r"actions/attest-build-provenance@[0-9a-f]{40}(?:\s+#.*)?", u) for u in uses),
+            f"actions/attest-build-provenance must be SHA-pinned, got: {uses}",
+        )
+        self.assertTrue(
+            any(re.fullmatch(r"actions/attest-sbom@[0-9a-f]{40}(?:\s+#.*)?", u) for u in uses),
+            f"actions/attest-sbom must be SHA-pinned, got: {uses}",
+        )
         self.assertTrue(any("generate-sbom.py" in str(s.get("run", "")) for s in steps))
 
 
