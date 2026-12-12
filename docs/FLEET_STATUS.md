@@ -1,15 +1,15 @@
 # OmniMon (macmon) - Fleet Status
 
-**Current status, re-checked 2026-11-15 (UTC).** One desktop product (Rust crates `core`, `cli`, `omnimon-tui`, and `omnimon-desktop` Tauri host). There is no Free app and no Pro app. `CloudTier` is API account metadata parsed by `validate_cloud_key`, not an active feature-gating entitlement or second binary.
+**Current status, re-checked 2026-12-11 (UTC).** One desktop product (Rust crates `core`, `cli`, `omnimon-tui`, and `omnimon-desktop` Tauri host). There is no Free app and no Pro app. `CloudTier` is API account metadata parsed by `validate_cloud_key`, not an active feature-gating entitlement or second binary.
 
 | Ref | SHA / Version | Evidence |
 |---|---|---|
-| Desktop `origin/main` | `27d2f24b482861c91485a2ed6c566478cce878e7` (`27d2f24b`) | Local `main` and `origin/main` head; manifests (`v4/Cargo.toml`, `v4/apps/desktop/package.json`, `v4/apps/desktop/src-tauri/tauri.conf.json`) at `6.8.1`. |
-| Published GitHub Release | tag `v6.8.1` at `1c41ad3` (published `2026-11-05T05:19:55Z`) | `gh release view v6.8.1 --repo CAPDESIS/omnimon` is **Latest** with 12 assets (`OmniMon-6.8.1-macOS-Universal.dmg`, `OmniMon-6.8.1-Windows.msi`, Linux `.AppImage`/`.deb`/`.rpm`, `.sig.json` signatures, `releases.json`, `SHA256SUMS.txt`). |
-| Homebrew cask | `version "6.8.0"` | `distribution/homebrew/omnimon.rb` remains at `6.8.0` pending the `6.8.1` Universal DMG `sha256` bump. |
-| Landing `origin/main` | `b0ec37ecfdf17818181ac36895d142fbc` (`b0ec37ec`) | `chochy2001/omnimon_landing` (`Astro 7.4.7`, `Tailwind 4.3.3`); `src/consts.ts` pins `OMNIMON_VERSION = '6.8.1'` and `PUBLISHED_VERSION = '6.8.1'` (`5 Nov 2026`). |
+| Desktop `origin/main` | `5787134a2493ce85e726dd1c7f5652b750be53c4` (`5787134`) | `origin/main` head (Wave 1 `#279`); manifests (`v4/Cargo.toml`, `v4/apps/desktop/package.json`, `v4/apps/desktop/src-tauri/tauri.conf.json`) at `6.8.2`. |
+| Published GitHub Release | tag `v6.8.2` (published `2026-11-30`) | `gh release view v6.8.2 --repo CAPDESIS/omnimon` is **Latest** (`OmniMon-6.8.2-macOS-Universal.dmg`, `OmniMon-6.8.2-Windows.msi`, Linux `.AppImage`/`.deb`/`.rpm`, `.sig.json`, `releases.json`, `SHA256SUMS.txt`). |
+| Homebrew cask | `version "6.8.2"` | `distribution/homebrew/omnimon.rb` is pinned at `6.8.2` with the matching Universal DMG `sha256`. |
+| Landing `origin/main` | separate `chochy2001/omnimon_landing` repo | Nested git-ignored checkout; check `chochy2001/omnimon_landing` directly for landing parity. |
 
-Still open as of `2026-11-15`: bumping `distribution/homebrew/omnimon.rb` to `6.8.1`, owner verification of the CrabNebula updater endpoint, Apple Developer ID notarization (`notarytool`), and implementing notification click actions in `v4/apps/desktop/src-tauri/src/lib.rs`.
+Still open as of `2026-12-11` (operator-side): owner verification of the CrabNebula updater org/endpoint (`#262`), `TAURI_SIGNING_PRIVATE_KEY` secrets (`#229`), Apple Developer ID notarization (`notarytool`, `#197`), Windows Authenticode (`#198`), and `omnimon_landing` Dependabot mirror (`#233`).
 
 Everything below this line is preserved as historical point-in-time snapshots (`2026-11-05` and earlier).
 

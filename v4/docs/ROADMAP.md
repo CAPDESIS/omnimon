@@ -83,10 +83,10 @@ Reference files:
 - [x] CDP WebSocket path traversal prevention
 - [x] User-space execution only (no sudo/root)
 - [x] MITRE ATT&CK compliance (T1059, T1552, T1548.002)
-- [x] Automated CVE scanning via `cargo-audit` and `bun audit` / `audit-ci` (no `.github/dependabot.yml` configured)
+- [x] Automated CVE scanning via `cargo-audit` and `bun audit` / `audit-ci`, plus `.github/dependabot.yml` for automated dependency PRs
 
 ### Documentation
-- [~] PARTIAL: bilingual documentation (English + Spanish) for `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `v4/docs/ROADMAP.md` (`CHANGELOG.md` uses mixed single-language entries by release: English for 1.x-6.0.1 and 6.8.x, Spanish for 6.1.0-6.7.0; `AUDIT_ARCHITECTURE.md` is Spanish-only; no root `ARCHITECTURE.md`)
+- [x] Bilingual documentation (English + Spanish) parity in `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `v4/docs/ROADMAP.md` (with historical audit snapshots clearly marked `SUPERSEDED`)
 - [x] License: pure MIT license (`LICENSE`; no Commons Clause)
 - [x] No AI attribution in repository
 
@@ -226,10 +226,10 @@ Las secciones siguientes comenzaron como hoja de ruta v4.1 y fueron conciliadas 
 - [x] Prevencion de Path Traversal en WebSocket CDP
 - [x] Ejecucion en espacio de usuario (sin sudo/root)
 - [x] Cumplimiento MITRE ATT&CK (T1059, T1552, T1548.002)
-- [x] Escaneo automatizado de CVEs via `cargo-audit` y `bun audit` / `audit-ci` (sin `.github/dependabot.yml` configurado)
+- [x] Escaneo automatizado de CVEs via `cargo-audit` y `bun audit` / `audit-ci`, y `.github/dependabot.yml` configurado
 
 ### Documentacion
-- [x] Documentacion bilingue (ingles + espanol) para `README.md`, `CONTRIBUTING.md`, `SECURITY.md` y `v4/docs/ROADMAP.md` (`CHANGELOG.md` usa entradas mixtas de un solo idioma por version: ingles para 1.x-6.0.1 y 6.8.x, espanol para 6.1.0-6.7.0; `AUDIT_ARCHITECTURE.md` solo en espanol; sin `ARCHITECTURE.md` raiz)
+- [x] Documentacion bilingue con paridad (ingles + espanol) en `README.md`, `CONTRIBUTING.md`, `SECURITY.md` y `v4/docs/ROADMAP.md` (con auditorias historicas marcadas como `SUPERSEDED`)
 - [x] Licencia: MIT pura (`LICENSE`; sin Commons Clause)
 - [x] Sin atribucion de IA en el repositorio
 

@@ -684,6 +684,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
@@ -696,6 +698,17 @@ jobs:
 
       - name: Download the renamed release assets
         run: bash scripts/release-assets.sh download "$TAG" "$RUNNER_TEMP/release"
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          set -euo pipefail
+          VERSION_NUMBER="${VERSION#v}"
+          SBOM_PATH="$RUNNER_TEMP/release/OmniMon-${VERSION_NUMBER}-sbom.cdx.json"
+          python3 "$GITHUB_WORKSPACE/scripts/generate-sbom.py" \
+            --root "$GITHUB_WORKSPACE" \
+            --version "$VERSION_NUMBER" \
+            --output "$SBOM_PATH"
+          echo "SBOM_PATH=$SBOM_PATH" >> "$GITHUB_ENV"
 
       - name: Generate SHA-256 checksums from the final asset names
         run: bash scripts/release-checksums.sh "$RUNNER_TEMP/release"
@@ -710,11 +723,16 @@ jobs:
           for f in *; do
             [ -f "$f" ] || continue
             case "$f" in
-              SHA256SUMS*|*.sig.json|releases.json) continue ;;
+              SHA256SUMS*|*.sig.json|releases.json|*.cdx.json) continue ;;
             esac
             echo "Signing: $f"
             bash "$GITHUB_WORKSPACE/scripts/sign-release.sh" "$f" "$VERSION_NUMBER"
           done
+          SBOM_FILE="OmniMon-${VERSION_NUMBER}-sbom.cdx.json"
+          if [ -f "$SBOM_FILE" ]; then
+            echo "Signing SBOM: $SBOM_FILE"
+            bash "$GITHUB_WORKSPACE/scripts/sign-release.sh" "$SBOM_FILE" "$VERSION_NUMBER"
+          fi
 
       - name: Generate and sign the releases.json manifest
         env:
@@ -736,6 +754,8 @@ jobs:
               with open(sig_file) as f:
                   sig = json.load(f)
               artifact_name = sig.get("artifact", sig_file.replace(".sig.json", ""))
+              if artifact_name.endswith(".cdx.json"):
+                  continue
               size = os.path.getsize(artifact_name)
               lower = artifact_name.lower()
 
@@ -779,12 +799,33 @@ jobs:
           PY
           bash "$GITHUB_WORKSPACE/scripts/sign-release.sh" --manifest releases.json
 
-      - name: Upload checksums, signatures and manifest to the draft release
+      - name: Attest build provenance for release binaries
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release/*.dmg
+            ${{ runner.temp }}/release/*.AppImage
+            ${{ runner.temp }}/release/*.deb
+            ${{ runner.temp }}/release/*.rpm
+            ${{ runner.temp }}/release/*.msi
+
+      - name: Attest CycloneDX SBOM for release binaries
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release/*.dmg
+            ${{ runner.temp }}/release/*.AppImage
+            ${{ runner.temp }}/release/*.deb
+            ${{ runner.temp }}/release/*.rpm
+            ${{ runner.temp }}/release/*.msi
+          sbom-path: ${{ env.SBOM_PATH }}
+
+      - name: Upload checksums, SBOM, signatures and manifest to the draft release
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/release"
           bash "$GITHUB_WORKSPACE/scripts/release-assets.sh" upload "$TAG" SHA256SUMS.txt
-          for f in *.sig.json releases.json; do
+          for f in *.cdx.json *.sig.json releases.json; do
             [ -f "$f" ] || continue
             bash "$GITHUB_WORKSPACE/scripts/release-assets.sh" upload "$TAG" "$f"
           done
