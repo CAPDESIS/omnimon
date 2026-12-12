@@ -1,8 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import ZombieKiller from "../ZombieKiller.svelte";
+import enLocale from "../../locales/en.json";
+import esLocale from "../../locales/es.json";
 
 type ZombieCandidate = {
   pid: number;
@@ -437,5 +441,35 @@ describe("ZombieKiller", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toMatch(/event bus unavailable/);
     });
+  });
+
+  it("uses valid en/es locale keys across modified Wave 2 Svelte components", () => {
+    const hasKey = (localeObj: Record<string, unknown>, key: string): boolean => {
+      let cur: unknown = localeObj;
+      for (const part of key.split(".")) {
+        if (!cur || typeof cur !== "object" || !(part in cur)) return false;
+        cur = (cur as Record<string, unknown>)[part];
+      }
+      return typeof cur === "string";
+    };
+
+    const components = [
+      "Automations.svelte",
+      "ConnectionsTable.svelte",
+      "ProcessDetailsModal.svelte",
+      "ProfileSettings.svelte",
+      "ZombieKiller.svelte",
+    ];
+    const missing: string[] = [];
+    for (const file of components) {
+      const source = readFileSync(path.resolve(__dirname, "..", file), "utf8");
+      for (const match of source.matchAll(/\bt\(\s*["']([a-zA-Z0-9_.]+)["']/g)) {
+        const key = match[1];
+        if (!hasKey(enLocale as Record<string, unknown>, key) || !hasKey(esLocale as Record<string, unknown>, key)) {
+          missing.push(`${file}:${key}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });

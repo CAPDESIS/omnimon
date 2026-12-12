@@ -150,7 +150,10 @@
     try {
       await invoke("kill_zombie", { pid: zombie.pid, startTime: zombie.startTime });
       zombies = zombies.filter((z) => !(z.pid === zombie.pid && z.startTime === zombie.startTime));
-      toast.info(t("zombieKiller.title"), t("processes.killedProcess", { name: zombie.name, pid: zombie.pid }));
+      toast.info(
+        t("zombieKiller.title"),
+        `${t("zombieKiller.kill")}: ${zombie.name} (${t("zombieKiller.pidLabel", { pid: zombie.pid })})`,
+      );
     } catch (e) {
       const msg = t("zombieKiller.errorKillOne", { pid: zombie.pid, error: String(e) });
       error = msg;
