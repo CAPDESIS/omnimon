@@ -1,15 +1,77 @@
 use base64::Engine;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
+use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
-static ICON_CACHE: OnceLock<RwLock<HashMap<String, Option<String>>>> = OnceLock::new();
+const MAX_ICON_CACHE_ENTRIES: usize = 2048;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const ICON_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn icon_cache() -> &'static RwLock<HashMap<String, Option<String>>> {
-    ICON_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+#[derive(Default)]
+struct IconCacheState {
+    entries: HashMap<String, Option<String>>,
+    order: VecDeque<String>,
+}
+
+impl IconCacheState {
+    fn get(&self, key: &str) -> Option<&Option<String>> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: String, value: Option<String>) {
+        if self.entries.contains_key(&key) {
+            self.order.retain(|existing| existing != &key);
+            self.order.push_back(key.clone());
+            self.entries.insert(key, value);
+            return;
+        }
+        while self.entries.len() >= MAX_ICON_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
+
+type InFlightSignal = Arc<(Mutex<bool>, Condvar)>;
+
+static ICON_CACHE: OnceLock<RwLock<IconCacheState>> = OnceLock::new();
+static IN_FLIGHT_ICONS: OnceLock<Mutex<HashMap<String, InFlightSignal>>> = OnceLock::new();
+
+fn icon_cache() -> &'static RwLock<IconCacheState> {
+    ICON_CACHE.get_or_init(|| RwLock::new(IconCacheState::default()))
+}
+
+fn in_flight_map() -> &'static Mutex<HashMap<String, InFlightSignal>> {
+    IN_FLIGHT_ICONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct InFlightGuard<'a> {
+    map: &'a Mutex<HashMap<String, InFlightSignal>>,
+    key: String,
+    signal: InFlightSignal,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.map.lock() {
+            map.remove(&self.key);
+        }
+        let (done_lock, cvar) = &*self.signal;
+        if let Ok(mut done) = done_lock.lock() {
+            *done = true;
+            cvar.notify_all();
+        }
+    }
 }
 
 pub fn resolve_process_icon_data_url(
@@ -23,24 +85,104 @@ pub fn resolve_process_icon_data_url(
         .or_else(|| exe_path.map(|value| format!("path:{value}")))
         .unwrap_or_else(|| format!("name:{}:{}", process_name, exec_name));
 
-    if let Ok(cache) = icon_cache().read() {
-        if let Some(cached) = cache.get(&cache_key) {
-            return cached.clone();
-        }
+    resolve_with_singleflight(icon_cache(), in_flight_map(), cache_key, || {
+        resolve_native_icon_data_url(exe_path, bundle_id, process_name, exec_name)
+    })
+}
+
+fn resolve_with_singleflight<F>(
+    cache_lock: &RwLock<IconCacheState>,
+    flight_lock: &Mutex<HashMap<String, InFlightSignal>>,
+    cache_key: String,
+    resolver: F,
+) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    if let Some(cached) = cache_lock
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&cache_key)
+    {
+        return cached.clone();
     }
 
-    let resolved = resolve_native_icon_data_url(exe_path, bundle_id, process_name, exec_name);
+    loop {
+        let existing_signal = {
+            let mut flights = flight_lock.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cached) = cache_lock
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&cache_key)
+            {
+                return cached.clone();
+            }
+            if let Some(signal) = flights.get(&cache_key) {
+                Some(Arc::clone(signal))
+            } else {
+                let signal = Arc::new((Mutex::new(false), Condvar::new()));
+                flights.insert(cache_key.clone(), Arc::clone(&signal));
+                drop(flights);
 
-    if let Ok(mut cache) = icon_cache().write() {
-        // Cap cache at 2048 entries to prevent unbounded memory growth
-        // in long-running sessions with high process churn.
-        if cache.len() >= 2048 {
-            cache.clear();
+                let _guard = InFlightGuard {
+                    map: flight_lock,
+                    key: cache_key.clone(),
+                    signal,
+                };
+                let resolved = resolver();
+                cache_lock
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(cache_key, resolved.clone());
+                return resolved;
+            }
+        };
+
+        if let Some(signal) = existing_signal {
+            let (done_lock, cvar) = &*signal;
+            let mut done = done_lock.lock().unwrap_or_else(|p| p.into_inner());
+            while !*done {
+                done = cvar.wait(done).unwrap_or_else(|p| p.into_inner());
+            }
+            if let Some(cached) = cache_lock
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&cache_key)
+            {
+                return cached.clone();
+            }
         }
-        cache.insert(cache_key, resolved.clone());
     }
+}
 
-    resolved
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
+    let mut child = cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 fn resolve_native_icon_data_url(
@@ -145,19 +287,18 @@ fn macos_icon_data_url(exe_path: Option<&str>, bundle_id: Option<&str>) -> Optio
 
     if !output_path.exists() {
         let max_px = MACOS_ICON_MAX_PX.to_string();
-        let status = Command::new("sips")
-            .args([
-                "-Z",
-                &max_px,
-                "-s",
-                "format",
-                "png",
-                &icon_source.to_string_lossy(),
-                "--out",
-                &output_path.to_string_lossy(),
-            ])
-            .status()
-            .ok()?;
+        let mut cmd = Command::new("sips");
+        cmd.args([
+            "-Z",
+            &max_px,
+            "-s",
+            "format",
+            "png",
+            &icon_source.to_string_lossy(),
+            "--out",
+            &output_path.to_string_lossy(),
+        ]);
+        let status = run_command_with_timeout(&mut cmd, ICON_SUBPROCESS_TIMEOUT)?;
         if !status.success() {
             return None;
         }
@@ -248,13 +389,20 @@ fn linux_icon_data_url(
 
 #[cfg(target_os = "windows")]
 fn windows_icon_data_url(exe_path: Option<&str>) -> Option<String> {
-    use std::process::Command;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
 
     let exe_path = exe_path?;
-    let output = std::env::temp_dir().join(format!(
-        "omnimon-win-icon-{}.png",
-        exe_path.replace(['\\', ':'], "_")
-    ));
+    let mut hasher = DefaultHasher::new();
+    exe_path.hash(&mut hasher);
+    if let Ok(meta) = fs::metadata(exe_path) {
+        meta.len().hash(&mut hasher);
+        if let Ok(modified) = meta.modified() {
+            modified.hash(&mut hasher);
+        }
+    }
+    let output =
+        std::env::temp_dir().join(format!("omnimon-win-icon-{:016x}.png", hasher.finish()));
 
     if !output.exists() {
         let command = format!(
@@ -265,14 +413,13 @@ fn windows_icon_data_url(exe_path: Option<&str>) -> Option<String> {
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-Command", &command]);
 
-        #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let status = cmd.status().ok()?;
+        let status = run_command_with_timeout(&mut cmd, ICON_SUBPROCESS_TIMEOUT)?;
         if !status.success() {
             return None;
         }
@@ -437,5 +584,68 @@ mod tests {
             "definitely-not-a-real-process-name-xyz",
             "definitely-not-a-real-process-name-xyz",
         );
+    }
+
+    #[test]
+    fn singleflight_runs_resolver_once_for_concurrent_waiters() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = Arc::new(RwLock::new(IconCacheState::default()));
+        let flights = Arc::new(Mutex::new(HashMap::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let c1 = Arc::clone(&cache);
+        let f1 = Arc::clone(&flights);
+        let calls1 = Arc::clone(&calls);
+        let t1 = std::thread::spawn(move || {
+            resolve_with_singleflight(&c1, &f1, "same-key".into(), || {
+                calls1.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(80));
+                Some("data:image/png;base64,AA==".into())
+            })
+        });
+
+        std::thread::sleep(Duration::from_millis(15));
+        let c2 = Arc::clone(&cache);
+        let f2 = Arc::clone(&flights);
+        let calls2 = Arc::clone(&calls);
+        let t2 = std::thread::spawn(move || {
+            resolve_with_singleflight(&c2, &f2, "same-key".into(), || {
+                calls2.fetch_add(1, Ordering::SeqCst);
+                Some("data:image/png;base64,BB==".into())
+            })
+        });
+
+        let r1 = t1.join().unwrap();
+        let r2 = t2.join().unwrap();
+        assert_eq!(r1.as_deref(), Some("data:image/png;base64,AA=="));
+        assert_eq!(r2, r1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cache_evicts_oldest_without_clearing_entire_cache() {
+        let mut cache = IconCacheState::default();
+        for idx in 0..MAX_ICON_CACHE_ENTRIES {
+            cache.insert(format!("k-{idx}"), Some(format!("v-{idx}")));
+        }
+        assert_eq!(cache.entries.len(), MAX_ICON_CACHE_ENTRIES);
+
+        cache.insert("k-overflow".into(), Some("v-overflow".into()));
+        assert_eq!(cache.entries.len(), MAX_ICON_CACHE_ENTRIES);
+        assert!(cache.get("k-0").is_none());
+        assert!(cache.get("k-1").is_some());
+        assert!(cache.get("k-overflow").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subprocess_timeout_kills_slow_icon_command() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        let start = Instant::now();
+        let status = run_command_with_timeout(&mut cmd, Duration::from_millis(80));
+        assert!(status.is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

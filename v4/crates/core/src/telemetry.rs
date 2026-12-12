@@ -42,9 +42,34 @@ pub struct TelemetrySnapshot {
 }
 
 pub fn telemetry_snapshot(limit: Option<usize>) -> TelemetrySnapshot {
-    crate::watcher::with_cached_state(|state| {
-        build_telemetry_snapshot_from_state(state, limit, true)
+    telemetry_snapshot_with_resolver(limit, |exe, bundle, name, exec| {
+        crate::app_icons::resolve_process_icon_data_url(exe, bundle, name, exec)
     })
+}
+
+fn telemetry_snapshot_with_resolver<F>(limit: Option<usize>, resolver: F) -> TelemetrySnapshot
+where
+    F: FnMut(Option<&str>, Option<&str>, &str, &str) -> Option<String>,
+{
+    let mut snapshot = crate::watcher::with_cached_state(|state| {
+        build_telemetry_snapshot_from_state(state, limit, false)
+    });
+    populate_snapshot_icons(&mut snapshot, resolver);
+    snapshot
+}
+
+fn populate_snapshot_icons<F>(snapshot: &mut TelemetrySnapshot, mut resolver: F)
+where
+    F: FnMut(Option<&str>, Option<&str>, &str, &str) -> Option<String>,
+{
+    for proc_view in &mut snapshot.processes {
+        proc_view.icon_data_url = resolver(
+            proc_view.exe_path.as_deref(),
+            proc_view.bundle_id.as_deref(),
+            &proc_view.name,
+            &proc_view.exec_name,
+        );
+    }
 }
 
 /// Builds a [`TelemetrySnapshot`] from an explicit [`crate::watcher::SystemState`].
@@ -250,5 +275,51 @@ mod tests {
         assert_eq!(chrome.pids, vec![10, 11]);
 
         let _ = SystemState::default();
+    }
+
+    #[test]
+    fn telemetry_snapshot_resolves_icons_outside_state_lock() {
+        use std::sync::{Arc, RwLock};
+
+        let mut initial = SystemState::default();
+        initial.cached_process_info.push(CachedProcessInfo {
+            pid: 42,
+            name: "DemoApp".into(),
+            exec_name: "DemoApp".into(),
+            memory_bytes: 1024,
+            ..Default::default()
+        });
+        let state_lock = Arc::new(RwLock::new(initial));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+        let lock_reader = Arc::clone(&state_lock);
+        let reader_handle = std::thread::spawn(move || {
+            let mut snapshot = {
+                let guard = lock_reader.read().unwrap();
+                build_telemetry_snapshot_from_state(&guard, Some(10), false)
+            };
+            populate_snapshot_icons(&mut snapshot, |_, _, _, _| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Some("data:image/png;base64,AA==".into())
+            });
+            snapshot
+        });
+
+        entered_rx.recv().unwrap();
+        // Writer MUST acquire write lock immediately while icon resolver is blocked.
+        let mut write_guard = state_lock
+            .try_write()
+            .expect("write lock must not be blocked by slow icon resolution");
+        write_guard.total_memory_bytes = 9999;
+        drop(write_guard);
+
+        release_tx.send(()).unwrap();
+        let snap = reader_handle.join().unwrap();
+        assert_eq!(
+            snap.processes[0].icon_data_url.as_deref(),
+            Some("data:image/png;base64,AA==")
+        );
     }
 }

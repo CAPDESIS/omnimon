@@ -31,7 +31,11 @@ pub struct Settings {
     pub theme: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "localePreference",
+        alias = "locale",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub locale: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_threshold: Option<f64>,
@@ -450,5 +454,19 @@ mod tests {
             // normalize_ai_profile), never coerced back to "general".
             assert_eq!(settings.ai_profile.as_deref(), Some(profile));
         }
+    }
+
+    #[test]
+    fn settings_reads_both_locale_preference_and_legacy_locale_keys() {
+        let from_desktop: Settings =
+            serde_json::from_str(r#"{"localePreference":"es"}"#).expect("parse localePreference");
+        assert_eq!(from_desktop.locale.as_deref(), Some("es"));
+
+        let from_legacy_cli: Settings =
+            serde_json::from_str(r#"{"locale":"es"}"#).expect("parse legacy locale");
+        assert_eq!(from_legacy_cli.locale.as_deref(), Some("es"));
+
+        let serialized = serde_json::to_string(&from_legacy_cli).unwrap();
+        assert!(serialized.contains("\"localePreference\":\"es\""));
     }
 }

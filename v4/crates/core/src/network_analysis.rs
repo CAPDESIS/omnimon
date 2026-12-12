@@ -50,17 +50,24 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
-    /// Parse from platform-specific string representations.
+    /// Parse from platform-specific (and localized Windows) string representations.
     pub fn from_str_loose(s: &str) -> Self {
-        match s.trim().to_uppercase().as_str() {
-            "ESTABLISHED" | "ESTAB" => Self::Established,
-            "LISTEN" | "LISTENING" => Self::Listen,
-            "TIME_WAIT" | "TIMEWAIT" | "TIME-WAIT" => Self::TimeWait,
-            "CLOSE_WAIT" | "CLOSEWAIT" | "CLOSE-WAIT" => Self::CloseWait,
-            "SYN_SENT" | "SYNSENT" | "SYN-SENT" => Self::SynSent,
-            "SYN_RECEIVED" | "SYN_RECV" | "SYNRECEIVED" | "SYN-RECEIVED" => Self::SynReceived,
-            "CLOSED" | "CLOSE" => Self::Closed,
-            "UNCONN" => Self::Closed,
+        let normalized = s.trim().to_uppercase().replace([' ', '-'], "_");
+        match normalized.as_str() {
+            "ESTABLISHED" | "ESTAB" | "ESTABLECIDO" | "ESTABLECIDA" | "ESTABELECIDA"
+            | "ETABLIE" | "ÉTABLIE" | "HERGESTELLT" | "STABILITA" => Self::Established,
+            "LISTEN" | "LISTENING" | "ESCUCHANDO" | "ESCUCHA" | "OUVINDO" | "ESCUTA" | "ECOUTE"
+            | "À_L'ÉCOUTE" | "ABHOREN" | "ABHÖREN" | "IN_ASCOLTO" => Self::Listen,
+            "TIME_WAIT" | "TIMEWAIT" | "ESPERA_TIEMPO" | "TIEMPO_ESPERA" | "ESPERA" | "WARTEND" => {
+                Self::TimeWait
+            }
+            "CLOSE_WAIT" | "CLOSEWAIT" | "CERRAR_ESPERA" | "ESPERA_CIERRE"
+            | "SCHLIESSEN_WARTEN" => Self::CloseWait,
+            "SYN_SENT" | "SYNSENT" | "SYN_ENVIADO" | "SYN_GESENDET" => Self::SynSent,
+            "SYN_RECEIVED" | "SYN_RECV" | "SYNRECEIVED" | "SYN_RECIBIDO" | "SYN_RECEBIDO"
+            | "SYN_EMPFANGEN" => Self::SynReceived,
+            "CLOSED" | "CLOSE" | "CERRADO" | "CERRANDO" | "FECHADO" | "FERME" | "FERMÉ"
+            | "GESCHLOSSEN" | "CHIUSO" | "UNCONN" => Self::Closed,
             _ => Self::Unknown,
         }
     }
@@ -534,6 +541,24 @@ fn resolve_hostname_unix(ip: &IpAddr) -> Option<String> {
     None
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn parse_nslookup_hostname(text: &str) -> Option<String> {
+    const NAME_LABELS: &[&str] = &["name:", "nombre:", "nom:", "nome:"];
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        for label in NAME_LABELS {
+            if lower.starts_with(label) {
+                let value = trimmed[label.len()..].trim();
+                if !value.is_empty() && value.len() < 256 {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "windows")]
 fn resolve_hostname_windows(ip: &IpAddr) -> Option<String> {
     use std::os::windows::process::CommandExt;
@@ -552,18 +577,7 @@ fn resolve_hostname_windows(ip: &IpAddr) -> Option<String> {
     let output = wait_with_timeout(child, DNS_LOOKUP_TIMEOUT).ok()?;
 
     let text = String::from_utf8_lossy(&output.stdout);
-    // nslookup output: "Name:    hostname.example.com"
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(name) = trimmed.strip_prefix("Name:") {
-            let hostname = name.trim().to_string();
-            if !hostname.is_empty() && hostname.len() < 256 {
-                return Some(hostname);
-            }
-        }
-    }
-
-    None
+    parse_nslookup_hostname(&text)
 }
 
 /// Bulk-resolve hostnames for a list of connections. Enqueues unknown IPs
@@ -630,24 +644,67 @@ fn get_connections_macos() -> Result<Vec<NetworkConnection>, String> {
     parse_lsof_output(&text)
 }
 
-/// Wait for a child process with a timeout. Kills the process if it exceeds the deadline.
+/// Wait for a child process with a timeout. Kills and reaps the process if it
+/// exceeds the deadline so hung subprocesses never leak.
 fn wait_with_timeout(
-    child: std::process::Child,
+    mut child: std::process::Child,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    use std::sync::mpsc;
+    use std::io::Read;
 
-    let (tx, rx) = mpsc::channel();
-
-    std::thread::spawn(move || {
-        let result = child.wait_with_output();
-        let _ = tx.send(result);
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
     });
 
-    match rx.recv_timeout(timeout) {
-        Ok(result) => result.map_err(|e| format!("process error: {e}")),
-        Err(_) => Err(format!("command timed out after {}s", timeout.as_secs())),
-    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
+                    return Err(format!("command timed out after {}ms", timeout.as_millis()));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("process error: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Parse lsof -F output format.
@@ -1515,25 +1572,23 @@ fn parse_netstat_line(line: &str, pid_names: &HashMap<u32, String>) -> Option<Ne
     let (local_addr, local_port) = parse_addr_port(cols[1])?;
 
     // Parse remote address:port and state (TCP only)
-    let (remote_addr, remote_port, state, pid_col_idx) = if protocol == Protocol::TCP {
+    let (remote_addr, remote_port, state, pid) = if protocol == Protocol::TCP {
         if cols.len() < 5 {
             return None;
         }
         let (ra, rp) = parse_addr_port(cols[2])?;
-        let st = ConnectionState::from_str_loose(cols[3]);
-        (ra, rp, st, 4)
+        let pid_idx = cols.len() - 1;
+        let state_joined = cols[3..pid_idx].join(" ");
+        let st = ConnectionState::from_str_loose(&state_joined);
+        let parsed_pid = cols[pid_idx].parse::<u32>().unwrap_or(0);
+        (ra, rp, st, parsed_pid)
     } else {
         // UDP: no state column, remote might be "*:*"
         let (ra, rp) =
             parse_addr_port(cols[2]).unwrap_or((IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0));
-        (ra, rp, ConnectionState::Unknown, 3)
+        let parsed_pid = cols.last().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        (ra, rp, ConnectionState::Unknown, parsed_pid)
     };
-
-    // Parse PID (last column)
-    let pid: u32 = cols
-        .get(pid_col_idx)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
 
     let process_name = pid_names
         .get(&pid)
@@ -1750,6 +1805,63 @@ mod tests {
             ConnectionState::from_str_loose("garbage"),
             ConnectionState::Unknown
         );
+        // Localized Spanish / French / German Windows states (#175)
+        assert_eq!(
+            ConnectionState::from_str_loose("ESTABLECIDO"),
+            ConnectionState::Established
+        );
+        assert_eq!(
+            ConnectionState::from_str_loose("ESCUCHANDO"),
+            ConnectionState::Listen
+        );
+        assert_eq!(
+            ConnectionState::from_str_loose("ESPERA_TIEMPO"),
+            ConnectionState::TimeWait
+        );
+        assert_eq!(
+            ConnectionState::from_str_loose("À L'ÉCOUTE"),
+            ConnectionState::Listen
+        );
+        assert_eq!(
+            ConnectionState::from_str_loose("HERGESTELLT"),
+            ConnectionState::Established
+        );
+    }
+
+    #[test]
+    fn localized_windows_netstat_and_nslookup_fixtures() {
+        let mut pid_names = HashMap::new();
+        pid_names.insert(4242, "chrome.exe".to_string());
+        let line = "  TCP    192.168.1.10:50123     93.184.216.34:443      ESTABLECIDO     4242";
+        let conn = parse_netstat_line(line, &pid_names).expect("Spanish netstat line parses");
+        assert_eq!(conn.state, ConnectionState::Established);
+        assert_eq!(conn.pid, 4242);
+        assert_eq!(conn.process_name, "chrome.exe");
+
+        let nslookup_es = "\
+Servidor:  dns.google\n\
+Address:  8.8.8.8\n\n\
+Nombre:  example.com\n\
+Address:  93.184.216.34\n";
+        assert_eq!(
+            parse_nslookup_hostname(nslookup_es).as_deref(),
+            Some("example.com")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_timeout_kills_slow_child() {
+        let child = std::process::Command::new("sleep")
+            .arg("5")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn sleep");
+        let start = Instant::now();
+        let res = wait_with_timeout(child, Duration::from_millis(100));
+        assert!(res.is_err());
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
