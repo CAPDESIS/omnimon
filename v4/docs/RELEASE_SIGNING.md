@@ -175,6 +175,22 @@ El workflow `.github/workflows/omnimon-ci.yml` referencia estos secrets en:
   y deberán descargar manualmente la nueva versión
 - Documentar la rotación en el changelog del release
 
+### Custodia, Respaldo y Recuperación de Claves (Key Escrow)
+
+Para evitar pérdida de capacidad de firma ante rotación de administradores o borrado accidental de secretos en GitHub Actions:
+
+1. **Responsables y custodia:**
+   - **Custodio primario:** Maintainer principal de `CAPDESIS/omnimon` (gestor de contraseñas cifrado de la organización).
+   - **Respaldo secundario (offline escrow):** Copia cifrada con passphrase en almacenamiento offline (bóveda física / hardware-backed backup) separada del repositorio y de GitHub Actions. Nunca se imprime el valor de la clave privada ni se almacena en el repo o en logs.
+2. **Qué se respalda:**
+   - Semilla privada Ed25519 (`ED25519_SIGNING_KEY`, 32 bytes base64) junto con el SHA-256 de su clave pública (`v4/crates/core/src/release-signing.pub`) como huella de verificación.
+   - Clave privada minisign de Tauri Updater (`TAURI_SIGNING_PRIVATE_KEY` y su passphrase cuando se habilite el updater) junto con su fingerprint en `tauri.conf.json`.
+3. **Procedimiento de restauración:**
+   - Descifrar el respaldo offline en una estación limpia, verificar que la clave pública derivada coincide exactamente con `v4/crates/core/src/release-signing.pub` (p. ej. `bash scripts/sign-release.sh --check-key`), y cargar el valor en `Settings > Secrets and variables > Actions` (`CAPDESIS/omnimon`).
+   - Ejecutar un `workflow_dispatch` de verificación sin publicar y limpiar archivos temporales locales (`shred`/`rm -P`).
+4. **Respuesta ante compromiso o pérdida sin respaldo:**
+   - Generar un nuevo par de claves (`omnimon release generate-keypair`), actualizar `v4/crates/core/src/release-signing.pub`, reemplazar `ED25519_SIGNING_KEY` en GitHub Secrets y publicar un aviso de rotación en `CHANGELOG.md` y el release siguiente.
+
 ## Verificación por Usuarios Finales
 
 Los usuarios pueden verificar la integridad de un download:
@@ -184,6 +200,18 @@ Los usuarios pueden verificar la integridad de un download:
 # 2. Verificar con la clave pública del proyecto:
 omnimon release verify OmniMon-6.8.2-macOS-Universal.dmg \
   --sig OmniMon-6.8.2-macOS-Universal.dmg.sig.json \
+  --pubkey "CLAVE_PUBLICA_BASE64"
+```
+
+O verificar procedencia SLSA y SBOM (CycloneDX 1.5) publicados en cada release:
+
+```bash
+# Verificar atestación SLSA de procedencia de compilación
+gh attestation verify OmniMon-6.8.2-macOS-Universal.dmg --repo CAPDESIS/omnimon
+
+# Verificar firma Ed25519 del SBOM CycloneDX
+omnimon release verify OmniMon-6.8.2-sbom.cdx.json \
+  --sig OmniMon-6.8.2-sbom.cdx.json.sig.json \
   --pubkey "CLAVE_PUBLICA_BASE64"
 ```
 

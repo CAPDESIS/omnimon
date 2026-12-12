@@ -1,3 +1,5 @@
+> SUPERSEDED (2026-12-11): Historical v6.0.1/2026-03-08 audit snapshot preserved for reference. Current architecture and compliance live in root docs (`README.md`, `COMMANDS_REFERENCE.md`, `SECURITY.md`, `NIST_COMPLIANCE.md`, `CVE_REPORT.md`).
+
 # MASTER_AUDIT.md — Auditoría Unificada OmniMon v6.0.1
 
 > Estado actual 2026-06-29: este documento es una captura histórica del

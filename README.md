@@ -248,7 +248,13 @@ OmniMon es un monitor de sistema multiplataforma construido con Rust, Tauri y Sv
 
 > **Estado de release (2026-11-30):** Los manifiestos del workspace están en **6.8.2** y el release **[`v6.8.2`](https://github.com/CAPDESIS/omnimon/releases/tag/v6.8.2)** está publicado como **Latest** (`2026-11-30`) en GitHub Releases. El cask de Homebrew en [`distribution/homebrew/omnimon.rb`](distribution/homebrew/omnimon.rb) está en **6.8.2** con el `sha256` del DMG universal correspondiente. Verifica con `gh release view --repo CAPDESIS/omnimon`.
 
-> **Nota:** esta traduccion cubre Caracteristicas, Inicio Rapido, CLI, proveedores de IA y documentacion. Las secciones Tech Stack, Directory Layout, Usage (GUI/TUI), Test/Lint/CI y Architecture Overview solo existen en ingles, arriba en este mismo archivo.
+> **Nota:** esta traduccion cubre todo el documento principal en espanol: Stack Tecnologico, Caracteristicas, Estructura del Repositorio, Inicio Rapido, Uso (GUI/CLI/TUI), Proveedores de IA, Pruebas/Lint/CI, Documentacion, Resumen de Arquitectura, Licencia y Apoyo.
+
+## Stack Tecnologico
+
+- **Workspace Rust (`v4/Cargo.toml`, `6.8.2`)**: Rust edition `2021` (toolchain CI `1.97.1`), `sysinfo 0.30`, `tokio 1`, `reqwest 0.13`, `keyring 3`, `aes-gcm 0.10`, `ed25519-dalek 3`, `pcap 1` (macOS), `aya 0.13` (Linux eBPF), `ratatui 0.30`, `clap 4.5`
+- **Host de escritorio y UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.0`, Svelte `5.57.3`, TypeScript `6.0.x`, Vite `8.3.8`, Bun `1.4.x` (`1.4.5` en CI), Vitest `4.1.12`, Playwright `1.65.1`
+- **Estandar de IA**: **OpenRouter** como estandar preferido de producto en la flota (`api.openai.com` directo eliminado; validado por `scripts/openrouter-only-validate.py`)
 
 ## Caracteristicas
 
@@ -263,6 +269,10 @@ OmniMon es un monitor de sistema multiplataforma construido con Rust, Tauri y Sv
 - **Tres interfaces** - GUI de escritorio (`omnimon-desktop`), CLI (`cli`) e interfaz TUI interactiva (`omnimon-tui`)
 - **macOS Memory Guard** - LaunchAgent opcional (`tools/macos-memory-guard/`) que cierra leftovers idle sin tocar Warp, Chrome ni `fseventsd`
 - **Identidad al matar** - Escritorio, CLI y TUI usan `(pid, start_time)`, no el PID solo
+
+## Estructura del Repositorio
+
+Consulta el arbol detallado en [Directory Layout](#directory-layout) (`v4/crates/{core,cli,tui}`, `v4/apps/desktop`, `tools/macos-memory-guard/`, `scripts/`, `distribution/homebrew/`, `docs/`, `.github/workflows/`).
 
 ## Inicio Rapido
 
@@ -297,7 +307,13 @@ cd omnimon/v4
 make dev
 ```
 
-## Uso del CLI
+## Uso (GUI, CLI y TUI)
+
+### GUI de Escritorio
+
+Inicia OmniMon desde el menu de aplicaciones o la bandeja del sistema (`tray`); permanece activo en segundo plano.
+
+### Uso del CLI
 
 ```bash
 omnimon status                                     # Vista general del sistema
@@ -308,6 +324,14 @@ omnimon chat --ai openrouter "Como puedo reducir el uso de memoria en general?"
 omnimon security-scan                              # Auditoria de seguridad
 omnimon doctor                                     # Diagnostico del sistema
 ```
+
+### TUI (Interfaz de Terminal)
+
+```bash
+omnimon tui
+```
+
+Panel interactivo estilo `htop` con tabla de procesos, medidores del sistema y chat IA integrado (`s` ordenar, `K` terminar con confirmacion, `Tab` cambiar panel).
 
 ## Proveedores de IA
 
@@ -324,6 +348,13 @@ OpenAI directo (`api.openai.com`) se elimino en toda la flota: usa OpenRouter co
 
 Guarda claves de forma segura: `omnimon apikey --ai <proveedor> <clave>` (almacenado en Keyring del OS).
 
+## Pruebas, Lint y CI
+
+- **Rust (`v4/`)**: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --test-threads=1`
+- **Frontend (`v4/apps/desktop/`)**: `bun install --frozen-lockfile`, `bun run typecheck`, `bun run test`, `bun run test:coverage`, `bun run build`, `bun run test:e2e`
+- **Contratos y seguridad (raiz)**: `python3 scripts/openrouter-only-validate.py --root . --app omnimon`, `python3 scripts/test_docs_contract.py`, `python3 scripts/test_cve_report.py`, `python3 scripts/test_release_pipeline.py -v`
+- **Workflows CI/CD**: ver [CI/CD Workflows](#cicd-workflows) arriba (`.github/workflows/omnimon-ci.yml`, `release-policy.yml`, `.github/dependabot.yml`).
+
 ## Documentacion
 
 | Documento | Descripcion |
@@ -335,6 +366,10 @@ Guarda claves de forma segura: `omnimon apikey --ai <proveedor> <clave>` (almace
 | [Referencia de Comandos](COMMANDS_REFERENCE.md) | Acciones AI, comandos CLI y catalogo IPC |
 | [Roadmap](docs/ROADMAP.md) | Hoja de ruta y estado verificado |
 | [Contribuir](CONTRIBUTING.md) | Setup de desarrollo y convenciones |
+
+## Resumen de Arquitectura
+
+Cuatro crates en el workspace Rust de `v4/`: `core` (`macmon_core`), `cli`, `omnimon-tui` y `omnimon-desktop` (host Tauri + frontend Svelte 5). Consulta [Architecture Overview](#architecture-overview) y [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Licencia
 
