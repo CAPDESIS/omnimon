@@ -803,15 +803,25 @@ pub fn reset_network_alert_state_for_tests() {
 mod tests {
     #[test]
     fn active_rules_survive_poisoned_lock() {
+        // Touches the global RULES store: serialize with the other global test.
+        let _guard = test_guard();
         let _ = std::thread::spawn(|| {
             let _guard = rules_state().write().unwrap_or_else(|e| e.into_inner());
             panic!("poison network alert rules lock");
         })
         .join();
         assert!(rules_state().is_poisoned());
-        set_active_rules(Vec::new());
-        assert!(active_rules().is_empty());
+        // A non-empty round trip: before the recovery, writes on a poisoned
+        // lock were dropped and reads returned an empty default.
+        let rule = rule_with(AlertCondition::NewExternalConnection {
+            exclude_known: false,
+        });
+        set_active_rules(vec![rule]);
+        let rules = active_rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, "r1");
         reset_network_alert_state_for_tests();
+        assert!(active_rules().is_empty());
     }
 
     fn rule_with(condition: AlertCondition) -> NetworkAlertRule {
