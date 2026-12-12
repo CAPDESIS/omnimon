@@ -27,6 +27,8 @@ export const stats = writable<SystemStats | null>(null);
 
 /** Writable store holding the list of open browser tabs across all supported browsers. */
 export const browserTabs = writable<BrowserTab[]>([]);
+/** Last browser-tab listing failure (e.g. macOS Automation permission denied), or null. */
+export const browserTabsError = writable<string | null>(null);
 
 /** Whether the initial metrics fetch is still in progress. */
 export const loading = writable(true);
@@ -420,12 +422,14 @@ export function dismissAiSuggestions(): void {
 }
 
 // --- Browser tabs (separate, slower polling) ---
-async function fetchBrowserTabs(): Promise<void> {
+export async function fetchBrowserTabs(): Promise<void> {
   try {
     const tabs = await ipcGetBrowserTabs();
     browserTabs.set(tabs);
-  } catch {
-    // Best-effort — don't block anything
+    browserTabsError.set(null);
+  } catch (e) {
+    // Best-effort — don't block anything, but surface the reason to the UI.
+    browserTabsError.set(e instanceof Error ? e.message : String(e));
   }
 }
 
@@ -528,6 +532,7 @@ export function _resetForTest(): void {
   processes.set([]);
   stats.set(null);
   browserTabs.set([]);
+  browserTabsError.set(null);
   loading.set(true);
   search.set("");
   selectedPids.set(new Set());

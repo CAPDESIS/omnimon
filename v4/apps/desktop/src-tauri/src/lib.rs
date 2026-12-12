@@ -1074,6 +1074,15 @@ fn clear_ai_cache() -> Result<(), String> {
 const TRAY_DEBOUNCE_MS: u64 = 300;
 static TRAY_EPOCH: OnceLock<Instant> = OnceLock::new();
 static LAST_TRAY_ACTION_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Set once the "still running in the tray" notice has been emitted.
+static TRAY_NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// True only the first time it is called with `flag` (swap-once latch).
+fn first_time(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
+}
 
 fn tray_monotonic_ms() -> u64 {
     let start = TRAY_EPOCH.get_or_init(Instant::now);
@@ -1291,7 +1300,10 @@ pub fn run() {
                 .tooltip(tr(locale, "tray.tooltip_idle"))
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => app.exit(0),
-                    "show" => show_main_window(app),
+                    "show" => {
+                        show_main_window(app);
+                        let _ = app.emit("navigate-dashboard", ());
+                    }
                     "settings" => {
                         show_main_window(app);
                         let _ = app.emit("open-settings", ());
@@ -1358,6 +1370,9 @@ pub fn run() {
                             // macOS: Hide to tray for better UX
                             api.prevent_close();
                             hide_main_window(&app_handle);
+                            if first_time(&TRAY_NOTICE_SHOWN) {
+                                let _ = app_handle.emit("hidden-to-tray", ());
+                            }
                         }
 
                         #[cfg(not(target_os = "macos"))]
@@ -1489,6 +1504,13 @@ mod tests {
             conf.pointer("/app/trayIcon").is_none(),
             "app.trayIcon must stay unset: run() builds the only tray icon"
         );
+    }
+
+    #[test]
+    fn tray_notice_latch_fires_once() {
+        let flag = AtomicBool::new(false);
+        assert!(first_time(&flag));
+        assert!(!first_time(&flag));
     }
 
     #[test]
