@@ -651,4 +651,62 @@ mod tests {
         let borrowed_count = with_cached_state(|s| s.cached_process_info.len());
         assert_eq!(borrowed_count, state.cached_process_info.len());
     }
+
+    #[test]
+    fn release_profile_allows_catch_unwind_recovery() {
+        // Behavioral half: the same pattern the watcher tick uses — a
+        // panicking tick is caught and the loop continues to a good tick.
+        // Under `panic = "abort"` (release) the panic aborts the process
+        // instead of returning `Err` here (#348).
+        let mut ticks = 0u32;
+        let mut recovered = false;
+        for _ in 0..2 {
+            ticks += 1;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if ticks == 1 {
+                    panic!("induced tick panic");
+                }
+            }));
+            if result.is_err() {
+                recovered = true;
+            }
+        }
+        assert!(recovered, "first tick panic must be caught, not abort");
+        assert_eq!(ticks, 2, "loop must continue after a caught panic");
+
+        // Profile half: the real workspace manifest must not put release
+        // back on `panic = "abort"`, which would silently disable every
+        // production `catch_unwind` boundary (#348).
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Cargo.toml")
+            .canonicalize()
+            .expect("workspace Cargo.toml must exist");
+        let text = std::fs::read_to_string(&manifest).expect("read workspace Cargo.toml");
+        let mut in_release = false;
+        let mut saw_release = false;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_release = trimmed == "[profile.release]";
+                saw_release |= in_release;
+                continue;
+            }
+            if in_release {
+                let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+                assert_ne!(
+                    compact, "panic=\"abort\"",
+                    "release profile must not declare panic = \"abort\"; \
+                     catch_unwind boundaries cannot recover under abort"
+                );
+                assert!(
+                    !compact.starts_with("panic=") || compact.contains("unwind"),
+                    "release panic strategy must be unwind, got: {trimmed}"
+                );
+            }
+        }
+        assert!(
+            saw_release,
+            "workspace manifest must declare [profile.release]"
+        );
+    }
 }
