@@ -6,7 +6,7 @@ description = "OmniMon real-time terminal interface (ratatui + crossterm)"
 
 [dependencies]
 ratatui = "0.30"
-crossterm = "0.28"
+crossterm = "0.29"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 unicode-width = "0.2"
 tracing = "0.1"
