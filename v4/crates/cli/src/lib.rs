@@ -561,6 +561,45 @@ fn cli_startup_wait() {
     }
 }
 
+/// Which browser tab action produced an outcome, used for CLI messages.
+#[derive(Clone, Copy)]
+enum TabAction {
+    Close,
+    Focus,
+}
+
+/// Maps a tab provider outcome to the CLI result. Anything other than a
+/// confirmed success (`Ok(true)`) is a failure and must exit nonzero so that
+/// scripts can detect it.
+fn tab_action_exit(outcome: Result<bool, String>, action: TabAction) -> Result<(), i32> {
+    let (ok_msg, not_done_msg, err_label) = match action {
+        TabAction::Close => (
+            "Tab successfully closed.",
+            "Tab not found or could not be closed.",
+            "Error closing tab",
+        ),
+        TabAction::Focus => (
+            "Tab successfully focused.",
+            "Tab not found or could not be focused.",
+            "Error focusing tab",
+        ),
+    };
+    match outcome {
+        Ok(true) => {
+            println!("{ok_msg}");
+            Ok(())
+        }
+        Ok(false) => {
+            eprintln!("{not_done_msg}");
+            Err(1)
+        }
+        Err(e) => {
+            eprintln!("{err_label}: {e}");
+            Err(1)
+        }
+    }
+}
+
 fn build_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -841,11 +880,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     browser: kind,
                 };
                 let provider = NativeTabProvider;
-                match provider.close_tab(kind, &tab) {
-                    Ok(true) => println!("Tab successfully closed."),
-                    Ok(false) => println!("Tab not found or could not be closed."),
-                    Err(e) => eprintln!("Error closing tab: {}", e),
-                }
+                tab_action_exit(provider.close_tab(kind, &tab), TabAction::Close)?;
             }
             TabCommands::Focus { browser, id, url } => {
                 use std::str::FromStr;
@@ -863,11 +898,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     browser: kind,
                 };
                 let provider = NativeTabProvider;
-                match provider.focus_tab(kind, &tab) {
-                    Ok(true) => println!("Tab successfully focused."),
-                    Ok(false) => println!("Tab not found or could not be focused."),
-                    Err(e) => eprintln!("Error focusing tab: {}", e),
-                }
+                tab_action_exit(provider.focus_tab(kind, &tab), TabAction::Focus)?;
             }
         },
         Commands::Chat { ai, prompt } => {
@@ -1882,6 +1913,22 @@ mod tests {
         ONCE.call_once(|| {
             keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
         });
+    }
+
+    #[test]
+    fn tab_action_exit_fails_unless_provider_confirms() {
+        assert_eq!(tab_action_exit(Ok(true), TabAction::Close), Ok(()));
+        assert_eq!(tab_action_exit(Ok(true), TabAction::Focus), Ok(()));
+        assert_eq!(tab_action_exit(Ok(false), TabAction::Close), Err(1));
+        assert_eq!(tab_action_exit(Ok(false), TabAction::Focus), Err(1));
+        assert_eq!(
+            tab_action_exit(Err("cdp unreachable".into()), TabAction::Close),
+            Err(1)
+        );
+        assert_eq!(
+            tab_action_exit(Err("cdp unreachable".into()), TabAction::Focus),
+            Err(1)
+        );
     }
 
     #[test]

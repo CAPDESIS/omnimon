@@ -343,17 +343,21 @@ export interface AiProviderDef {
   id: AiProviderKind;
   label: string;
   models: string[];
+  /** False for local providers (Ollama) that never need an API key. */
+  requiresApiKey: boolean;
 }
 
 export const AI_PROVIDERS: AiProviderDef[] = [
   {
     id: "ollama",
     label: "settings.providers.ollama",
+    requiresApiKey: false,
     models: ["llama3.2", "llama3.1", "mistral", "gemma2", "qwen2.5"],
   },
   {
     id: "openrouter",
     label: "settings.providers.openrouter",
+    requiresApiKey: true,
     models: [
       "meta-llama/llama-3.2-3b-instruct:free",
       "google/gemini-2.0-flash-001",
@@ -366,6 +370,7 @@ export const AI_PROVIDERS: AiProviderDef[] = [
   {
     id: "gemini",
     label: "settings.providers.gemini",
+    requiresApiKey: true,
     models: [
       "gemini-2.0-flash",
       "gemini-1.5-flash-8b",
@@ -375,6 +380,11 @@ export const AI_PROVIDERS: AiProviderDef[] = [
   {
     id: "anthropic",
     label: "settings.providers.anthropic",
+    requiresApiKey: true,
     models: ["claude-sonnet-4-20250514", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022"],
   },
 ];
+
+export function providerRequiresApiKey(id: string): boolean {
+  return AI_PROVIDERS.find((p) => p.id === id)?.requiresApiKey ?? true;
+}

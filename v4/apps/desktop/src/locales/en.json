@@ -626,6 +626,14 @@
     "closeTabLabel": "Close tab {title}"
   },
   "helpCenter": {
+    "desktopTitle": "Desktop integration",
+    "desktopTray": "Tray icon",
+    "desktopTrayBody": "Closing the window on macOS keeps OmniMon running in the menu bar; the tray menu opens the Dashboard, Settings or quits.",
+    "desktopHotkey": "Global hotkey",
+    "desktopHotkeyBody": "Cmd+Option+O (macOS) or Ctrl+Alt+O shows or hides OmniMon from anywhere.",
+    "desktopAutostartBody": "Starts OmniMon when you sign in. Toggle it in Settings; the change takes effect on your next login.",
+    "desktopTools": "Plugins, Zombie Killer, Browser Tabs and Cloud Sync",
+    "desktopToolsBody": "Plugins add metrics, Zombie Killer finds stuck processes, Browser Tabs manages open tabs (Balanced and Power profiles) and Cloud Sync backs up your settings.",
     "eyebrow": "FAQ & Guides",
     "title": "How OmniMon works",
     "aboutTitle": "About OmniMon",
@@ -732,6 +740,10 @@
     "closeAll": "Close all",
     "updatedCount": "Updated {count}x"
   },
+  "tray": {
+    "stillRunningTitle": "OmniMon is still running",
+    "stillRunningBody": "It stays in the menu bar / system tray. Click the tray icon or press Cmd/Ctrl+Alt+O to bring it back; use Quit in the tray menu to exit."
+  },
   "toast": {
     "securityTitle": "Security",
     "promptInjectionBlocked": "Prompt injection attempt blocked.",
@@ -746,6 +758,9 @@
     "dismiss": "Dismiss"
   },
   "cdpHelp": {
+    "automationTitle": "Browser tabs need permission",
+    "automationBody": "If tab listing fails on macOS, allow OmniMon under System Settings > Privacy & Security > Automation (enable your browser), then press Recheck.",
+    "recheck": "Recheck",
     "title": "Browser tabs not showing?",
     "description": "OmniMon detects browser tabs automatically on Windows and macOS. If tabs still don't appear, try the steps below.",
     "howToEnable": "Troubleshooting tab detection",

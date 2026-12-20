@@ -281,6 +281,14 @@ describe("App AI Command Bar", () => {
       }]]);
   });
 
+  it("help center documents tray, hotkey and autostart", () => {
+    render(HelpCenterModal, { onclose: vi.fn() });
+    expect(screen.getByText("Desktop integration")).toBeInTheDocument();
+    expect(screen.getByText("Tray icon")).toBeInTheDocument();
+    expect(screen.getByText("Global hotkey")).toBeInTheDocument();
+    expect(screen.getByText("Launch OmniMon at login")).toBeInTheDocument();
+  });
+
   it("shows the selectable report address when the desktop browser fails", async () => {
     vi.mocked(isTauri).mockReturnValue(true);
     vi.mocked(invoke).mockRejectedValueOnce(new Error("synthetic shell error"));

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { invoke } from "@tauri-apps/api/core";
 import ChromeTabManager from "../ChromeTabManager.svelte";
 import type { BrowserTab, ProcessEntry } from "../../lib/types";
-import { _resetForTest, browserTabs, processes } from "../../stores/processes";
+import { _resetForTest, browserTabs, browserTabsError, processes } from "../../stores/processes";
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -57,6 +57,30 @@ beforeEach(() => {
   _resetForTest();
   mockInvoke.mockReset();
   mockConfirmAction.mockReturnValue(Promise.resolve(true));
+});
+
+describe("ChromeTabManager help banners", () => {
+  it("dismiss hides the CDP help banner", async () => {
+    processes.set([makeProc()]);
+    mockInvoke.mockResolvedValue({ Chrome: false });
+    render(ChromeTabManager);
+    expect(await screen.findByText("Browser tabs not showing?")).toBeInTheDocument();
+    await fireEvent.click(screen.getByLabelText("Dismiss"));
+    await waitFor(() => expect(screen.queryByText("Browser tabs not showing?")).not.toBeInTheDocument());
+  });
+
+  it("shows the macOS Automation guide when listing tabs failed and rechecks on demand", async () => {
+    mockInvoke.mockResolvedValue({});
+    browserTabsError.set("Not authorized to send Apple events");
+    render(ChromeTabManager);
+    expect(await screen.findByText("Browser tabs need permission")).toBeInTheDocument();
+    expect(screen.getByText("Not authorized to send Apple events")).toBeInTheDocument();
+    mockInvoke.mockClear();
+    mockInvoke.mockResolvedValue([]);
+    await fireEvent.click(screen.getByText("Recheck"));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_browser_tabs"));
+    await waitFor(() => expect(screen.queryByText("Browser tabs need permission")).not.toBeInTheDocument());
+  });
 });
 
 describe("ChromeTabManager", () => {

@@ -321,6 +321,10 @@ fn refresh_tab_cache_if_stale() -> Arc<Vec<BrowserTab>> {
     arc_tabs
 }
 
+fn should_spawn_tab_refresh(stale: bool, in_progress: bool) -> bool {
+    stale && !in_progress
+}
+
 /// IPC: List open browser tabs — returns from cache, refreshes in background if stale.
 #[tauri::command]
 #[tracing::instrument(skip_all)]
@@ -331,8 +335,10 @@ fn get_browser_tabs() -> Result<Vec<BrowserTab>, String> {
     let stale = cache.1.elapsed().as_secs() >= TAB_CACHE_TTL_SECS;
     drop(cache);
 
-    // If stale, refresh in background thread (don't block IPC)
-    if stale {
+    // If stale, refresh in background thread (don't block IPC). Skip the spawn
+    // when a refresh is already running: callers poll every few seconds and
+    // each extra thread would only find the in-progress flag set.
+    if should_spawn_tab_refresh(stale, TAB_REFRESH_IN_PROGRESS.load(Ordering::SeqCst)) {
         std::thread::spawn(|| {
             refresh_tab_cache_if_stale();
         });
@@ -466,7 +472,15 @@ pub struct KillTarget {
 /// IPC: Kill multiple processes by (pid, start_time). Returns killed and failed PIDs.
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-fn kill_processes(targets: Vec<KillTarget>) -> Result<KillProcessesResult, String> {
+async fn kill_processes(targets: Vec<KillTarget>) -> Result<KillProcessesResult, String> {
+    // Each kill sleeps up to ~700ms waiting for the process to exit; a batch of
+    // 50 would block a runtime worker for ~35s, so run it on the blocking pool.
+    tauri::async_runtime::spawn_blocking(move || kill_processes_blocking(targets))
+        .await
+        .map_err(|e| format!("kill task failed: {e}"))?
+}
+
+fn kill_processes_blocking(targets: Vec<KillTarget>) -> Result<KillProcessesResult, String> {
     macmon_core::rate_limit::check_rate_limit(
         "kill_processes",
         &macmon_core::rate_limit::profiles::KILL,
@@ -591,11 +605,29 @@ where
     F: FnMut(macmon_core::ai::AiProvider, &str) -> Result<(), String>,
 {
     let trimmed_key = key.trim();
+    let ai_provider = macmon_core::ai::AiProvider::from_str(provider)?;
     if trimmed_key.is_empty() {
+        // Local providers (Ollama) need no key: nothing to persist.
+        if !ai_provider.requires_api_key() {
+            return Ok(());
+        }
         return Err("error_api_key_empty".to_string());
     }
-    let ai_provider = macmon_core::ai::AiProvider::from_str(provider)?;
     save_key(ai_provider, trimmed_key)
+}
+
+/// Resolve the API key for a provider; keyless providers (Ollama) get an
+/// empty key without touching the keyring.
+fn resolve_api_key_with<F>(provider: &str, get_key: F) -> Result<String, String>
+where
+    F: FnOnce() -> Result<String, String>,
+{
+    let ai_provider = macmon_core::ai::AiProvider::from_str(provider)?;
+    if ai_provider.requires_api_key() {
+        get_key()
+    } else {
+        Ok(String::new())
+    }
 }
 
 #[tauri::command]
@@ -624,7 +656,7 @@ fn save_ai_config(
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 fn check_api_key(app: AppHandle, provider: String) -> Result<bool, String> {
-    Ok(get_api_key_with_fallback(&app, &provider).is_ok())
+    Ok(resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider)).is_ok())
 }
 
 fn apply_ai_rules_with<F>(payload: &str, mut upsert_rules: F) -> Result<usize, String>
@@ -697,10 +729,13 @@ async fn validate_api_key(provider: String, key: String) -> Result<bool, String>
     )?;
     macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let trimmed_key = key.trim().to_string();
+    let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
+    if trimmed_key.is_empty() && !ai_provider.requires_api_key() {
+        return Ok(true);
+    }
     if trimmed_key.is_empty() {
         return Err("error_api_key_empty".to_string());
     }
-    let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     match macmon_core::ai::validate_api_key(ai_provider, "", &trimmed_key).await {
         Ok(()) => Ok(true),
         Err(e) => Err(e.to_string()),
@@ -722,7 +757,7 @@ async fn analyze_processes(
     )?;
     macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
-    let api_key = get_api_key_with_fallback(&app, &provider)?;
+    let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
 
     let procs_to_send = macmon_core::watcher::with_cached_state(|sys_state| {
         let mut refs: Vec<&macmon_core::watcher::CachedProcessInfo> =
@@ -775,7 +810,7 @@ async fn analyze_context(
     )?;
     macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
-    let api_key = get_api_key_with_fallback(&app, &provider)?;
+    let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
     macmon_core::ai::analyze_context_key(ai_provider, &model, &context, &api_key)
         .await
         .map_err(|e| e.to_string())
@@ -1039,6 +1074,15 @@ fn clear_ai_cache() -> Result<(), String> {
 const TRAY_DEBOUNCE_MS: u64 = 300;
 static TRAY_EPOCH: OnceLock<Instant> = OnceLock::new();
 static LAST_TRAY_ACTION_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Set once the "still running in the tray" notice has been emitted.
+static TRAY_NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// True only the first time it is called with `flag` (swap-once latch).
+fn first_time(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
+}
 
 fn tray_monotonic_ms() -> u64 {
     let start = TRAY_EPOCH.get_or_init(Instant::now);
@@ -1256,7 +1300,10 @@ pub fn run() {
                 .tooltip(tr(locale, "tray.tooltip_idle"))
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => app.exit(0),
-                    "show" => show_main_window(app),
+                    "show" => {
+                        show_main_window(app);
+                        let _ = app.emit("navigate-dashboard", ());
+                    }
                     "settings" => {
                         show_main_window(app);
                         let _ = app.emit("open-settings", ());
@@ -1323,6 +1370,9 @@ pub fn run() {
                             // macOS: Hide to tray for better UX
                             api.prevent_close();
                             hide_main_window(&app_handle);
+                            if first_time(&TRAY_NOTICE_SHOWN) {
+                                let _ = app_handle.emit("hidden-to-tray", ());
+                            }
                         }
 
                         #[cfg(not(target_os = "macos"))]
@@ -1457,6 +1507,13 @@ mod tests {
     }
 
     #[test]
+    fn tray_notice_latch_fires_once() {
+        let flag = AtomicBool::new(false);
+        assert!(first_time(&flag));
+        assert!(!first_time(&flag));
+    }
+
+    #[test]
     fn kill_processes_with_rejects_batches_above_limit() {
         let err = kill_processes_with(vec![42; MAX_KILL_BATCH + 1], |_| {
             panic!("kill callback must not run when batch is rejected")
@@ -1476,6 +1533,39 @@ mod tests {
 
         assert_eq!(result.killed, vec![101, 303]);
         assert_eq!(result.failed, vec![(202, "permission_denied".to_string())]);
+    }
+
+    #[test]
+    fn tab_refresh_spawn_is_throttled_while_in_progress() {
+        assert!(should_spawn_tab_refresh(true, false));
+        assert!(!should_spawn_tab_refresh(true, true));
+        assert!(!should_spawn_tab_refresh(false, false));
+    }
+
+    #[test]
+    fn kill_processes_command_is_async_and_handles_empty_batch() {
+        let r = tauri::async_runtime::block_on(kill_processes(vec![])).expect("empty batch");
+        assert!(r.killed.is_empty());
+    }
+
+    #[test]
+    fn save_ai_config_with_allows_empty_key_for_ollama_without_saving() {
+        let mut called = false;
+        save_ai_config_with("ollama", "  ", |_, _| {
+            called = true;
+            Ok(())
+        })
+        .expect("ollama needs no key");
+        assert!(!called);
+    }
+
+    #[test]
+    fn resolve_api_key_skips_keyring_for_ollama_only() {
+        let key = resolve_api_key_with("ollama", || Err("keyring down".to_string())).unwrap();
+        assert!(key.is_empty());
+        let err =
+            resolve_api_key_with("openrouter", || Err("keyring down".to_string())).unwrap_err();
+        assert_eq!(err, "keyring down");
     }
 
     #[test]
@@ -1768,14 +1858,14 @@ mod tests {
 
     #[test]
     fn kill_processes_empty_batch_ok() {
-        let result = kill_processes(vec![]).expect("empty batch");
+        let result = kill_processes_blocking(vec![]).expect("empty batch");
         assert!(result.killed.is_empty());
         assert!(result.failed.is_empty());
     }
 
     #[test]
     fn kill_processes_rejects_zero_start_time_without_signaling() {
-        let result = kill_processes(vec![KillTarget {
+        let result = kill_processes_blocking(vec![KillTarget {
             pid: 42,
             start_time: 0,
         }])

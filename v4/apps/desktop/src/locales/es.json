@@ -626,6 +626,14 @@
     "closeTabLabel": "Cerrar pestaña {title}"
   },
   "helpCenter": {
+    "desktopTitle": "Integración con el escritorio",
+    "desktopTray": "Icono de bandeja",
+    "desktopTrayBody": "En macOS, cerrar la ventana deja OmniMon en la barra de menú; el menú de la bandeja abre el Panel, los Ajustes o sale.",
+    "desktopHotkey": "Atajo global",
+    "desktopHotkeyBody": "Cmd+Option+O (macOS) o Ctrl+Alt+O muestra u oculta OmniMon desde cualquier lugar.",
+    "desktopAutostartBody": "Inicia OmniMon al iniciar sesión. Actívalo en Ajustes; el cambio se aplica en tu próximo inicio de sesión.",
+    "desktopTools": "Plugins, Zombie Killer, Pestañas del navegador y Cloud Sync",
+    "desktopToolsBody": "Los plugins añaden métricas, Zombie Killer encuentra procesos atascados, Pestañas del navegador gestiona las pestañas abiertas (perfiles Equilibrado y Power) y Cloud Sync respalda tus ajustes.",
     "eyebrow": "FAQ y guías",
     "title": "Cómo funciona OmniMon",
     "aboutTitle": "Acerca de OmniMon",
@@ -732,6 +740,10 @@
     "closeAll": "Cerrar todas",
     "updatedCount": "Actualizada {count}x"
   },
+  "tray": {
+    "stillRunningTitle": "OmniMon sigue en ejecución",
+    "stillRunningBody": "Permanece en la barra de menú / bandeja del sistema. Haz clic en su icono o pulsa Cmd/Ctrl+Alt+O para volver; usa Salir en el menú de la bandeja para cerrarlo."
+  },
   "toast": {
     "securityTitle": "Seguridad",
     "promptInjectionBlocked": "Intento de inyección de prompt bloqueado.",
@@ -746,6 +758,9 @@
     "dismiss": "Cerrar"
   },
   "cdpHelp": {
+    "automationTitle": "Las pestañas necesitan permiso",
+    "automationBody": "Si la lista de pestañas falla en macOS, permite a OmniMon en Ajustes del Sistema > Privacidad y seguridad > Automatización (activa tu navegador) y pulsa Verificar de nuevo.",
+    "recheck": "Verificar de nuevo",
     "title": "¿No se muestran las pestañas del navegador?",
     "description": "OmniMon detecta las pestañas del navegador automáticamente en Windows y macOS. Si las pestañas no aparecen, prueba los pasos de abajo.",
     "howToEnable": "Solución de problemas de detección",

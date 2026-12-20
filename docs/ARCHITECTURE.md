@@ -305,6 +305,6 @@ Tab IDs from the frontend are validated before constructing WebSocket URLs. Char
 | Linux | .deb, .rpm, .AppImage | GitHub Releases + install script |
 | Auto-update | CrabNebula CDN | Ed25519 signed |
 
-**Release profile:** LTO enabled, single codegen unit, panic=abort, stripped symbols, size-optimized (`opt-level = "z"`).
+**Release profile:** LTO enabled, single codegen unit, panic=unwind (the default — `catch_unwind` boundaries in the watcher tick, tab-cache refresh, and zombie_killer tick must be able to recover from transient panics in release; `panic = "abort"` would turn any such panic into a full app abort), stripped symbols, size-optimized (`opt-level = "z"`).
 
 **CI/CD:** GitHub Actions matrix (Ubuntu, macOS, Windows). Coverage minimum: 85% (Linux).

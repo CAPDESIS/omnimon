@@ -152,6 +152,16 @@
         </div>
       </section>
 
+      <section class="section">
+        <h3>{t("helpCenter.desktopTitle")}</h3>
+        <div class="bullet-list">
+          <div><strong>{t("helpCenter.desktopTray")}</strong> - {t("helpCenter.desktopTrayBody")}</div>
+          <div><strong>{t("helpCenter.desktopHotkey")}</strong> - {t("helpCenter.desktopHotkeyBody")}</div>
+          <div><strong>{t("settings.launchAtLogin")}</strong> - {t("helpCenter.desktopAutostartBody")}</div>
+          <div><strong>{t("helpCenter.desktopTools")}</strong> - {t("helpCenter.desktopToolsBody")}</div>
+        </div>
+      </section>
+
       <section class="section licenses">
         <h3>{t("helpCenter.licensesTitle")}</h3>
         <p>{t("helpCenter.licensesBody")}</p>
