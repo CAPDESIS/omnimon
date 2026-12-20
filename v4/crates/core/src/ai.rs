@@ -65,6 +65,8 @@ pub fn check_prompt_injection(text: &str) -> Result<(), Box<dyn Error + Send + S
 const MAX_RETRIES: u32 = 1;
 const INITIAL_BACKOFF_MS: u64 = 500;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
+/// Upper bound honoured for a provider-supplied `Retry-After` (seconds).
+const MAX_RETRY_AFTER_SECS: u64 = 5;
 
 // --- API URLs ---
 const API_URL_OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
@@ -281,7 +283,7 @@ pub async fn validate_api_key(
         return Ok(());
     }
 
-    let resp = match provider {
+    let mut resp = match provider {
         AiProvider::Anthropic => {
             let body = format!(
                 r#"{{"model":"{}","max_tokens":{},"messages":[{{"role":"user","content":"hi"}}]}}"#,
@@ -324,11 +326,41 @@ pub async fn validate_api_key(
     };
 
     let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err("Invalid API key — authentication failed".into());
     }
-    // Any other response (including 400 for bad model) means the key itself is valid
-    Ok(())
+    if status == reqwest::StatusCode::BAD_REQUEST {
+        // Some providers report an invalid key as 400 instead of 401/403.
+        // Inspect a bounded prefix of the body: auth-shaped errors reject,
+        // anything else (unknown model, bad parameters) means the key
+        // itself authenticated fine.
+        let mut body: Vec<u8> = Vec::new();
+        while body.len() < 8192 {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                _ => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&body).to_ascii_lowercase();
+        if text.contains("api_key_invalid")
+            || text.contains("invalid_api_key")
+            || text.contains("invalid api key")
+            || text.contains("authentication")
+        {
+            return Err("Invalid API key — authentication failed".into());
+        }
+        return Ok(());
+    }
+    // 404/408/429/5xx/...: neither the key nor the service is proven, so
+    // the key must not be persisted on the back of this response.
+    Err(format!(
+        "API key validation inconclusive (status {}): the provider did not confirm the key; not saved",
+        status.as_u16()
+    )
+    .into())
 }
 
 /// An AI-generated suggestion to close a specific process, with a human-readable reason.
@@ -351,10 +383,15 @@ async fn send_with_retry(
     let mut backoff = INITIAL_BACKOFF_MS;
     for attempt in 0..=MAX_RETRIES {
         let resp = request_builder().send().await;
+        let mut retry_delay: Option<Duration> = None;
         match resp {
             Ok(r) => {
                 let status = r.status();
-                if status.is_success() || status.is_client_error() {
+                // 429/408 are client errors but transient: retry them
+                // like server errors instead of returning them at once.
+                let retryable_client_error = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status == reqwest::StatusCode::REQUEST_TIMEOUT;
+                if status.is_success() || (status.is_client_error() && !retryable_client_error) {
                     return Ok(r);
                 }
                 // Server error or rate limit — retry
@@ -366,6 +403,14 @@ async fn send_with_retry(
                     )
                     .into());
                 }
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    retry_delay = r
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .map(|secs| Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)));
+                }
             }
             Err(e) => {
                 eprintln!("[ai-retry] attempt {attempt}/{MAX_RETRIES} network error: {e}");
@@ -374,7 +419,7 @@ async fn send_with_retry(
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(backoff)).await;
+        tokio::time::sleep(retry_delay.unwrap_or_else(|| Duration::from_millis(backoff))).await;
         backoff *= 2;
     }
     Err("Unexpected exit from retry loop".into())
@@ -3008,6 +3053,51 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_rejects_service_statuses_from_mock() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for status in [404usize, 408, 429, 500, 502, 503] {
+            let mut server = mockito::Server::new_async().await;
+            let _m = server
+                .mock("POST", "/v1/chat/completions")
+                .with_status(status)
+                .with_body("service mishap")
+                .create_async()
+                .await;
+            std::env::set_var(
+                "OMNIMON_GEMINI_API_URL",
+                format!("{}/v1/chat/completions", server.url()),
+            );
+            let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
+            std::env::remove_var("OMNIMON_GEMINI_API_URL");
+            assert!(
+                result.is_err(),
+                "status {status} debe rechazarse: ni la clave ni el servicio quedaron probados"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_rejects_400_with_invalid_key_body_from_mock() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        let _m = server
+            .mock("POST", "/v1/chat/completions")
+            .with_status(400)
+            .with_body(r#"{"error":{"code":"API_KEY_INVALID","message":"bad key"}}"#)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "OMNIMON_GEMINI_API_URL",
+            format!("{}/v1/chat/completions", server.url()),
+        );
+        let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-bad").await;
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
     async fn send_with_retry_succeeds_on_first_try() {
         let mut server = mockito::Server::new_async().await;
         let _m = server
@@ -3072,6 +3162,88 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status().as_u16(), 401);
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_retries_on_429_then_succeeds() {
+        let mut server = mockito::Server::new_async().await;
+        // mockito serves the earliest-created matching mock first, so the
+        // 429 must be registered before the 200 that follows it.
+        let _limited = server
+            .mock("POST", "/test")
+            .with_status(429)
+            .with_header("Retry-After", "1")
+            .with_body("rate limited")
+            .expect(1)
+            .create_async()
+            .await;
+        let _ok = server
+            .mock("POST", "/test")
+            .with_status(200)
+            .with_body("ok")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let url = server.url();
+        let started = std::time::Instant::now();
+        let resp = send_with_retry(|| client.post(format!("{}/test", url)))
+            .await
+            .unwrap();
+        assert!(resp.status().is_success());
+        // Retry-After: 1 must be honoured as the retry delay (capped policy).
+        assert!(
+            started.elapsed() >= Duration::from_secs(1),
+            "el reintento tras 429 debe respetar Retry-After"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_exhausts_on_persistent_429() {
+        let mut server = mockito::Server::new_async().await;
+        let _m = server
+            .mock("POST", "/test")
+            .with_status(429)
+            .with_body("rate limited")
+            .expect_at_least(2)
+            .create_async()
+            .await;
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let url = server.url();
+        let result = send_with_retry(|| client.post(format!("{}/test", url))).await;
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("AI service unavailable after"));
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_exhausts_on_persistent_408() {
+        let mut server = mockito::Server::new_async().await;
+        let _m = server
+            .mock("POST", "/test")
+            .with_status(408)
+            .with_body("request timeout")
+            .expect_at_least(2)
+            .create_async()
+            .await;
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let url = server.url();
+        let result = send_with_retry(|| client.post(format!("{}/test", url))).await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]
