@@ -1,0 +1,52 @@
+name: Develop admission
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: develop-admission-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  admission:
+    name: Verify integration diff
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.base_ref == 'develop' || vars.FLEET_DEVELOP == 'active')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install scanner in runner temp
+        working-directory: ${{ runner.temp }}
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.24.0
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+      - name: Verify parents, nonempty diff and secrets
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TIP: ${{ github.event.pull_request.head.sha }}
+          MODE: ${{ vars.FLEET_DEVELOP }}
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == active || "$MODE" == pilot ]]
+          [[ "$(git rev-parse HEAD^1)" == "$BASE" && "$(git rev-parse HEAD^2)" == "$TIP" ]]
+          if [[ "$GITHUB_BASE_REF" == main ]]; then
+            [[ "$GITHUB_HEAD_REF" == "fleet-release/$BASE-$TIP" ]]
+          else
+            [[ "$GITHUB_BASE_REF" == develop && "$GITHUB_HEAD_REF" != main ]]
+          fi
+          [[ "$(git rev-parse "HEAD^{tree}")" != "$(git rev-parse "$BASE^{tree}")" ]]
+          git diff --exit-code "$BASE" HEAD -- .github/workflows/develop-check.yml >/dev/null
+          git diff --check "$BASE" HEAD -- . ':(exclude)*.md' >/dev/null
+          git diff --no-ext-diff --no-textconv -U0 "$BASE" HEAD |
+            (cd "$RUNNER_TEMP" && gitleaks stdin --redact --no-banner --exit-code 1)
