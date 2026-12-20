@@ -32,7 +32,7 @@
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/svelte": "^5.4.2",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@typescript-eslint/types": "^8.72.2",
     "@vitest/coverage-v8": "^4.1.12",
     "happy-dom": "^21.0.4",
