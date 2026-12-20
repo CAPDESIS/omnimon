@@ -10,8 +10,29 @@ const CN_KEYRING_ACCOUNT: &str = "crabnebula_api_key";
 const CN_API_BASE: &str = "https://api.crabnebula.dev/v1";
 
 /// Optional override for tests (and rare staging setups). Production leaves this unset.
+/// The override receives the CrabNebula API key, so it goes through the
+/// same validation as the AI provider URLs (#341): rejected overrides fall
+/// back to the built-in base and are logged without key material.
 fn cloud_api_base() -> String {
-    std::env::var("OMNIMON_CN_API_BASE").unwrap_or_else(|_| CN_API_BASE.to_string())
+    let raw = match std::env::var("OMNIMON_CN_API_BASE") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return CN_API_BASE.to_string(),
+    };
+    match crate::ai::validate_key_bearing_url(&raw) {
+        Ok(()) => {
+            eprintln!(
+                "[env-url] override activo: OMNIMON_CN_API_BASE={}",
+                raw.trim()
+            );
+            raw
+        }
+        Err(reason) => {
+            eprintln!(
+                "[env-url] override rechazado: OMNIMON_CN_API_BASE ({reason}); uso la URL por defecto"
+            );
+            CN_API_BASE.to_string()
+        }
+    }
 }
 const VALIDATION_TIMEOUT_SECS: u64 = 10;
 
@@ -400,6 +421,15 @@ mod tests {
     /// Serializes tests that override the shared `OMNIMON_CN_API_BASE` env var
     /// so the suite passes under `cargo test`'s default parallel execution.
     static CN_API_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn cloud_api_base_rejects_non_loopback_http_override() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("OMNIMON_CN_API_BASE", "http://192.0.2.10/v1");
+        let base = cloud_api_base();
+        std::env::remove_var("OMNIMON_CN_API_BASE");
+        assert_eq!(base, CN_API_BASE);
+    }
 
     #[test]
     fn validate_key_format_rejects_empty() {
