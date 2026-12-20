@@ -798,9 +798,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             let model = ai.default_model();
 
             let top_procs = metrics::top_processes_by_memory(30);
+            // Executable paths of everything offered to the AI, keyed by
+            // pid, so returned suggestions keep the path-aware filter
+            // instead of falling back to name-only matching (#313).
+            let sent_exe_paths: std::collections::HashMap<u32, Option<String>> = top_procs
+                .iter()
+                .map(|p| (p.pid, p.exe_path.clone()))
+                .collect();
             let mut procs_to_send: Vec<serde_json::Value> = Vec::new();
             for p in &top_procs {
-                if !killer::is_immutable_blocked_process_name(&p.name) {
+                if !killer::is_system_process(&p.name, p.exe_path.as_deref()) {
                     procs_to_send.push(serde_json::json!({
                         "pid": p.pid,
                         "name": p.name,
@@ -822,7 +829,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 profile,
             )) {
                 Ok(mut suggestions) => {
-                    suggestions.retain(|s| !killer::is_immutable_blocked_process_name(&s.name));
+                    suggestions.retain(|s| match sent_exe_paths.get(&s.pid) {
+                        Some(exe) => !killer::is_system_process(&s.name, exe.as_deref()),
+                        None => !killer::is_immutable_blocked_process_name(&s.name),
+                    });
                     if suggestions.is_empty() {
                         println!("No optimization suggestions — your system looks healthy.");
                     } else {

@@ -759,24 +759,30 @@ async fn analyze_processes(
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
 
-    let procs_to_send = macmon_core::watcher::with_cached_state(|sys_state| {
-        let mut refs: Vec<&macmon_core::watcher::CachedProcessInfo> =
-            sys_state.cached_process_info.iter().collect();
-        refs.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
-        refs.truncate(30);
+    let (procs_to_send, sent_exe_paths) =
+        macmon_core::watcher::with_cached_state(|sys_state| {
+            let mut refs: Vec<&macmon_core::watcher::CachedProcessInfo> =
+                sys_state.cached_process_info.iter().collect();
+            refs.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
+            refs.truncate(30);
 
-        let mut out = Vec::with_capacity(refs.len());
-        for p in refs {
-            if !macmon_core::killer::is_immutable_blocked_process_name(&p.name) {
-                out.push(serde_json::json!({
-                    "pid": p.pid,
-                    "name": p.name,
-                    "memory_mb": p.memory_bytes / 1_048_576
-                }));
+            let mut out = Vec::with_capacity(refs.len());
+            // Executable paths of everything offered to the AI, keyed by
+            // pid, so returned suggestions keep the path-aware filter
+            // instead of falling back to name-only matching (#313).
+            let mut sent_exe_paths: HashMap<u32, Option<String>> = HashMap::new();
+            for p in refs {
+                sent_exe_paths.insert(p.pid, p.exe_path.clone());
+                if !macmon_core::killer::is_system_process(&p.name, p.exe_path.as_deref()) {
+                    out.push(serde_json::json!({
+                        "pid": p.pid,
+                        "name": p.name,
+                        "memory_mb": p.memory_bytes / 1_048_576
+                    }));
+                }
             }
-        }
-        out
-    });
+            (out, sent_exe_paths)
+        });
 
     let processes_json = serde_json::to_string(&procs_to_send).map_err(|e| e.to_string())?;
 
@@ -790,7 +796,10 @@ async fn analyze_processes(
     .await
     .map_err(|e| e.to_string())?;
 
-    suggestions.retain(|s| !macmon_core::killer::is_immutable_blocked_process_name(&s.name));
+    suggestions.retain(|s| match sent_exe_paths.get(&s.pid) {
+        Some(exe) => !macmon_core::killer::is_system_process(&s.name, exe.as_deref()),
+        None => !macmon_core::killer::is_immutable_blocked_process_name(&s.name),
+    });
 
     Ok(suggestions)
 }

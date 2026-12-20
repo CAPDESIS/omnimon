@@ -191,7 +191,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
             .unwrap_or_else(|| name.clone());
         let bundle_id = crate::process_identity::detect_bundle_id(process.exe());
         let disk = process.disk_usage();
-        let is_system = crate::killer::is_immutable_blocked_process_name(&name);
+        let is_system = crate::killer::is_system_process(&name, exe_path.as_deref());
         let group_name = crate::process_identity::classify_group(
             &name,
             &exec_name,

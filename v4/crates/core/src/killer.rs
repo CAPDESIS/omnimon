@@ -256,6 +256,16 @@ pub fn is_immutable_blocked_process(process_name: &str, exe_path: Option<&Path>)
     }
 }
 
+/// `is_system` classification for process listings and AI filters: a
+/// protected name is only "system" when its executable actually lives on a
+/// trusted OS path. Name-only matching branded impostors (`/tmp/launchd`,
+/// `C:\Temp\svchost.exe`) as system — unselectable in the UI and hidden
+/// from AI analysis — even though the kill path already knew better.
+/// An unknown path (`None`) fails closed, like the kill-path check.
+pub fn is_system_process(process_name: &str, exe_path: Option<&str>) -> bool {
+    is_immutable_blocked_process(process_name, exe_path.map(Path::new))
+}
+
 /// Match a user `never_kill` / extra-blocklist tag against live identity.
 ///
 /// Warp's `ucomm` is `stable`, so name-only compare is not enough. Path match
@@ -944,6 +954,48 @@ mod tests {
             refuse_if_identity_changed(&expected, Some(&live)),
             Err(KillError::IdentityMismatch { pid: 100 })
         ));
+    }
+
+    #[test]
+    fn is_system_process_rejects_impostors_on_untrusted_paths() {
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_system_process(
+                "WindowServer",
+                Some("/System/Library/CoreServices/WindowServer")
+            ));
+            assert!(!is_system_process(
+                "WindowServer",
+                Some("/tmp/WindowServer")
+            ));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            assert!(is_system_process(
+                "svchost.exe",
+                Some("C:\\Windows\\System32\\svchost.exe")
+            ));
+            assert!(!is_system_process(
+                "svchost.exe",
+                Some("C:\\Temp\\svchost.exe")
+            ));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            assert!(is_system_process(
+                "systemd",
+                Some("/usr/lib/systemd/systemd")
+            ));
+            assert!(!is_system_process("systemd", Some("/tmp/systemd")));
+        }
+
+        // Unknown path fails closed for protected names (DEFAULT list is
+        // platform-independent); ordinary processes are never system.
+        assert!(is_system_process("launchd", None));
+        assert!(!is_system_process("node", Some("/tmp/node")));
+        assert!(!is_system_process("node", None));
     }
 
     #[test]
