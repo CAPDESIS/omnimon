@@ -21,7 +21,7 @@ rand = "0.8"
 semver = "1"
 ed25519-dalek = "3"
 sha2 = "0.11"
-hkdf = "0.12"
+hkdf = "0.13"
 zeroize = { version = "1", features = ["derive"] }
 hex = "0.4"
 unicode-normalization = "0.1"
