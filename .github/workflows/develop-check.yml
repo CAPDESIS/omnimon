@@ -2,7 +2,7 @@ name: Develop admission
 on:
   pull_request:
     branches: [develop, main]
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -16,7 +16,8 @@ jobs:
     name: Verify integration diff
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.base_ref == 'develop' || vars.FLEET_DEVELOP == 'active')
+      (github.base_ref == 'develop' || vars.FLEET_DEVELOP == 'active' ||
+       (vars.FLEET_DEVELOP == 'pilot' && startsWith(github.head_ref, 'fleet-release/')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
