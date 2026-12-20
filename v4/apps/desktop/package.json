@@ -22,26 +22,26 @@
     "dompurify": "^3.5.1",
     "lightweight-charts": "^5.3.0",
     "lucide-svelte": "^1.0.1",
-    "marked": "^18.2.0"
+    "marked": "^18.4.1"
   },
   "devDependencies": {
     "@crabnebula/tauri-driver": "^2.0.9",
-    "@crabnebula/test-runner-backend": "^0.2.9",
+    "@crabnebula/test-runner-backend": "^0.3.1",
     "@playwright/test": "^1.65.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@tauri-apps/cli": "^2.13.0",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/svelte": "^5.4.2",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@typescript-eslint/types": "^8.72.2",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
     "jsdom": "^29.1.1",
-    "svelte": "^5.57.3",
+    "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6",
     "vite": "^8.3.8",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "devalue": "^5.9.1",
