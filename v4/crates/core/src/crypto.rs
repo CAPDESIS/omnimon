@@ -62,7 +62,7 @@ pub fn encrypt_bytes(key: &[u8; 32], plaintext: &[u8]) -> Result<EncryptedPayloa
     rand::rngs::OsRng.fill_bytes(&mut nonce);
 
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext)
+        .encrypt(&Nonce::from(nonce), plaintext)
         .map_err(|_| "encryption failed".to_string())?;
 
     Ok(EncryptedPayload {
@@ -105,8 +105,10 @@ pub fn decrypt_bytes(key: &[u8; 32], encrypted: &EncryptedPayload) -> Result<Vec
         .map_err(|e| format!("invalid ciphertext b64: {e}"))?;
 
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("invalid key: {e}"))?;
+    let nonce =
+        Nonce::try_from(nonce.as_slice()).map_err(|_| "invalid nonce length".to_string())?;
     cipher
-        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+        .decrypt(&nonce, ciphertext.as_ref())
         .map_err(|_| "decryption failed".to_string())
 }
 
@@ -552,6 +554,35 @@ mod tests {
 
         let decrypted = decrypt_bytes(&key_bad, &encrypted);
         assert!(decrypted.is_err());
+    }
+
+    #[test]
+    fn decrypt_rejects_nonce_of_wrong_length_without_panicking() {
+        let key = [3u8; 32];
+        let mut encrypted = encrypt_bytes(&key, b"secret-data").expect("encrypt");
+        for bad_len in [0usize, 11, 13, 16] {
+            encrypted.nonce_b64 = STANDARD.encode(vec![0u8; bad_len]);
+            let result = decrypt_bytes(&key, &encrypted);
+            assert_eq!(
+                result,
+                Err("invalid nonce length".to_string()),
+                "nonce of {bad_len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn derive_key_matches_known_hkdf_sha256_output() {
+        // Known answer computed outside this crate (HMAC-SHA256 extract with a zero-filled
+        // salt, one expand block). Pins the HKDF output so a crate upgrade cannot silently
+        // change every derived key.
+        let expected: [u8; 32] = [
+            0xcc, 0x15, 0xbd, 0x31, 0xa9, 0xa7, 0xf2, 0xc7, 0xca, 0x58, 0x43, 0xdb, 0x8f, 0x01,
+            0x0e, 0xf9, 0xa3, 0xc0, 0x6e, 0x56, 0x44, 0x24, 0x0a, 0x07, 0x69, 0x04, 0xce, 0x2b,
+            0xc8, 0x1d, 0x9d, 0x27,
+        ];
+        let derived = derive_key(b"omnimon-kat-master", b"omnimon/kat/v1");
+        assert_eq!(derived.as_bytes(), &expected);
     }
 
     // --- Ed25519 Tests ---
