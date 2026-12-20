@@ -16,7 +16,7 @@
       },
       "devDependencies": {
         "@crabnebula/tauri-driver": "^2.0.9",
-        "@crabnebula/test-runner-backend": "^0.2.9",
+        "@crabnebula/test-runner-backend": "^0.3.1",
         "@playwright/test": "^1.65.1",
         "@sveltejs/vite-plugin-svelte": "^7.3.1",
         "@tauri-apps/cli": "^2.13.0",
@@ -78,15 +78,15 @@
 
     "@crabnebula/tauri-driver-win32-x64-msvc": ["@crabnebula/tauri-driver-win32-x64-msvc@2.0.9", "", { "os": "win32", "cpu": "x64" }, "sha512-/xqSl8dmGy7u9FXXjtuxAe38PJuQ4g1yT6Txgft5SwRwicAVkcEvmtdLkHJ6wUqEcg64UBEsoja8Z0EbNqTIcg=="],
 
-    "@crabnebula/test-runner-backend": ["@crabnebula/test-runner-backend@0.2.9", "", { "optionalDependencies": { "@crabnebula/test-runner-backend-darwin-arm64": "0.2.9", "@crabnebula/test-runner-backend-darwin-x64": "0.2.9", "@crabnebula/test-runner-backend-linux-x64-gnu": "0.2.9", "@crabnebula/test-runner-backend-win32-x64-msvc": "0.2.9" }, "bin": { "test-runner-backend": "cli.js" } }, "sha512-3z6qZbJtVyA1JymQU5hFqcxG6nFD5INgqBc3OxTbYXVzMpihlRGOcHWyPK72ndHK88YmfwQWPcEFN1R/H/Lvhw=="],
+    "@crabnebula/test-runner-backend": ["@crabnebula/test-runner-backend@0.3.1", "", { "optionalDependencies": { "@crabnebula/test-runner-backend-darwin-arm64": "0.3.1", "@crabnebula/test-runner-backend-darwin-x64": "0.3.1", "@crabnebula/test-runner-backend-linux-x64-gnu": "0.3.1", "@crabnebula/test-runner-backend-win32-x64-msvc": "0.3.1" }, "bin": { "test-runner-backend": "cli.js" } }, "sha512-gDYc+dj/K8jyNvJBH7WUjXrZi7y16qXEJXoW82Im71BbMpwqAknRm0HlmFmvuBK0Y+VCkSaD6VuTbPbfHsIvww=="],
 
-    "@crabnebula/test-runner-backend-darwin-arm64": ["@crabnebula/test-runner-backend-darwin-arm64@0.2.9", "", { "os": "darwin", "cpu": "arm64" }, "sha512-UAlL8VA23y/fp+MigNYFwGvtE9vJ518f846c0k2vgT/bLIpt+d3UXndjZCMYbEVFTmaq00wHoRPSPbyzHEMWlQ=="],
+    "@crabnebula/test-runner-backend-darwin-arm64": ["@crabnebula/test-runner-backend-darwin-arm64@0.3.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-5oZYngc7nGPiiWBnM48+nLVGt4/6oTNPnBt8uSz3AZDVo6bpQ/PdtBowOBaPhW8FG8wJCkCywuPKZkxNiQbQcw=="],
 
-    "@crabnebula/test-runner-backend-darwin-x64": ["@crabnebula/test-runner-backend-darwin-x64@0.2.9", "", { "os": "darwin", "cpu": "x64" }, "sha512-RUP9L4Lk8KsT4A64U4QFVy5rj99Y6iIichPLpZgTvpRybYKZBVXjUiU31aGUIlWnd4VHsWKLM2vNl90rKZm3lA=="],
+    "@crabnebula/test-runner-backend-darwin-x64": ["@crabnebula/test-runner-backend-darwin-x64@0.3.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-dAm10Qii1AgvhNzE4OaEHJ2KiIhbu1xqwtzkWEdvVNbBeoHoAk126o6WvluPkjMSXmys2Hzza+PsaXSuwzsUMQ=="],
 
-    "@crabnebula/test-runner-backend-linux-x64-gnu": ["@crabnebula/test-runner-backend-linux-x64-gnu@0.2.9", "", { "os": "linux", "cpu": "x64" }, "sha512-js/haLE9OUsa0oDHNuVps5DY7av3iWG7PpAKjr9nMnIEXiLACDmvyUL/IplHMmu1lr6S0fztoudRf4JfTR+mfA=="],
+    "@crabnebula/test-runner-backend-linux-x64-gnu": ["@crabnebula/test-runner-backend-linux-x64-gnu@0.3.1", "", { "os": "linux", "cpu": "x64" }, "sha512-zv5aG7JZVoZ024CzgmxUru6W7MxCfrE79WWDnPoo2/Xl8CO9fFaUSlUkGluUvNkd+0aufcMT0TGMCYhN/c1pEA=="],
 
-    "@crabnebula/test-runner-backend-win32-x64-msvc": ["@crabnebula/test-runner-backend-win32-x64-msvc@0.2.9", "", { "os": "win32", "cpu": "x64" }, "sha512-p4pc/GQ0bj3vVLuUyTHDnhaXO52EQNkaCUPhWXwEkG00loW93pvCBRrOWoYpJH9me/n2zMFv61meW9mQyvbByw=="],
+    "@crabnebula/test-runner-backend-win32-x64-msvc": ["@crabnebula/test-runner-backend-win32-x64-msvc@0.3.1", "", { "os": "win32", "cpu": "x64" }, "sha512-Zlm3a7I+p+4DTVkspbUS3xsXePJ++7IMP5lI5ONGuYtPg7/qOYtUksjfT/LpCd4pqoCAqGr7Qr5icNWDaZMIag=="],
 
     "@csstools/color-helpers": ["@csstools/color-helpers@6.1.2", "", {}, "sha512-grhRy3OKmniaAEKXMjua5z/EODX0MSqBGjunw8+j/3HQjOnahs2AGhvEOIYVUWcU6ScApbhLhVrQTX8XqrMrow=="],
 
