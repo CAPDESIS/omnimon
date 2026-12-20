@@ -424,7 +424,7 @@ jobs:
 
       - name: Secret Scanning (TruffleHog)
         if: github.event_name == 'pull_request'
-        uses: trufflesecurity/trufflehog@ef63d66d58bb7317d9b220b02af5beae569835ee # main
+        uses: trufflesecurity/trufflehog@a8c32a789beff846704ed9d72a1ae66a17bcac5f # main
         with:
           path: ./
           base: ${{ github.event.pull_request.base.sha }}
