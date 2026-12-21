@@ -898,7 +898,7 @@ fn save_cloud_key(key: String) -> Result<(), String> {
 }
 
 /// Map a keyring read to key presence (#340): the secret itself must
-/// never cross into the webview — only this boolean does, mirroring
+/// never cross into the webview: only this boolean does, mirroring
 /// `check_api_key`. `NoEntry` is the normal "nothing saved yet" state,
 /// not an error; real keyring failures still propagate.
 fn cloud_key_present(result: Result<String, keyring::Error>) -> Result<bool, String> {
@@ -1524,10 +1524,8 @@ mod tests {
             super::cloud_key_present(Err(keyring::Error::NoEntry)),
             Ok(false)
         );
-        let failure = keyring::Error::PlatformFailure(Box::new(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "keyring locked",
-        )));
+        let failure =
+            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
         assert!(super::cloud_key_present(Err(failure)).is_err());
     }
 

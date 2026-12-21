@@ -5,7 +5,7 @@ import CloudSync from "../CloudSync.svelte";
 
 const mockInvoke = vi.mocked(invoke);
 
-const PLACEHOLDER_SAVED = "Key saved — enter a new one to replace it";
+const PLACEHOLDER_SAVED = "Key saved. Enter a new one to replace it";
 
 describe("CloudSync", () => {
   afterEach(() => {

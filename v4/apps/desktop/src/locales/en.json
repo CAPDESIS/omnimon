@@ -919,7 +919,7 @@
     "title": "CrabNebula Cloud Settings",
     "apiKey": "API Key:",
     "placeholder": "Enter your CrabNebula API key",
-    "placeholderSaved": "Key saved — enter a new one to replace it",
+    "placeholderSaved": "Key saved. Enter a new one to replace it",
     "saving": "Saving...",
     "saveKey": "Save key",
     "syncNow": "Sync now",
