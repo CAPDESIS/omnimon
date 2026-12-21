@@ -16,6 +16,10 @@
  */
 
 const PID_PATTERN = /PID\s+(\d+)/g;
+// Non-global twin used only for the boolean test in acceptNode: a `g` regex
+// keeps `lastIndex` between calls, so a match in one text node made the
+// next node's test start mid-string and miss its PID (#300 follow-up).
+const PID_MENTION = /PID\s+\d+/;
 const SKIP_SELECTOR = "pre, code, script, style, textarea, a, button";
 
 export function linkifyPids(html: string): string {
@@ -26,7 +30,7 @@ export function linkifyPids(html: string): string {
       if (!parent || parent.closest(SKIP_SELECTOR)) {
         return NodeFilter.FILTER_REJECT;
       }
-      return PID_PATTERN.test(node.nodeValue ?? "")
+      return PID_MENTION.test(node.nodeValue ?? "")
         ? NodeFilter.FILTER_ACCEPT
         : NodeFilter.FILTER_REJECT;
     },

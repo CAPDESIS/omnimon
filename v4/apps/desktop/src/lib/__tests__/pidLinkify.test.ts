@@ -25,6 +25,16 @@ describe("linkifyPids", () => {
     expect(host.textContent).toContain("crashed hard");
   });
 
+  it("linkifies a PID in a later list item after an earlier item matched", () => {
+    // Regression: a global regex used for .test() carried lastIndex from
+    // the first item into the second, so "PID 77" was rejected (no button).
+    const host = renderChat("- PID 1234 aqui\n- PID 77");
+    const buttons = host.querySelectorAll("button.pid-link");
+    expect(buttons.length).toBe(2);
+    expect(buttons[0].getAttribute("data-pid")).toBe("1234");
+    expect(buttons[1].getAttribute("data-pid")).toBe("77");
+  });
+
   it("linkifies every PID in a text node", () => {
     const host = renderChat("PID 12 called PID 3456");
     const buttons = host.querySelectorAll("button.pid-link");
