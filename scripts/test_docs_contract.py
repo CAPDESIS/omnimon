@@ -106,6 +106,23 @@ class DocumentationContracts(unittest.TestCase):
         self.assertNotIn("`.sha256`", roadmap)
         self.assertIn("SHA256SUMS.txt", roadmap)
 
+        # Coverage gates named in the roadmap must match the live CI
+        # thresholds, not stale copies (issue #328).
+        ci = read(".github/workflows/omnimon-ci.yml")
+        min_raw = re.search(r"MIN_RAW=(\d+)", ci)
+        self.assertIsNotNone(min_raw, "omnimon-ci.yml no longer pins MIN_RAW")
+        self.assertIn(f">= {min_raw.group(1)}%", roadmap)
+        self.assertIn("fail-under-lines", roadmap)
+        vitest = read("v4/apps/desktop/vitest.config.ts")
+        for metric in ("lines", "functions", "statements", "branches"):
+            match = re.search(rf"{metric}:\s*(\d+)", vitest)
+            self.assertIsNotNone(match, f"vitest thresholds lost {metric}")
+            self.assertIn(f"{match.group(1)}%", roadmap)
+        self.assertIn("bun audit --prod --audit-level=high", ci)
+        self.assertIn("bun audit --prod --audit-level=high", roadmap)
+        self.assertNotIn(">= 70% line coverage", roadmap)
+        self.assertNotIn(">= 75% line coverage", roadmap)
+
         # COMMANDS_REFERENCE release table must match CLI flags
         self.assertIn("--sync-keychain", cmds_ref)
         self.assertIn("--key-file", cmds_ref)
