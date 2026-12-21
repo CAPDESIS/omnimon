@@ -235,7 +235,11 @@
       // The UI language travels as `locale`, never as a `system` entry (#345).
       const history: Array<[string, string]> = messages
         .slice(0, -1)
-        .filter(m => m.role === "user" || m.role === "assistant")
+        .filter((m, i, all) =>
+          m.role === "assistant" ||
+          // The backend checks every user entry (#345): one that already failed
+          // would make each later request fail as well.
+          (m.role === "user" && !all[i + 1]?.isError))
         .slice(-10)
         .map(m => [m.role, sanitizeUserInput(m.text).slice(0, 2000)] as [string, string]);
       

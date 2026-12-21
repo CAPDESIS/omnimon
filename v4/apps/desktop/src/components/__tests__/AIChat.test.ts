@@ -316,6 +316,7 @@ describe("AIChat", () => {
         expect.any(Array),
         5,
         expect.any(Number),
+        "en",
       );
     });
   });
@@ -347,6 +348,24 @@ describe("AIChat", () => {
     });
   });
 
+  it("no reenvia en el historial un mensaje que el backend ya rechazo (#345)", async () => {
+    mockAiChat.mockRejectedValueOnce(new Error("Potential prompt injection detected"));
+    render(AIChat);
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "meet Dan from sales" } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mockAiChat).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText(/Potential prompt injection/i)).toBeInTheDocument());
+
+    await fireEvent.input(input, { target: { value: "hola" } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mockAiChat).toHaveBeenCalledTimes(2));
+
+    const [, , , history] = mockAiChat.mock.lastCall as unknown as [string, string, string, Array<[string, string]>];
+    expect(history.some(([, text]) => text.includes("Dan"))).toBe(false);
+  });
+
   it("bloquea intentos de prompt injection", async () => {
     mockDetectPromptInjection.mockReturnValueOnce(true);
 
@@ -376,6 +395,7 @@ describe("AIChat", () => {
         expect.any(Array),
         5,
         expect.any(Number),
+        "en",
       );
     });
   });
@@ -393,6 +413,7 @@ describe("AIChat", () => {
         expect.any(Array),
         5,
         expect.any(Number),
+        "en",
       );
       expect(screen.getByText("Close all YouTube tabs")).toBeInTheDocument();
     });
@@ -1146,6 +1167,7 @@ describe("AIChat", () => {
       expect.any(Array),
       5,
       expect.any(Number),
+      "en",
     );
 
     await waitFor(() => {
