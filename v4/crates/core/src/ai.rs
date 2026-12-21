@@ -856,6 +856,217 @@ fn is_private_ip(ip: &std::net::IpAddr) -> bool {
     }
 }
 
+/// Redacts sensitive fields from a free-form analysis context before it is
+/// sent to a remote LLM (#302).
+///
+/// The context payloads built by the desktop frontend are structured JSON
+/// (process names, executable paths, tab titles/domains/URLs, connection
+/// destinations) wrapped, for some callers, in free-text instructions. This
+/// walks JSON values and tokenizes strings by key class (name/process,
+/// path/executable, url, title, host/domain/ip/destination); remaining
+/// free text is scrubbed for known process names, URLs and IPv4 literals.
+/// Numbers, booleans and structure survive so the LLM can still reason
+/// about shapes and magnitudes. With privacy off this is the identity.
+pub fn redact_context_json(context: &str, privacy_mode: bool) -> String {
+    if !privacy_mode {
+        return context.to_string();
+    }
+    let names: Vec<String> = crate::watcher::get_cached_state()
+        .cached_process_info
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    redact_context_with_process_names(context, true, &names)
+}
+
+fn redact_context_with_process_names(
+    context: &str,
+    privacy_mode: bool,
+    process_names: &[String],
+) -> String {
+    if !privacy_mode {
+        return context.to_string();
+    }
+    let mut names: Vec<&str> = process_names
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| s.chars().count() >= 3)
+        .collect();
+    names.sort_by(|a, b| b.len().cmp(&a.len()));
+    names.dedup();
+
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(context) {
+        return serde_json::to_string(&redact_json_value(value, None, &names))
+            .unwrap_or_else(|_| context.to_string());
+    }
+
+    // Mixed text + JSON (some frontend callers wrap the telemetry blob in
+    // instructions): redact each JSON segment, scrub the text around it.
+    let mut out = String::with_capacity(context.len());
+    let mut rest = context;
+    loop {
+        let Some(start) = rest.find(['{', '[']) else {
+            out.push_str(&scrub_free_text(rest, &names));
+            break;
+        };
+        out.push_str(&scrub_free_text(&rest[..start], &names));
+        let after = &rest[start..];
+        match find_json_segment(after) {
+            Some((segment, consumed)) => {
+                let redacted_segment = serde_json::from_str::<serde_json::Value>(segment)
+                    .map(|value| {
+                        serde_json::to_string(&redact_json_value(value, None, &names))
+                            .unwrap_or_else(|_| scrub_free_text(segment, &names))
+                    })
+                    .unwrap_or_else(|_| scrub_free_text(segment, &names));
+                out.push_str(&redacted_segment);
+                rest = &after[consumed..];
+            }
+            None => {
+                out.push_str(&scrub_free_text(after, &names));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Returns the first balanced JSON object/array segment of `text` and its
+/// byte length, respecting string literals and escapes.
+fn find_json_segment(text: &str) -> Option<(&str, usize)> {
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' => {
+                if stack.pop() != Some(ch) {
+                    return None;
+                }
+                if stack.is_empty() {
+                    let end = idx + ch.len_utf8();
+                    return Some((&text[..end], end));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn redact_json_value(
+    value: serde_json::Value,
+    key: Option<String>,
+    names: &[&str],
+) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| {
+                    let child = redact_json_value(v, Some(k.clone()), names);
+                    (k, child)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| redact_json_value(v, key.clone(), names))
+                .collect(),
+        ),
+        Value::String(s) => Value::String(redact_string_for_key(&s, key.as_deref(), names)),
+        other => other,
+    }
+}
+
+fn redact_string_for_key(s: &str, key: Option<&str>, names: &[&str]) -> String {
+    let Some(key) = key else {
+        return scrub_free_text(s, names);
+    };
+    let k = key.to_lowercase();
+    if k.contains("url") {
+        redact_url(s, true)
+    } else if k.contains("title") {
+        redact_tab_title(s, true)
+    } else if k.contains("path") || k.contains("exec") {
+        redact_path(s, true)
+    } else if k.contains("domain")
+        || k.contains("host")
+        || k.contains("addr")
+        || k == "ip"
+        || k.ends_with("_ip")
+        || k.contains("destination")
+    {
+        redact_host_value(s)
+    } else if k.contains("name") || k.contains("process") {
+        redact_process_name(s, true)
+    } else {
+        scrub_free_text(s, names)
+    }
+}
+
+fn redact_host_value(value: &str) -> String {
+    // "203.0.113.7:443" keeps its port; only the host part is tokenized.
+    if let Some((host, port)) = value.rsplit_once(':') {
+        if !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && (host.parse::<std::net::IpAddr>().is_ok() || host.contains('.'))
+        {
+            return format!("{}:{}", redact_hostname_or_ip(host, true), port);
+        }
+    }
+    redact_hostname_or_ip(value, true)
+}
+
+fn scrub_free_text(s: &str, names: &[&str]) -> String {
+    let mut out = s.to_string();
+    for name in names {
+        if out.contains(name) {
+            out = out.replace(name, &redact_process_name(name, true));
+        }
+    }
+    out = context_url_regex()
+        .replace_all(&out, |caps: &regex::Captures| {
+            redact_url(caps.get(0).map(|m| m.as_str()).unwrap_or(""), true)
+        })
+        .into_owned();
+    out = context_ipv4_regex()
+        .replace_all(&out, |caps: &regex::Captures| {
+            redact_host_value(caps.get(0).map(|m| m.as_str()).unwrap_or(""))
+        })
+        .into_owned();
+    out
+}
+
+fn context_url_regex() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r#"https?://[^\s"'<>\[\]{}]+"#).expect("static url regex must compile")
+    })
+}
+
+fn context_ipv4_regex() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b")
+            .expect("static ipv4 regex must compile")
+    })
+}
+
 /// Builds a system prompt injected with live OS state for tool-calling.
 ///
 /// Equivalent to calling [`build_chat_system_prompt_with_privacy`] with
@@ -3165,6 +3376,158 @@ mod tests {
         .expect("context analyze");
         std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(text.contains("healthy") || !text.is_empty());
+    }
+
+    #[test]
+    fn redact_context_json_tokenizes_structured_fields() {
+        let context = r#"{"process":{"name":"canaryproc","executable":"canaryproc-bin","pid":4242,"ram_mb":512.0},"browser":{"name":"CanaryBrowser","tabs":[{"title":"Canary Secret Title","domain":"canary.example.com","url":"https://canary.example.com/secret?token=abc"}]},"prompt":"why is canaryproc connected to 203.0.113.7 ?"}"#;
+        let names = vec!["canaryproc".to_string()];
+        let redacted = redact_context_with_process_names(context, true, &names);
+        for canary in [
+            "canaryproc",
+            "canaryproc-bin",
+            "Canary Secret Title",
+            "canary.example.com",
+            "CanaryBrowser",
+            "203.0.113.7",
+            "token=abc",
+        ] {
+            assert!(
+                !redacted.contains(canary),
+                "canary {canary:?} leaked into redacted context: {redacted}"
+            );
+        }
+        assert!(
+            redacted.contains("process_"),
+            "name token missing: {redacted}"
+        );
+        assert!(redacted.contains("tab_"), "title token missing: {redacted}");
+        assert!(
+            redacted.contains("redacted-"),
+            "url token missing: {redacted}"
+        );
+        assert!(
+            redacted.contains("<host-"),
+            "domain token missing: {redacted}"
+        );
+        // Non-sensitive structure survives for the LLM.
+        assert!(
+            redacted.contains("\"pid\":4242"),
+            "numbers must survive: {redacted}"
+        );
+        assert!(
+            redacted.contains("512.0"),
+            "numbers must survive: {redacted}"
+        );
+    }
+
+    #[test]
+    fn redact_context_json_handles_mixed_text_and_json() {
+        // alerts.ts shape: free-text instruction (with interpolated process
+        // name) followed by a telemetry JSON blob.
+        let context = "INSTRUCCION: Alto uso de CPU por canaryproc\nDATOS: {\"target_process\":{\"name\":\"canaryproc\",\"cpu\":\"88%\"},\"note\":\"visit https://canary.example.com/x from 198.51.100.9:443\"}";
+        let names = vec!["canaryproc".to_string()];
+        let redacted = redact_context_with_process_names(context, true, &names);
+        assert!(!redacted.contains("canaryproc"), "name leaked: {redacted}");
+        assert!(
+            !redacted.contains("canary.example.com"),
+            "url leaked: {redacted}"
+        );
+        assert!(!redacted.contains("198.51.100.9"), "ip leaked: {redacted}");
+        assert!(
+            redacted.contains("Alto uso de CPU"),
+            "instruction text must survive: {redacted}"
+        );
+        assert!(
+            redacted.contains("88%"),
+            "metric string must survive: {redacted}"
+        );
+    }
+
+    #[test]
+    fn redact_context_json_off_is_identity() {
+        let context = r#"{"process":{"name":"canaryproc"}}"#;
+        assert_eq!(
+            redact_context_with_process_names(context, false, &[]),
+            context
+        );
+        assert_eq!(redact_context_json(context, false), context);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn analyze_context_key_sends_only_redacted_context() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Minimal HTTP capture server: records the request body the provider
+        // would receive and replies with a canned OpenAI-compatible payload.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind capture server");
+        let port = listener.local_addr().expect("local addr").port();
+        let server_thread = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .expect("read timeout");
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).expect("read request");
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(header_end) = text.find("\r\n\r\n") {
+                    let header = &text[..header_end];
+                    let content_length: usize = header
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().to_string())
+                        })
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
+                    if raw.len() >= header_end + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+            String::from_utf8_lossy(&raw).into_owned()
+        });
+
+        let context = r#"{"process":{"name":"canaryproc","pid":4242},"browser":{"tabs":[{"title":"Canary Secret Title","url":"https://canary.example.com/secret"}]}}"#;
+        let names = vec!["canaryproc".to_string()];
+        let redacted = redact_context_with_process_names(context, true, &names);
+
+        std::env::set_var(
+            "OMNIMON_GEMINI_API_URL",
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+        );
+        let result =
+            analyze_context_key(AiProvider::Gemini, "gemini-2.0-flash", &redacted, "sk-test").await;
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        let captured = server_thread.join().expect("capture thread");
+        assert!(result.is_ok(), "analyze failed: {result:?}");
+        for canary in ["canaryproc", "Canary Secret Title", "canary.example.com"] {
+            assert!(
+                !captured.contains(canary),
+                "canary {canary:?} reached the provider HTTP body: {captured}"
+            );
+        }
+        assert!(
+            captured.contains("process_"),
+            "redacted token expected in body: {captured}"
+        );
     }
 
     #[tokio::test]
