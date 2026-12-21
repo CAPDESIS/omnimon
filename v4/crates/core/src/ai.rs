@@ -148,6 +148,49 @@ impl AiProvider {
     }
 }
 
+/// Validates an env-provided base URL that will receive an API key in the
+/// `Authorization` header (#341). The override comes from the process
+/// environment, which a contaminated launch (LaunchAgent, wrapper, local
+/// CI) controls: without this check `http://…` shipped the key in clear
+/// text and any host could harvest it. Rules: `https` always; `http` only
+/// to a loopback host (local Ollama, test doubles); embedded credentials
+/// rejected; every other scheme rejected. Shared with `cloud_api_base`.
+pub(crate) fn validate_key_bearing_url(raw: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|e| format!("URL no válida: {e}"))?;
+    let host = url.host_str().unwrap_or("").trim();
+    if host.is_empty() {
+        return Err("URL sin host".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("URL con credenciales embebidas".to_string());
+    }
+    // WHATWG URLs serialise IPv6 hosts bracketed ("[::1]"); strip the
+    // brackets before classifying the literal.
+    let host_bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let loopback = host_bare.eq_ignore_ascii_case("localhost")
+        || host_bare
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        "http" => {
+            Err("http:// solo se permite en loopback para URLs que reciben API keys".to_string())
+        }
+        other => Err(format!(
+            "esquema «{other}» no permitido para URLs que reciben API keys"
+        )),
+    }
+}
+
+/// Resolves an env URL override for requests that carry an API key,
+/// validating it first (#341): a rejected override falls back to the
+/// provider's built-in URL and is logged without key material; an accepted
+/// override is logged too, so a tampered environment leaves a trace.
 fn resolve_api_url(provider: AiProvider) -> String {
     let env_key = match provider {
         AiProvider::OpenRouter => "OMNIMON_OPENROUTER_API_URL",
@@ -155,7 +198,22 @@ fn resolve_api_url(provider: AiProvider) -> String {
         AiProvider::Anthropic => "OMNIMON_ANTHROPIC_API_URL",
         AiProvider::Ollama => "OMNIMON_OLLAMA_API_URL",
     };
-    std::env::var(env_key).unwrap_or_else(|_| provider.api_url().to_string())
+    let raw = match std::env::var(env_key) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return provider.api_url().to_string(),
+    };
+    match validate_key_bearing_url(&raw) {
+        Ok(()) => {
+            eprintln!("[env-url] override activo: {env_key}={}", raw.trim());
+            raw
+        }
+        Err(reason) => {
+            eprintln!(
+                "[env-url] override rechazado: {env_key} ({reason}); uso la URL del proveedor"
+            );
+            provider.api_url().to_string()
+        }
+    }
 }
 
 impl std::str::FromStr for AiProvider {
@@ -1974,6 +2032,69 @@ mod tests {
     /// `OMNIMON_*_API_URL` env vars and the shared `AI_CACHE`) so the
     /// suite passes under `cargo test`'s default parallel execution.
     static AI_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    // --- Env URL override validation (#341) ---
+
+    #[test]
+    fn resolve_api_url_rejects_non_loopback_http_override() {
+        let _guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "OMNIMON_GEMINI_API_URL",
+            "http://192.0.2.10/v1/chat/completions",
+        );
+        let resolved = resolve_api_url(AiProvider::Gemini);
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        assert_eq!(
+            resolved,
+            AiProvider::Gemini.api_url(),
+            "un override http no-loopback no debe recibir la API key"
+        );
+    }
+
+    #[test]
+    fn resolve_api_url_accepts_loopback_http_and_https_overrides() {
+        let _guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("OMNIMON_OLLAMA_API_URL", "http://127.0.0.1:11499/api/chat");
+        let loopback = resolve_api_url(AiProvider::Ollama);
+        std::env::set_var(
+            "OMNIMON_OPENROUTER_API_URL",
+            "https://staging.example.com/v1/chat/completions",
+        );
+        let https = resolve_api_url(AiProvider::OpenRouter);
+        std::env::remove_var("OMNIMON_OLLAMA_API_URL");
+        std::env::remove_var("OMNIMON_OPENROUTER_API_URL");
+        assert_eq!(loopback, "http://127.0.0.1:11499/api/chat");
+        assert_eq!(https, "https://staging.example.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn validate_key_bearing_url_table() {
+        for ok in [
+            "https://api.example.com/v1",
+            "https://127.0.0.1:8443/v1",
+            "http://127.0.0.1:11434",
+            "http://127.0.0.2:11434",
+            "http://localhost:11434/api",
+            "http://[::1]:11434",
+        ] {
+            assert!(validate_key_bearing_url(ok).is_ok(), "{ok} debe aceptarse");
+        }
+        for bad in [
+            "http://192.0.2.10/v1",
+            "http://evil.example.com",
+            "http://localhost.evil.example.com",
+            "https://user:pass@api.example.com",
+            "ftp://127.0.0.1/res",
+            "api.example.com/v1",
+            "http:///sin-host",
+            "",
+        ] {
+            assert!(
+                validate_key_bearing_url(bad).is_err(),
+                "{bad} debe rechazarse"
+            );
+        }
+    }
 
     // --- Privacy-mode redaction ---
 

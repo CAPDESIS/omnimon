@@ -209,6 +209,55 @@ pub fn is_immutable_blocked_process_name(process_name: &str) -> bool {
     blocked.contains(lowered_name.as_str())
 }
 
+/// The Windows install root production trusts: `$SystemRoot` (or
+/// `$windir`), falling back to the conventional `C:\Windows`. The root
+/// is injectable in [`windows_path_is_trusted`] so tests can pass a
+/// non-`C:` root without touching the process environment (#359).
+fn windows_system_root() -> String {
+    for key in ["SystemRoot", "windir"] {
+        if let Ok(value) = std::env::var(key) {
+            if !value.trim().is_empty() {
+                return value;
+            }
+        }
+    }
+    r"C:\Windows".to_string()
+}
+
+/// Resolves `.`/`..` segments of a slash-normalized, lowercased absolute
+/// path. A `..` that would escape above the start is dropped, matching
+/// how the OS resolves the path, so `…/system32/../../temp/x` can never
+/// masquerade as living under the trusted tree.
+fn resolve_dot_segments(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
+}
+
+/// True when `path_normalized` (slash-normalized, lowercased) is the
+/// shell or a system binary under the trusted Windows `root`: exactly
+/// `<root>/explorer.exe`, or anything under `<root>/system32/` or
+/// `<root>/syswow64/`, after resolving `.`/`..` segments (#359).
+fn windows_path_is_trusted(path_normalized: &str, root: &str) -> bool {
+    let root = root.replace('\\', "/").to_ascii_lowercase();
+    let root = resolve_dot_segments(root.trim_end_matches('/'));
+    if root.is_empty() {
+        return false;
+    }
+    let resolved = resolve_dot_segments(path_normalized);
+    resolved == format!("{root}/explorer.exe")
+        || resolved.starts_with(&format!("{root}/system32/"))
+        || resolved.starts_with(&format!("{root}/syswow64/"))
+}
+
 fn path_is_trusted_for_blocked_process(exe_path: &Path) -> bool {
     // Normalize path separators for consistent comparison
     let path_normalized = exe_path
@@ -222,10 +271,9 @@ fn path_is_trusted_for_blocked_process(exe_path: &Path) -> bool {
             || path_normalized.starts_with("/usr/sbin/")
             || path_normalized == "/sbin/launchd"
     } else if cfg!(target_os = "windows") {
-        // Normalized paths with forward slashes for comparison
-        path_normalized.starts_with("c:/windows/system32/")
-            || path_normalized.starts_with("c:/windows/syswow64/")
-            || path_normalized == "c:/windows/explorer.exe"
+        // Trust follows the actual install root ($SystemRoot), not a
+        // hardcoded C: drive (#359).
+        windows_path_is_trusted(&path_normalized, &windows_system_root())
     } else if cfg!(target_os = "linux") {
         path_normalized.starts_with("/sbin/")
             || path_normalized.starts_with("/usr/sbin/")
@@ -767,6 +815,53 @@ mod tests {
                 Some(Path::new("/tmp/systemd"))
             ));
         }
+    }
+
+    // #359: the trusted Windows root must come from the injected
+    // parameter (SystemRoot in production), not a hardcoded C: drive.
+    #[test]
+    fn windows_trusted_root() {
+        assert!(windows_path_is_trusted(
+            "d:/windows/system32/svchost.exe",
+            r"D:\Windows"
+        ));
+        assert!(windows_path_is_trusted(
+            "d:/windows/syswow64/svchost.exe",
+            "D:/Windows/"
+        ));
+        assert!(windows_path_is_trusted(
+            "d:/windows/explorer.exe",
+            "d:/windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "c:/users/x/svchost.exe",
+            r"D:\Windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "d:/windows/temp/svchost.exe",
+            r"D:\Windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "c:/windows/system32/svchost.exe",
+            r"D:\Windows"
+        ));
+    }
+
+    #[test]
+    fn windows_trusted_root_rejects_dotdot_escape() {
+        assert!(!windows_path_is_trusted(
+            "c:/windows/system32/../../temp/svchost.exe",
+            r"C:\Windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "c:/windows/system32/../../../users/x/svchost.exe",
+            r"C:\Windows"
+        ));
+        // A `..` that stays inside the trusted tree still resolves there.
+        assert!(windows_path_is_trusted(
+            "c:/windows/system32/../system32/svchost.exe",
+            r"C:\Windows"
+        ));
     }
 
     #[test]
