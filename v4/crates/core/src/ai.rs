@@ -892,7 +892,7 @@ fn redact_context_with_process_names(
         .map(|s| s.as_str())
         .filter(|s| s.chars().count() >= 3)
         .collect();
-    names.sort_by(|a, b| b.len().cmp(&a.len()));
+    names.sort_by_key(|s| std::cmp::Reverse(s.len()));
     names.dedup();
 
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(context) {

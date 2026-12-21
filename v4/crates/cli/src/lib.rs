@@ -920,7 +920,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             let rt = build_runtime();
 
             let privacy_mode = settings::read_settings().ai_privacy_mode.unwrap_or(false);
-            let prompt_clone = core_ai::redact_context_json(&prompt, privacy_mode);
+            let prompt_clone = core_ai::redact_context_json(prompt, privacy_mode);
             match rt.block_on(core_ai::analyze_context(
                 core_provider,
                 model,
