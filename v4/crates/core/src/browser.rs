@@ -267,8 +267,6 @@ pub fn cdp_list_tabs_for(base_url: &str, browser: BrowserKind) -> Result<Vec<Bro
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
     let targets_result = runtime.block_on(async {
-        let client = client;
-
         let response = client
             .get(format!("{}/json/list", base_url))
             .timeout(Duration::from_secs(2))
@@ -307,8 +305,6 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
     let close_result = runtime.block_on(async {
-        let client = client;
-
         let endpoint = format!("{}/json/close/{}", base_url, tab_id);
         let response = client
             .get(endpoint)
@@ -766,7 +762,6 @@ pub fn cdp_activate_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
     let result = runtime.block_on(async {
-        let client = client;
         let endpoint = format!("{}/json/activate/{}", base_url, tab_id);
         let response = client
             .get(endpoint)
@@ -870,6 +865,7 @@ mod tests {
 
     // --- AppleScript sanitize + shared CDP runtime/client (#306) ---
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn generated_tab_scripts_do_not_fork_subshells() {
         let chromium = NativeTabProvider::chromium_tabs_script("Google Chrome");
@@ -884,6 +880,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn parse_lines_preserves_quotes_unicode_and_spaces() {
         let raw = "7\u{1f}Mi \"Título\" pestaña 🦀\u{1f}https://example.com/a b?q=\"x\"\n";
