@@ -323,8 +323,8 @@ async function installTauriMocks(page: Page) {
           case "save_ai_config":
           case "clear_ai_cache":
             return undefined;
-          case "get_cloud_key":
-            return "";
+          case "has_cloud_key":
+            return false;
           case "save_cloud_key":
             return undefined;
           case "check_api_key":

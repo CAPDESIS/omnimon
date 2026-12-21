@@ -28,8 +28,13 @@ export async function openExternalUrl(url: string): Promise<void> {
 export function handleMarkdownLinkClick(event: MouseEvent): void {
   const target = event.target;
   if (!(target instanceof Element)) return;
-  const anchor = target.closest<HTMLAnchorElement>(`a[${MARKDOWN_LINK_ATTR}]`);
+  const anchor = target.closest<HTMLAnchorElement>("a");
   if (!anchor) return;
+  // Defense in depth (#300): any anchor inside a chat markdown container
+  // is treated like a markdown link even if the sanitizer guard attribute
+  // is missing, so a raw/striped anchor can never navigate the webview.
+  const inChatMarkdown = anchor.closest("[data-chat-markdown]") !== null;
+  if (!anchor.hasAttribute(MARKDOWN_LINK_ATTR) && !inChatMarkdown) return;
   event.preventDefault();
   event.stopPropagation();
   const href = anchor.getAttribute("href") ?? "";
