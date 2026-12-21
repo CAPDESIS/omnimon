@@ -177,6 +177,17 @@ fn map_cdp_targets_to_tabs(targets: Vec<CdpTabTarget>, browser: BrowserKind) -> 
         .collect()
 }
 
+/// Client for CDP endpoints, which [`validate_cdp_url`] restricts to
+/// loopback. `.no_proxy()` keeps the request direct even when the
+/// environment defines HTTP(S)_PROXY (#361): loopback traffic must never
+/// be routed through an external proxy.
+fn loopback_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .no_proxy()
+        .build()
+}
+
 /// Validates that a CDP base URL points to localhost (prevents SSRF).
 fn validate_cdp_url(base_url: &str) -> Result<(), String> {
     let lower = base_url.to_lowercase();
@@ -205,10 +216,7 @@ pub fn cdp_is_available(base_url: &str) -> bool {
     };
 
     runtime.block_on(async {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_millis(500))
-            .build()
-        {
+        let client = match loopback_client(Duration::from_millis(500)) {
             Ok(c) => c,
             Err(_) => return false,
         };
@@ -234,9 +242,7 @@ pub fn cdp_list_tabs_for(base_url: &str, browser: BrowserKind) -> Result<Vec<Bro
     validate_cdp_url(base_url)?;
     let runtime = build_runtime()?;
     let targets_result = runtime.block_on(async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?;
+        let client = loopback_client(Duration::from_secs(2))?;
 
         let response = client.get(format!("{}/json/list", base_url)).send().await?;
 
@@ -271,9 +277,7 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
 
     let runtime = build_runtime()?;
     let close_result = runtime.block_on(async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?;
+        let client = loopback_client(Duration::from_secs(2))?;
 
         let endpoint = format!("{}/json/close/{}", base_url, tab_id);
         let response = client.get(endpoint).send().await?;
@@ -698,9 +702,7 @@ pub fn cdp_activate_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     validate_cdp_url(base_url)?;
     let runtime = build_runtime()?;
     let result = runtime.block_on(async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?;
+        let client = loopback_client(Duration::from_secs(2))?;
         let endpoint = format!("{}/json/activate/{}", base_url, tab_id);
         let response = client.get(endpoint).send().await?;
         Ok::<bool, reqwest::Error>(response.status().is_success())

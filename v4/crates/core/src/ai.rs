@@ -325,12 +325,12 @@ pub async fn validate_api_key(
     _model: &str,
     key: &str,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let client = build_client()?;
+    let client = build_client_for(provider)?;
     let url = resolve_api_url(provider);
 
     // Ollama: just check that the server is reachable (no API key needed)
     if provider == AiProvider::Ollama {
-        let resp = client.get(OLLAMA_TAGS_URL).send().await.map_err(
+        let resp = client.get(ollama_tags_url()).send().await.map_err(
             |_| -> Box<dyn Error + Send + Sync> {
                 "Ollama is not running — start it with `ollama serve`".into()
             },
@@ -429,10 +429,43 @@ pub struct ProcessSuggestion {
     pub reason: String,
 }
 
-fn build_client() -> Result<Client, Box<dyn Error + Send + Sync>> {
-    Ok(Client::builder()
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        .build()?)
+/// True when `url` points at a loopback host (localhost / 127.0.0.1 / ::1).
+fn is_loopback_url(url: &str) -> bool {
+    match reqwest::Url::parse(url) {
+        // host_str() keeps the brackets of an IPv6 literal ("[::1]").
+        Ok(u) => matches!(
+            u.host_str()
+                .map(|h| h.trim_start_matches('[').trim_end_matches(']')),
+            Some("localhost" | "127.0.0.1" | "::1")
+        ),
+        Err(_) => false,
+    }
+}
+
+/// Builds the HTTP client for `provider`: loopback destinations (local
+/// Ollama, local mocks) bypass any HTTP(S)_PROXY from the environment
+/// (#361), while external providers keep honoring it.
+fn build_client_for(provider: AiProvider) -> Result<Client, Box<dyn Error + Send + Sync>> {
+    let mut builder = Client::builder().timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS));
+    if is_loopback_url(&resolve_api_url(provider)) {
+        builder = builder.no_proxy();
+    }
+    Ok(builder.build()?)
+}
+
+/// Derives the Ollama tags endpoint from the resolved Ollama origin, so
+/// `OMNIMON_OLLAMA_API_URL` overrides are honored (#361).
+fn ollama_tags_url() -> String {
+    match reqwest::Url::parse(&resolve_api_url(AiProvider::Ollama)) {
+        Ok(u) => {
+            // host_str() already brackets an IPv6 literal; wrapping it again
+            // produced "[[::1]]" (#361).
+            let host = u.host_str().unwrap_or("localhost");
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+            format!("{}://{}{}/api/tags", u.scheme(), host, port)
+        }
+        Err(_) => OLLAMA_TAGS_URL.to_string(),
+    }
 }
 
 async fn send_with_retry(
@@ -507,7 +540,7 @@ pub async fn analyze_with_ai_key(
     check_prompt_injection(profile)?;
     check_prompt_injection(processes_json)?;
 
-    let client = build_client()?;
+    let client = build_client_for(provider)?;
 
     let prompt = format!(
         "You are OmniMon, a system optimization assistant. The user's current profile is: {}. \
@@ -621,7 +654,7 @@ pub async fn analyze_context_key(
         }
     }
 
-    let client = build_client()?;
+    let client = build_client_for(provider)?;
 
     let system_msg = "You are OmniMon, a cross-platform system monitor assistant. Analyze the given process and browser tab information. If the process is a browser renderer/helper, use the tab context to explain which tab or site it likely belongs to. Provide concise, actionable insights: what the process does, whether it's safe to close, memory impact, and any recommendations. Use short paragraphs. Be direct.";
 
@@ -1363,7 +1396,7 @@ pub async fn chat_with_tools(
         }
     }
 
-    let client = build_client()?;
+    let client = build_client_for(provider)?;
 
     // Build the messages array from history (role, content) pairs
     let msg_array: Vec<serde_json::Value> = messages
@@ -1501,7 +1534,7 @@ where
         }
     }
 
-    let client = build_client()?;
+    let client = build_client_for(provider)?;
 
     let msg_array: Vec<serde_json::Value> = messages
         .iter()
@@ -3175,6 +3208,138 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_ollama_uses_resolved_url_361() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        let _m = server
+            .mock("GET", "/api/tags")
+            .with_status(200)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "OMNIMON_OLLAMA_API_URL",
+            format!("{}/v1/chat/completions", server.url()),
+        );
+        let result = validate_api_key(AiProvider::Ollama, "llama3", "").await;
+        std::env::remove_var("OMNIMON_OLLAMA_API_URL");
+        assert!(
+            result.is_ok(),
+            "Ollama validation must derive /api/tags from OMNIMON_OLLAMA_API_URL: {result:?}"
+        );
+    }
+
+    #[test]
+    fn is_loopback_url_accepts_bracketed_ipv6_361() {
+        assert!(is_loopback_url("http://[::1]:11434/api/tags"));
+        assert!(is_loopback_url("http://[::1]/v1/chat/completions"));
+        assert!(is_loopback_url("http://localhost:11434"));
+        assert!(is_loopback_url("http://127.0.0.1:11434"));
+        assert!(!is_loopback_url("http://[2001:db8::1]:11434"));
+        assert!(!is_loopback_url("https://openrouter.ai/api/v1"));
+    }
+
+    #[test]
+    fn ollama_tags_url_keeps_a_single_bracket_pair_for_ipv6_361() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "OMNIMON_OLLAMA_API_URL",
+            "http://[::1]:11434/v1/chat/completions",
+        );
+        let tags = ollama_tags_url();
+        std::env::remove_var("OMNIMON_OLLAMA_API_URL");
+        assert_eq!(tags, "http://[::1]:11434/api/tags");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_ollama_ipv6_loopback_bypasses_proxy_361() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Real IPv6 loopback listener standing in for a local Ollama.
+        let listener = std::net::TcpListener::bind("[::1]:0")
+            .expect("IPv6 loopback must be bindable to exercise #361");
+        let port = listener.local_addr().expect("local addr").port();
+        let served = std::thread::spawn(move || -> bool {
+            use std::io::{Read, Write};
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut req = Vec::new();
+                        let mut buf = [0u8; 1024];
+                        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => req.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        );
+                        return req.starts_with(b"GET /api/tags ");
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return false,
+                }
+            }
+        });
+        // A dead proxy on every scheme: a request routed through it cannot succeed.
+        let proxy_vars = [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ];
+        let no_proxy_vars = ["NO_PROXY", "no_proxy"];
+        let saved: Vec<(&str, Option<String>)> = proxy_vars
+            .iter()
+            .chain(no_proxy_vars.iter())
+            .map(|k| (*k, std::env::var(k).ok()))
+            .collect();
+        for k in proxy_vars {
+            std::env::set_var(k, "http://127.0.0.1:9");
+        }
+        for k in no_proxy_vars {
+            std::env::set_var(k, "");
+        }
+        std::env::set_var(
+            "OMNIMON_OLLAMA_API_URL",
+            format!("http://[::1]:{port}/v1/chat/completions"),
+        );
+        let result = validate_api_key(AiProvider::Ollama, "llama3", "").await;
+        std::env::remove_var("OMNIMON_OLLAMA_API_URL");
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        let served = served.join().expect("listener thread must not panic");
+        assert!(
+            served,
+            "GET /api/tags must reach [::1] directly, not through the proxy (#361)"
+        );
+        assert!(
+            result.is_ok(),
+            "Ollama over [::1] must validate with a dead proxy configured: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn validate_api_key_rejects_service_statuses_from_mock() {
         let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for status in [404usize, 408, 429, 500, 502, 503] {
@@ -3229,6 +3394,7 @@ mod tests {
             .await;
 
         let client = Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -3251,6 +3417,7 @@ mod tests {
             .await;
 
         let client = Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -3275,6 +3442,7 @@ mod tests {
             .await;
 
         let client = Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -3416,7 +3584,7 @@ mod tests {
             move |_normalized| {
                 let url_inner = url.clone();
                 async move {
-                    let client = Client::new();
+                    let client = Client::builder().no_proxy().build().unwrap();
                     let resp = client
                         .post(url_inner)
                         .header("Authorization", "Bearer sk-invalid")
@@ -3460,7 +3628,7 @@ mod tests {
             move |_normalized| {
                 let url_inner = url.clone();
                 async move {
-                    let client = Client::new();
+                    let client = Client::builder().no_proxy().build().unwrap();
                     let resp = client
                         .post(url_inner)
                         .header("Authorization", "Bearer sk-valid")
