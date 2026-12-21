@@ -19,6 +19,7 @@
   import { t, resolvedLocale } from "../lib/i18n";
   import { formatToolResultDetails, localizeBackendError } from "../lib/localizedUi";
   import { renderMarkdown } from "../lib/markdown";
+  import { linkifyPids } from "../lib/pidLinkify";
   import { scrollToBottom as scrollContainerToBottom, resizeInput as resizeTextarea } from "../lib/chatUtils";
   import type { ChatMessage } from "../lib/chatUtils";
   import type { ToolResult } from "../lib/types";
@@ -137,10 +138,9 @@
   }
 
   function renderWithClickablePids(text: string): string {
-    // Match "PID XXXXX" patterns and make them clickable
-    return text.replace(/PID\s+(\d+)/g, (match, pid) =>
-      `<button class="pid-link" data-pid="${pid}">${match}</button>`
-    );
+    // Match "PID XXXXX" patterns and make them clickable. DOM-based (#300):
+    // a regex over the sanitized HTML string let attribute values break out.
+    return linkifyPids(text);
   }
 
   function handleChatClick(e: MouseEvent) {
@@ -742,7 +742,7 @@
                   ? t("aiChat.actionLabel")
                   : t("aiChat.systemLabel")}
           </span>
-          <span class="chat-text">
+          <span class="chat-text" data-chat-markdown>
             {#if msg.role === "assistant"}
               {@html renderMessage(msg.text)}
               
@@ -784,7 +784,7 @@
         <div class="chat-msg chat-assistant">
           <span class="chat-role">{t("aiChat.assistantLabel")}</span>
           {#if streamingMessage}
-            <span class="chat-text">{@html renderMessage(streamingMessage)}</span>
+            <span class="chat-text" data-chat-markdown>{@html renderMessage(streamingMessage)}</span>
           {:else}
             <span class="chat-text typing">{t("aiChat.thinking")}<span class="dots"><span>.</span><span>.</span><span>.</span></span></span>
           {/if}

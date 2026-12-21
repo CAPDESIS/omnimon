@@ -759,6 +759,9 @@ async fn analyze_processes(
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
 
+    let privacy_mode = macmon_core::settings::read_settings()
+        .ai_privacy_mode
+        .unwrap_or(false);
     let (procs_to_send, sent_exe_paths) = macmon_core::watcher::with_cached_state(|sys_state| {
         let mut refs: Vec<&macmon_core::watcher::CachedProcessInfo> =
             sys_state.cached_process_info.iter().collect();
@@ -775,7 +778,7 @@ async fn analyze_processes(
             if !macmon_core::killer::is_system_process(&p.name, p.exe_path.as_deref()) {
                 out.push(serde_json::json!({
                     "pid": p.pid,
-                    "name": p.name,
+                    "name": macmon_core::ai::redact_process_name(&p.name, privacy_mode),
                     "memory_mb": p.memory_bytes / 1_048_576
                 }));
             }
@@ -819,6 +822,13 @@ async fn analyze_context(
     macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
+    // Fail-closed backend redaction (#302): every frontend caller (process
+    // modal, network map, automatic smart-health checks) funnels through
+    // here, so tokenization happens before any remote egress.
+    let privacy_mode = macmon_core::settings::read_settings()
+        .ai_privacy_mode
+        .unwrap_or(false);
+    let context = macmon_core::ai::redact_context_json(&context, privacy_mode);
     macmon_core::ai::analyze_context_key(ai_provider, &model, &context, &api_key)
         .await
         .map_err(|e| e.to_string())
@@ -897,12 +907,24 @@ fn save_cloud_key(key: String) -> Result<(), String> {
     entry.set_password(&key).map_err(|e| e.to_string())
 }
 
+/// Map a keyring read to key presence (#340): the secret itself must
+/// never cross into the webview: only this boolean does, mirroring
+/// `check_api_key`. `NoEntry` is the normal "nothing saved yet" state,
+/// not an error; real keyring failures still propagate.
+fn cloud_key_present(result: Result<String, keyring::Error>) -> Result<bool, String> {
+    match result {
+        Ok(_) => Ok(true),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 #[allow(dead_code)]
-fn get_cloud_key() -> Result<String, String> {
+fn has_cloud_key() -> Result<bool, String> {
     let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").map_err(|e| e.to_string())?;
-    entry.get_password().map_err(|e| e.to_string())
+    cloud_key_present(entry.get_password())
 }
 
 /// IPC: Encrypt and upload a telemetry snapshot using the key saved by
@@ -1539,7 +1561,7 @@ pub fn run() {
             check_cdp_availability,
             get_window_visible,
             save_cloud_key,
-            get_cloud_key,
+            has_cloud_key,
             sync_cloud,
             automations::get_automation_rules,
             automations::add_automation_rule,
@@ -1625,6 +1647,24 @@ mod tests {
             .join("\n");
         assert!(joined.contains("... and 10 more tabs"));
         assert!(joined.contains("Dan's Blog 0"));
+    }
+
+    #[test]
+    fn cloud_key_present_maps_keyring_states_without_leaking_secret() {
+        // #340: only presence crosses to the webview. A stored key maps
+        // to `true` (the value itself is discarded), NoEntry to `false`,
+        // and real keyring failures propagate as errors.
+        assert_eq!(
+            super::cloud_key_present(Ok("cn_live_secret".into())),
+            Ok(true)
+        );
+        assert_eq!(
+            super::cloud_key_present(Err(keyring::Error::NoEntry)),
+            Ok(false)
+        );
+        let failure =
+            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+        assert!(super::cloud_key_present(Err(failure)).is_err());
     }
 
     use super::*;
