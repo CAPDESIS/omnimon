@@ -919,6 +919,7 @@
     "title": "Ajustes de CrabNebula Cloud",
     "apiKey": "Clave API:",
     "placeholder": "Ingresa tu clave API de CrabNebula",
+    "placeholderSaved": "Clave guardada: ingresa una nueva para reemplazarla",
     "saving": "Guardando...",
     "saveKey": "Guardar clave",
     "syncNow": "Sincronizar ahora",

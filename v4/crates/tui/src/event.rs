@@ -133,8 +133,12 @@ fn handle_chat_key(app: &mut App, key: KeyEvent) {
                 })
                 .collect();
 
-            let system_prompt =
-                core::ai::build_chat_system_prompt(&core::watcher::get_cached_state());
+            let system_prompt = core::ai::build_chat_system_prompt_with_privacy(
+                &core::watcher::get_cached_state(),
+                core::settings::read_settings()
+                    .ai_privacy_mode
+                    .unwrap_or(false),
+            );
 
             // Try to get an Ollama key (local model — no API key needed).
             // Fall back to trying other providers.

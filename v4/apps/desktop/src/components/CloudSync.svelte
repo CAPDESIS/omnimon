@@ -8,6 +8,9 @@
   type CloudSyncResult = { uploaded_bytes: number; sha256: string };
 
   let key = $state("");
+  // #340: the stored key never crosses into the webview. The backend
+  // only reports whether one exists; sync_cloud reads it in Rust.
+  let hasStoredKey = $state(false);
   let status = $state("");
   let syncState = $state<"idle" | "success" | "error">("idle");
   let loadingKey = $state(false);
@@ -20,9 +23,9 @@
     const loadKey = async () => {
       loadingKey = true;
       try {
-        const stored = await invoke<string>("get_cloud_key");
+        const stored = await invoke<boolean>("has_cloud_key");
         if (!mounted) return;
-        key = stored;
+        hasStoredKey = stored;
       } catch (e) {
         if (!mounted) return;
         console.error("Failed to get cloud key", e);
@@ -49,6 +52,10 @@
     syncState = "idle";
     try {
       await invoke<void>("save_cloud_key", { key });
+      // Secret handled: drop it from webview state (#340) and flip to
+      // the saved placeholder so the input renders empty again.
+      key = "";
+      hasStoredKey = true;
       status = t("cloudSync.saved");
       syncState = "success";
     } catch (e) {
@@ -85,7 +92,9 @@
       type="password"
       id="cloud-key"
       bind:value={key}
-      placeholder={t("cloudSync.placeholder")}
+      placeholder={hasStoredKey && !key
+        ? t("cloudSync.placeholderSaved")
+        : t("cloudSync.placeholder")}
       disabled={loadingKey || savingKey || syncing}
     />
   </div>

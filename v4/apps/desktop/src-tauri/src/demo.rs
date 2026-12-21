@@ -14,7 +14,7 @@ fn response(command: &str) -> Result<Value, String> {
         "list_zombie_candidates" => Ok(data["zombies"].clone()),
         "get_browser_tabs" | "list_plugins" => Ok(json!([])),
         "get_window_visible" => Ok(json!(true)),
-        "check_api_key" => Ok(json!(false)),
+        "check_api_key" | "has_cloud_key" => Ok(json!(false)),
         "set_network_alert_rules" => Ok(json!(0)),
         _ => Err("Unavailable in screenshot demo".into()),
     }
