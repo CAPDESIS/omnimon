@@ -559,43 +559,6 @@ mod macos {
         }
     }
 
-    #[cfg(test)]
-    mod recovery_tests {
-        use super::*;
-
-        #[test]
-        fn classify_timeout_and_no_more_packets_end_the_window() {
-            assert_eq!(
-                classify_capture_error(&pcap::Error::TimeoutExpired),
-                CaptureErrorAction::EndWindow
-            );
-            assert_eq!(
-                classify_capture_error(&pcap::Error::NoMorePackets),
-                CaptureErrorAction::EndWindow
-            );
-        }
-
-        #[test]
-        fn classify_device_errors_trigger_reopen() {
-            assert_eq!(
-                classify_capture_error(&pcap::Error::PcapError("link down".to_string())),
-                CaptureErrorAction::Reopen
-            );
-            assert_eq!(
-                classify_capture_error(&pcap::Error::InvalidLinktype),
-                CaptureErrorAction::Reopen
-            );
-        }
-
-        #[test]
-        fn reopen_backoff_grows_and_caps() {
-            assert_eq!(reopen_backoff(0), Duration::from_millis(100));
-            assert_eq!(reopen_backoff(1), Duration::from_millis(200));
-            assert_eq!(reopen_backoff(2), Duration::from_millis(400));
-            assert_eq!(reopen_backoff(10), Duration::from_millis(2000));
-        }
-    }
-
     fn build_port_pid_map() -> HashMap<u16, u32> {
         let mut map = HashMap::new();
         let output = Command::new("lsof")
@@ -634,6 +597,43 @@ mod macos {
         let normalized = socket_repr.split("->").next().unwrap_or(socket_repr).trim();
         let port_part = normalized.rsplit(':').next()?;
         port_part.parse::<u16>().ok()
+    }
+
+    #[cfg(test)]
+    mod recovery_tests {
+        use super::*;
+
+        #[test]
+        fn classify_timeout_and_no_more_packets_end_the_window() {
+            assert_eq!(
+                classify_capture_error(&pcap::Error::TimeoutExpired),
+                CaptureErrorAction::EndWindow
+            );
+            assert_eq!(
+                classify_capture_error(&pcap::Error::NoMorePackets),
+                CaptureErrorAction::EndWindow
+            );
+        }
+
+        #[test]
+        fn classify_device_errors_trigger_reopen() {
+            assert_eq!(
+                classify_capture_error(&pcap::Error::PcapError("link down".to_string())),
+                CaptureErrorAction::Reopen
+            );
+            assert_eq!(
+                classify_capture_error(&pcap::Error::InvalidLinktype),
+                CaptureErrorAction::Reopen
+            );
+        }
+
+        #[test]
+        fn reopen_backoff_grows_and_caps() {
+            assert_eq!(reopen_backoff(0), Duration::from_millis(100));
+            assert_eq!(reopen_backoff(1), Duration::from_millis(200));
+            assert_eq!(reopen_backoff(2), Duration::from_millis(400));
+            assert_eq!(reopen_backoff(10), Duration::from_millis(2000));
+        }
     }
 }
 
