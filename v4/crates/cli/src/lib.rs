@@ -805,12 +805,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 .iter()
                 .map(|p| (p.pid, p.exe_path.clone()))
                 .collect();
+            let privacy_mode = settings::read_settings().ai_privacy_mode.unwrap_or(false);
             let mut procs_to_send: Vec<serde_json::Value> = Vec::new();
             for p in &top_procs {
                 if !killer::is_system_process(&p.name, p.exe_path.as_deref()) {
                     procs_to_send.push(serde_json::json!({
                         "pid": p.pid,
-                        "name": p.name,
+                        "name": core_ai::redact_process_name(&p.name, privacy_mode),
                         "memory_mb": p.memory_bytes / 1_048_576
                     }));
                 }
@@ -918,7 +919,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
 
             let rt = build_runtime();
 
-            let prompt_clone = prompt.clone();
+            let privacy_mode = settings::read_settings().ai_privacy_mode.unwrap_or(false);
+            let prompt_clone = core_ai::redact_context_json(prompt, privacy_mode);
             match rt.block_on(core_ai::analyze_context(
                 core_provider,
                 model,
