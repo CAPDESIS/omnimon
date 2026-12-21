@@ -342,7 +342,12 @@ pub struct ProcessSuggestion {
 /// True when `url` points at a loopback host (localhost / 127.0.0.1 / ::1).
 fn is_loopback_url(url: &str) -> bool {
     match reqwest::Url::parse(url) {
-        Ok(u) => matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "::1")),
+        // host_str() keeps the brackets of an IPv6 literal ("[::1]").
+        Ok(u) => matches!(
+            u.host_str()
+                .map(|h| h.trim_start_matches('[').trim_end_matches(']')),
+            Some("localhost" | "127.0.0.1" | "::1")
+        ),
         Err(_) => false,
     }
 }
@@ -363,12 +368,9 @@ fn build_client_for(provider: AiProvider) -> Result<Client, Box<dyn Error + Send
 fn ollama_tags_url() -> String {
     match reqwest::Url::parse(&resolve_api_url(AiProvider::Ollama)) {
         Ok(u) => {
+            // host_str() already brackets an IPv6 literal; wrapping it again
+            // produced "[[::1]]" (#361).
             let host = u.host_str().unwrap_or("localhost");
-            let host = if host.contains(':') {
-                format!("[{host}]")
-            } else {
-                host.to_string()
-            };
             let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
             format!("{}://{}{}/api/tags", u.scheme(), host, port)
         }
@@ -3060,6 +3062,28 @@ mod tests {
             result.is_ok(),
             "Ollama validation must derive /api/tags from OMNIMON_OLLAMA_API_URL: {result:?}"
         );
+    }
+
+    #[test]
+    fn is_loopback_url_accepts_bracketed_ipv6_361() {
+        assert!(is_loopback_url("http://[::1]:11434/api/tags"));
+        assert!(is_loopback_url("http://[::1]/v1/chat/completions"));
+        assert!(is_loopback_url("http://localhost:11434"));
+        assert!(is_loopback_url("http://127.0.0.1:11434"));
+        assert!(!is_loopback_url("http://[2001:db8::1]:11434"));
+        assert!(!is_loopback_url("https://openrouter.ai/api/v1"));
+    }
+
+    #[test]
+    fn ollama_tags_url_keeps_a_single_bracket_pair_for_ipv6_361() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "OMNIMON_OLLAMA_API_URL",
+            "http://[::1]:11434/v1/chat/completions",
+        );
+        let tags = ollama_tags_url();
+        std::env::remove_var("OMNIMON_OLLAMA_API_URL");
+        assert_eq!(tags, "http://[::1]:11434/api/tags");
     }
 
     #[tokio::test]
