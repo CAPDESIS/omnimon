@@ -246,6 +246,20 @@ fn linux_icon_data_url(
     None
 }
 
+/// PowerShell script for the Windows icon extraction (#299).
+///
+/// The source and destination paths are read from environment variables,
+/// never interpolated into the script text: `exe_path` comes from the OS
+/// for arbitrary running processes and may contain Unicode quote
+/// characters (U+2018..U+201B) that PowerShell's lexer treats as string
+/// delimiters, which would let a crafted path break out of a quoted
+/// literal and execute arbitrary commands. Environment values are data,
+/// not code, so no escaping is needed.
+#[cfg(any(target_os = "windows", test))]
+fn windows_icon_script() -> &'static str {
+    "$src = $env:OMNIMON_ICON_SRC; $dst = $env:OMNIMON_ICON_DST; Add-Type -AssemblyName System.Drawing; $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($src); if ($icon -ne $null) { $icon.ToBitmap().Save($dst, [System.Drawing.Imaging.ImageFormat]::Png) }"
+}
+
 #[cfg(target_os = "windows")]
 fn windows_icon_data_url(exe_path: Option<&str>) -> Option<String> {
     use std::process::Command;
@@ -257,13 +271,10 @@ fn windows_icon_data_url(exe_path: Option<&str>) -> Option<String> {
     ));
 
     if !output.exists() {
-        let command = format!(
-            "$src = '{}'; $dst = '{}'; Add-Type -AssemblyName System.Drawing; $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($src); if ($icon -ne $null) {{ $icon.ToBitmap().Save($dst, [System.Drawing.Imaging.ImageFormat]::Png) }}",
-            exe_path.replace('\'', "''"),
-            output.display().to_string().replace('\'', "''")
-        );
         let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-Command", &command]);
+        cmd.args(["-NoProfile", "-Command", windows_icon_script()]);
+        cmd.env("OMNIMON_ICON_SRC", exe_path);
+        cmd.env("OMNIMON_ICON_DST", output.as_os_str());
 
         #[cfg(target_os = "windows")]
         {
@@ -324,6 +335,21 @@ mod tests {
         let url = file_to_data_url(&path).expect("png data url");
         assert!(url.starts_with("data:image/png;base64,"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn windows_icon_script_never_interpolates_paths() {
+        // #299: exe_path comes from the OS for arbitrary running processes.
+        // Interpolating it into a PowerShell -Command string allowed command
+        // injection via Unicode quotes (U+2018..U+201B). The script must
+        // read both paths from environment variables and contain no quoted
+        // string literal a path could break out of.
+        let script = windows_icon_script();
+        assert!(script.contains("$env:OMNIMON_ICON_SRC"));
+        assert!(script.contains("$env:OMNIMON_ICON_DST"));
+        assert!(script.contains("ExtractAssociatedIcon($src)"));
+        assert!(script.contains("Save($dst"));
+        assert!(!script.contains('\''));
     }
 
     fn scratch_file(tag: &str, ext: &str, body: &[u8]) -> std::path::PathBuf {
