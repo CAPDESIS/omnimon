@@ -907,12 +907,24 @@ fn save_cloud_key(key: String) -> Result<(), String> {
     entry.set_password(&key).map_err(|e| e.to_string())
 }
 
+/// Map a keyring read to key presence (#340): the secret itself must
+/// never cross into the webview: only this boolean does, mirroring
+/// `check_api_key`. `NoEntry` is the normal "nothing saved yet" state,
+/// not an error; real keyring failures still propagate.
+fn cloud_key_present(result: Result<String, keyring::Error>) -> Result<bool, String> {
+    match result {
+        Ok(_) => Ok(true),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 #[allow(dead_code)]
-fn get_cloud_key() -> Result<String, String> {
+fn has_cloud_key() -> Result<bool, String> {
     let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").map_err(|e| e.to_string())?;
-    entry.get_password().map_err(|e| e.to_string())
+    cloud_key_present(entry.get_password())
 }
 
 /// IPC: Encrypt and upload a telemetry snapshot using the key saved by
@@ -1466,7 +1478,7 @@ pub fn run() {
             check_cdp_availability,
             get_window_visible,
             save_cloud_key,
-            get_cloud_key,
+            has_cloud_key,
             sync_cloud,
             automations::get_automation_rules,
             automations::add_automation_rule,
@@ -1507,6 +1519,24 @@ mod tests {
             super_processes: Vec::new(),
         };
         assert_eq!(super::system_stats_from(&snapshot).total_processes, 834);
+    }
+
+    #[test]
+    fn cloud_key_present_maps_keyring_states_without_leaking_secret() {
+        // #340: only presence crosses to the webview. A stored key maps
+        // to `true` (the value itself is discarded), NoEntry to `false`,
+        // and real keyring failures propagate as errors.
+        assert_eq!(
+            super::cloud_key_present(Ok("cn_live_secret".into())),
+            Ok(true)
+        );
+        assert_eq!(
+            super::cloud_key_present(Err(keyring::Error::NoEntry)),
+            Ok(false)
+        );
+        let failure =
+            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+        assert!(super::cloud_key_present(Err(failure)).is_err());
     }
 
     use super::*;
