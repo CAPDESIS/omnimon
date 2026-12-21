@@ -1,8 +1,12 @@
-use mlua::{Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, Nil, StdLib, VmState};
+use mlua::{
+    Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, Nil, StdLib, Value, Variadic,
+    VmState,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -495,16 +499,154 @@ fn validate_metrics(metrics: Vec<PluginMetricInput>) -> Result<Vec<PluginMetric>
         .collect()
 }
 
+/// `pcall`/`xpcall`/`coroutine.resume` shims for the execution timeout (#301).
+///
+/// A Lua `pcall` around an infinite loop catches the hook's error, and Lua
+/// resets the instruction hook counter when entering the protected call, so
+/// `while true do pcall(spin) end` could swallow the timeout forever. These
+/// shims behave like the originals for ordinary errors, but once the shared
+/// `timed_out` flag is set they re-raise the timeout as an unrecoverable
+/// error that propagates out of every nested protected call.
+fn install_timeout_guards(lua: &Lua, timed_out: Arc<AtomicBool>) -> Result<(), String> {
+    let globals = lua.globals();
+
+    let flag = Arc::clone(&timed_out);
+    let pcall_shim = lua
+        .create_function(move |lua, args: Variadic<Value>| {
+            let mut iter = args.into_iter();
+            let Some(Value::Function(func)) = iter.next() else {
+                return Ok(Variadic::from_iter([
+                    Value::Boolean(false),
+                    Value::String(lua.create_string("attempt to call a non-function value")?),
+                ]));
+            };
+            match func.call::<MultiValue>(iter.collect::<Variadic<Value>>()) {
+                Ok(values) => {
+                    let mut out = vec![Value::Boolean(true)];
+                    out.extend(values);
+                    Ok(Variadic::from_iter(out))
+                }
+                Err(err) => {
+                    if flag.load(Ordering::SeqCst) {
+                        Err(mlua::Error::RuntimeError(
+                            "plugin execution exceeded the time budget".to_string(),
+                        ))
+                    } else {
+                        Ok(Variadic::from_iter([
+                            Value::Boolean(false),
+                            Value::String(lua.create_string(err.to_string())?),
+                        ]))
+                    }
+                }
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    globals
+        .set("pcall", pcall_shim)
+        .map_err(|err| err.to_string())?;
+
+    let flag = Arc::clone(&timed_out);
+    let xpcall_shim = lua
+        .create_function(move |lua, args: Variadic<Value>| {
+            let mut iter = args.into_iter();
+            let func = iter.next();
+            let msgh = iter.next();
+            let Some(Value::Function(func)) = func else {
+                return Ok(Variadic::from_iter([
+                    Value::Boolean(false),
+                    Value::String(lua.create_string("attempt to call a non-function value")?),
+                ]));
+            };
+            match func.call::<MultiValue>(iter.collect::<Variadic<Value>>()) {
+                Ok(values) => {
+                    let mut out = vec![Value::Boolean(true)];
+                    out.extend(values);
+                    Ok(Variadic::from_iter(out))
+                }
+                Err(err) => {
+                    if flag.load(Ordering::SeqCst) {
+                        return Err(mlua::Error::RuntimeError(
+                            "plugin execution exceeded the time budget".to_string(),
+                        ));
+                    }
+                    let message = match msgh {
+                        Some(Value::Function(handler)) => {
+                            let err_value = Value::String(lua.create_string(err.to_string())?);
+                            handler.call::<Value>(err_value).unwrap_or_else(|_| {
+                                Value::String(lua.create_string("error in error handling").unwrap())
+                            })
+                        }
+                        _ => Value::String(lua.create_string(err.to_string())?),
+                    };
+                    Ok(Variadic::from_iter([Value::Boolean(false), message]))
+                }
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    globals
+        .set("xpcall", xpcall_shim)
+        .map_err(|err| err.to_string())?;
+
+    // Same bypass class via coroutine.resume: it reports errors as return
+    // values instead of raising, so a resume loop could swallow the timeout.
+    if let Ok(coroutine) = globals.get::<mlua::Table>("coroutine") {
+        let flag = Arc::clone(&timed_out);
+        let resume_shim = lua
+            .create_function(move |lua, args: Variadic<Value>| {
+                let mut iter = args.into_iter();
+                let Some(Value::Thread(thread)) = iter.next() else {
+                    return Ok(Variadic::from_iter([
+                        Value::Boolean(false),
+                        Value::String(lua.create_string("cannot resume a non-coroutine value")?),
+                    ]));
+                };
+                match thread.resume::<MultiValue>(iter.collect::<Variadic<Value>>()) {
+                    Ok(values) => {
+                        let mut out = vec![Value::Boolean(true)];
+                        out.extend(values);
+                        Ok(Variadic::from_iter(out))
+                    }
+                    Err(err) => {
+                        if flag.load(Ordering::SeqCst) {
+                            Err(mlua::Error::RuntimeError(
+                                "plugin execution exceeded the time budget".to_string(),
+                            ))
+                        } else {
+                            Ok(Variadic::from_iter([
+                                Value::Boolean(false),
+                                Value::String(lua.create_string(err.to_string())?),
+                            ]))
+                        }
+                    }
+                }
+            })
+            .map_err(|err| err.to_string())?;
+        coroutine
+            .set("resume", resume_shim)
+            .map_err(|err| err.to_string())?;
+    }
+
+    Ok(())
+}
+
 fn run_plugin_source(file_name: &str, source: &str) -> Result<ValidationResult, String> {
     let lua = create_plugin_lua()?;
     lua.set_memory_limit(MAX_SCRIPT_MEMORY_BYTES)
         .map_err(|e| format!("failed to set Lua memory limit: {e}"))?;
 
+    let timed_out = Arc::new(AtomicBool::new(false));
+    install_timeout_guards(&lua, Arc::clone(&timed_out))?;
+
     let start = Instant::now();
-    lua.set_hook(
+    let hook_flag = Arc::clone(&timed_out);
+    // Global (not per-thread) hook (#301): a per-thread hook is copied by
+    // lua_newthread into coroutines without a registry entry, and mlua then
+    // silently uninstalls it on first fire: coroutines escaped the budget.
+    lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(PLUGIN_HOOK_GRANULARITY),
         move |_, _| {
             if start.elapsed() > Duration::from_millis(PLUGIN_TIMEOUT_MS) {
+                hook_flag.store(true, Ordering::SeqCst);
                 return Err(mlua::Error::RuntimeError(
                     "plugin execution exceeded the time budget".to_string(),
                 ));
@@ -745,7 +887,7 @@ impl PluginEngine {
         for plugin in plugins {
             if !plugin.enabled {
                 let mut state = write_lock_or_recover(&self.state);
-                state.runtime.entry(plugin.id.clone()).or_default().status = "disabled".to_string();
+                record_poll_outcome(&mut state, &plugin, PollOutcome::Disabled);
                 continue;
             }
 
@@ -756,15 +898,57 @@ impl PluginEngine {
             let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
             let mut state = write_lock_or_recover(&self.state);
-            let runtime = state.runtime.entry(plugin.id.clone()).or_default();
+            record_poll_outcome(
+                &mut state,
+                &plugin,
+                PollOutcome::Ran(result.map(|output| output.metrics), duration_ms),
+            );
+        }
+    }
+}
+
+/// Outcome of one poll iteration for one plugin snapshot, recorded back
+/// into shared state by [`record_poll_outcome`] under the write lock.
+enum PollOutcome {
+    /// Snapshot was disabled when cloned.
+    Disabled,
+    /// Script ran (or failed to load/run) against the snapshot.
+    Ran(Result<Vec<PluginMetric>, String>, u64),
+}
+
+/// Writes a poll outcome only if the snapshot is still current (#309).
+///
+/// `poll_once` clones the plugin list and drops the lock while Lua runs;
+/// by the time it records the result the plugin may have been removed,
+/// disabled, re-enabled or reinstalled. Stale outcomes are dropped:
+/// removed plugins never regain a runtime entry, a disable that landed
+/// mid-run is never overwritten by ok/error, and a reinstall (different
+/// `file_name` under the same id) is not stamped with the old snapshot's
+/// result.
+fn record_poll_outcome(state: &mut EngineState, snapshot: &StoredPlugin, outcome: PollOutcome) {
+    let (still_enabled, same_file) = match state.plugins.iter().find(|p| p.id == snapshot.id) {
+        Some(current) => (current.enabled, current.file_name == snapshot.file_name),
+        None => return,
+    };
+    match outcome {
+        PollOutcome::Disabled => {
+            if still_enabled {
+                return;
+            }
+            state.runtime.entry(snapshot.id.clone()).or_default().status = "disabled".to_string();
+        }
+        PollOutcome::Ran(result, duration_ms) => {
+            if !still_enabled || !same_file {
+                return;
+            }
+            let runtime = state.runtime.entry(snapshot.id.clone()).or_default();
             runtime.last_run_ms = Some(now_unix_ms());
             runtime.last_duration_ms = Some(duration_ms);
-
             match result {
-                Ok(output) => {
+                Ok(metrics) => {
                     runtime.status = "ok".to_string();
                     runtime.last_error = None;
-                    runtime.metrics = output.metrics;
+                    runtime.metrics = metrics;
                 }
                 Err(error) => {
                     runtime.status = "error".to_string();
@@ -776,20 +960,54 @@ impl PluginEngine {
     }
 }
 
+/// Returns the cell's value, initializing it with `init` when unset (#309).
+///
+/// `OnceLock::set` returns `Err(rejected_value)` on a lost race: the value
+/// just built, NOT the stored one, so the loser must re-read the cell to
+/// land on the single shared instance instead of operating on an orphan
+/// with its own independent state.
+fn init_once_arc<T: Clone>(cell: &OnceLock<T>, init: impl FnOnce() -> T) -> T {
+    if let Some(value) = cell.get() {
+        return value.clone();
+    }
+    let value = init();
+    match cell.set(value.clone()) {
+        Ok(()) => value,
+        Err(_) => cell
+            .get()
+            .expect("OnceLock initialized by racing thread")
+            .clone(),
+    }
+}
+
 fn engine(app: &AppHandle) -> Result<Arc<PluginEngine>, String> {
     if let Some(engine) = ENGINE.get() {
         return Ok(Arc::clone(engine));
     }
 
     let engine = Arc::new(PluginEngine::new(app)?);
-    match ENGINE.set(Arc::clone(&engine)) {
-        Ok(()) => Ok(engine),
-        Err(existing) => Ok(existing),
-    }
+    Ok(init_once_arc(&ENGINE, || engine))
+}
+
+static ENGINE_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Claims the single polling-thread slot (#309). Returns true only for the
+/// first caller; concurrent or repeated starts are no-ops.
+fn claim_engine_start(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
 }
 
 pub fn start_engine(app: AppHandle) -> Result<(), String> {
-    let engine = engine(&app)?;
+    if !claim_engine_start(&ENGINE_STARTED) {
+        return Ok(());
+    }
+    let engine = match engine(&app) {
+        Ok(engine) => engine,
+        Err(err) => {
+            ENGINE_STARTED.store(false, Ordering::SeqCst);
+            return Err(err);
+        }
+    };
     let worker = Arc::clone(&engine);
     std::thread::spawn(move || loop {
         worker.poll_once();
@@ -806,7 +1024,7 @@ pub fn list_plugins(app: AppHandle) -> Result<Vec<PluginDescriptor>, String> {
 
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-pub fn install_plugin(
+pub async fn install_plugin(
     app: AppHandle,
     file_name: String,
     source: String,
@@ -815,7 +1033,12 @@ pub fn install_plugin(
         "install_plugin",
         &macmon_core::rate_limit::profiles::CONFIG,
     )?;
-    engine(&app)?.install_plugin(file_name, source)
+    let engine = engine(&app)?;
+    // Script evaluation runs on a blocking thread so a slow or stuck plugin
+    // cannot stall the Tauri IPC dispatcher (#301).
+    tauri::async_runtime::spawn_blocking(move || engine.install_plugin(file_name, source))
+        .await
+        .map_err(|err| format!("plugin install task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -1296,6 +1519,83 @@ mod tests {
         assert!(err.contains("collect"));
     }
 
+    // --- execution timeout (#301) ---
+    // Each case must terminate with the budget error well under 500 ms;
+    // before the fix the coroutine and pcall cases never terminated.
+
+    #[test]
+    fn run_plugin_source_direct_infinite_loop_times_out() {
+        let start = Instant::now();
+        let err = run_plugin_source("loop.lua", "function collect(ctx) while true do end end")
+            .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("plugin execution exceeded the time budget"),
+            "err={err}"
+        );
+    }
+
+    #[test]
+    fn run_plugin_source_coroutine_infinite_loop_times_out() {
+        let start = Instant::now();
+        let err = run_plugin_source(
+            "loop.lua",
+            "function collect(ctx) local f = coroutine.wrap(function() while true do end end); f(); return { metrics = {} } end",
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("plugin execution exceeded the time budget"),
+            "err={err}"
+        );
+    }
+
+    #[test]
+    fn run_plugin_source_pcall_loop_cannot_swallow_timeout() {
+        let start = Instant::now();
+        let err = run_plugin_source(
+            "loop.lua",
+            "function collect(ctx) while true do pcall(function() while true do end end) end end",
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("plugin execution exceeded the time budget"),
+            "err={err}"
+        );
+    }
+
+    #[test]
+    fn run_plugin_source_pcall_still_catches_ordinary_errors() {
+        let source = r#"
+            function collect(ctx)
+              local ok, err = pcall(function() error("boom") end)
+              if ok then error("pcall must report failure") end
+              if not string.find(tostring(err), "boom", 1, true) then
+                error("pcall must surface the original error")
+              end
+              local ok2, val = pcall(function() return 41 + 1 end)
+              if not ok2 or val ~= 42 then error("pcall success path broken") end
+              return { metrics = { { name = "pcall_ok", value = 1, kind = "gauge" } } }
+            end
+        "#;
+        let result = run_plugin_source("pcall-ok.lua", source).expect("lua plugin");
+        assert_eq!(result.metrics.len(), 1);
+        assert_eq!(result.metrics[0].name, "pcall_ok");
+    }
+
     #[test]
     fn run_plugin_source_rejects_syntax_error() {
         let err = run_plugin_source("bad.lua", "this is not lua !!!").unwrap_err();
@@ -1353,6 +1653,261 @@ mod tests {
     #[test]
     fn default_manifest_schema_is_one() {
         assert_eq!(default_manifest_schema(), 1);
+    }
+
+    // --- poll_once TOCTOU (#309) ---
+    // poll_once snapshots plugins, drops the lock while Lua runs, then used
+    // to write runtime unconditionally, resurrecting removed plugins and
+    // overwriting "disabled". These tests race poll_once against
+    // remove_plugin / set_enabled and require the stale write to be dropped.
+
+    fn slow_plugin_engine(tag: &str) -> (PluginEngine, PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("omnimon-plugin-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let engine = PluginEngine::from_root(root.clone()).expect("engine");
+        // Install with a fast collect (install validates by running it), then
+        // swap the script body on disk for the slow one poll_once will run.
+        let fast = r#"
+            function collect(ctx)
+              return { metrics = {} }
+            end
+        "#;
+        engine
+            .install_plugin("slow-plugin.lua".into(), fast.into())
+            .expect("install plugin");
+        let slow = r#"
+            function collect(ctx)
+              local s = 0
+              for i = 1, 60000000 do s = s + i end
+              return { metrics = { { name = "slow", value = s, kind = "gauge" } } }
+            end
+        "#;
+        let script_path =
+            resolve_script_path(&engine.scripts_dir, "slow-plugin").expect("script path");
+        fs::write(&script_path, slow).expect("write slow script");
+        (engine, root)
+    }
+
+    #[test]
+    fn poll_once_does_not_resurrect_removed_plugin() {
+        let (engine, root) = slow_plugin_engine("race-remove");
+        let engine = Arc::new(engine);
+        let poll_engine = Arc::clone(&engine);
+        let poller = std::thread::spawn(move || poll_engine.poll_once());
+        std::thread::sleep(Duration::from_millis(25));
+        engine.remove_plugin("slow-plugin").expect("remove");
+        poller.join().expect("poll thread");
+        let state = read_lock_or_recover(&engine.state);
+        assert!(
+            state.plugins.iter().all(|p| p.id != "slow-plugin"),
+            "plugin must stay removed"
+        );
+        assert!(
+            !state.runtime.contains_key("slow-plugin"),
+            "poll_once resurrected a runtime entry for a removed plugin"
+        );
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn poll_once_preserves_disabled_status_set_during_run() {
+        let (engine, root) = slow_plugin_engine("race-disable");
+        let engine = Arc::new(engine);
+        let poll_engine = Arc::clone(&engine);
+        let poller = std::thread::spawn(move || poll_engine.poll_once());
+        std::thread::sleep(Duration::from_millis(25));
+        engine
+            .set_enabled("slow-plugin", false)
+            .expect("disable during run");
+        poller.join().expect("poll thread");
+        let state = read_lock_or_recover(&engine.state);
+        let runtime = state
+            .runtime
+            .get("slow-plugin")
+            .expect("runtime entry for disabled plugin");
+        assert_eq!(
+            runtime.status, "disabled",
+            "stale poll result overwrote the disabled status"
+        );
+        drop(state);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn stored_plugin(id: &str, file_name: &str, enabled: bool) -> StoredPlugin {
+        StoredPlugin {
+            id: id.to_string(),
+            name: id.to_string(),
+            file_name: file_name.to_string(),
+            script_path: format!("/tmp/{file_name}"),
+            enabled,
+            description: None,
+            version: None,
+        }
+    }
+
+    fn metric(name: &str) -> PluginMetric {
+        PluginMetric {
+            name: name.to_string(),
+            label: name.to_string(),
+            kind: "gauge".to_string(),
+            value: 1.0,
+            unit: None,
+            tags: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn record_poll_outcome_drops_result_for_removed_plugin() {
+        let snapshot = stored_plugin("gone", "gone.lua", true);
+        let mut state = EngineState::default();
+        record_poll_outcome(
+            &mut state,
+            &snapshot,
+            PollOutcome::Ran(Ok(vec![metric("m")]), 3),
+        );
+        assert!(
+            state.runtime.is_empty(),
+            "removed plugin must not regain a runtime entry"
+        );
+    }
+
+    #[test]
+    fn record_poll_outcome_preserves_disabled_set_during_run() {
+        let snapshot = stored_plugin("p1", "p1.lua", true);
+        let mut state = EngineState {
+            plugins: vec![stored_plugin("p1", "p1.lua", false)],
+            runtime: HashMap::from([(
+                "p1".to_string(),
+                PluginRunState {
+                    status: "disabled".to_string(),
+                    metrics: vec![metric("kept")],
+                    ..Default::default()
+                },
+            )]),
+        };
+        record_poll_outcome(&mut state, &snapshot, PollOutcome::Ran(Ok(vec![]), 7));
+        let runtime = &state.runtime["p1"];
+        assert_eq!(runtime.status, "disabled");
+        assert_eq!(runtime.metrics.len(), 1);
+        assert!(
+            runtime.last_run_ms.is_none(),
+            "stale run must not stamp timings"
+        );
+    }
+
+    #[test]
+    fn record_poll_outcome_drops_result_after_reinstall() {
+        let snapshot = stored_plugin("p1", "old.lua", true);
+        let mut state = EngineState {
+            plugins: vec![stored_plugin("p1", "new.lua", true)],
+            runtime: HashMap::from([(
+                "p1".to_string(),
+                PluginRunState {
+                    status: "idle".to_string(),
+                    ..Default::default()
+                },
+            )]),
+        };
+        record_poll_outcome(
+            &mut state,
+            &snapshot,
+            PollOutcome::Ran(Ok(vec![metric("m")]), 5),
+        );
+        let runtime = &state.runtime["p1"];
+        assert_eq!(runtime.status, "idle");
+        assert!(runtime.last_run_ms.is_none());
+        assert!(runtime.metrics.is_empty());
+    }
+
+    #[test]
+    fn record_poll_outcome_writes_current_snapshot_results() {
+        let snapshot = stored_plugin("p1", "p1.lua", true);
+        let mut state = EngineState {
+            plugins: vec![snapshot.clone()],
+            runtime: HashMap::new(),
+        };
+        record_poll_outcome(
+            &mut state,
+            &snapshot,
+            PollOutcome::Ran(Ok(vec![metric("m")]), 9),
+        );
+        let runtime = &state.runtime["p1"];
+        assert_eq!(runtime.status, "ok");
+        assert_eq!(runtime.metrics.len(), 1);
+        assert_eq!(runtime.last_duration_ms, Some(9));
+
+        record_poll_outcome(
+            &mut state,
+            &snapshot,
+            PollOutcome::Ran(Err("boom".to_string()), 4),
+        );
+        let runtime = &state.runtime["p1"];
+        assert_eq!(runtime.status, "error");
+        assert_eq!(runtime.last_error.as_deref(), Some("boom"));
+        assert!(runtime.metrics.is_empty());
+    }
+
+    #[test]
+    fn record_disabled_outcome_only_when_still_disabled() {
+        let snapshot = stored_plugin("p1", "p1.lua", false);
+        // Re-enabled during the window: the stale Disabled outcome is dropped.
+        let mut state = EngineState {
+            plugins: vec![stored_plugin("p1", "p1.lua", true)],
+            runtime: HashMap::from([(
+                "p1".to_string(),
+                PluginRunState {
+                    status: "ok".to_string(),
+                    ..Default::default()
+                },
+            )]),
+        };
+        record_poll_outcome(&mut state, &snapshot, PollOutcome::Disabled);
+        assert_eq!(state.runtime["p1"].status, "ok");
+
+        // Still disabled: status is (re)asserted.
+        state.plugins[0].enabled = false;
+        record_poll_outcome(&mut state, &snapshot, PollOutcome::Disabled);
+        assert_eq!(state.runtime["p1"].status, "disabled");
+    }
+
+    #[test]
+    fn init_once_arc_race_shares_one_instance() {
+        use std::sync::Barrier;
+        let cell = Arc::new(OnceLock::<Arc<usize>>::new());
+        let barrier = Arc::new(Barrier::new(2));
+        let a = std::thread::spawn({
+            let barrier = Arc::clone(&barrier);
+            let cell = Arc::clone(&cell);
+            move || {
+                barrier.wait();
+                init_once_arc(&cell, || Arc::new(7))
+            }
+        });
+        let b = std::thread::spawn({
+            let barrier = Arc::clone(&barrier);
+            let cell = Arc::clone(&cell);
+            move || {
+                barrier.wait();
+                init_once_arc(&cell, || Arc::new(7))
+            }
+        });
+        let va = a.join().expect("thread a");
+        let vb = b.join().expect("thread b");
+        assert!(
+            Arc::ptr_eq(&va, &vb),
+            "racing callers must share one instance"
+        );
+    }
+
+    #[test]
+    fn claim_engine_start_grants_exactly_one_start() {
+        let flag = AtomicBool::new(false);
+        assert!(claim_engine_start(&flag));
+        assert!(!claim_engine_start(&flag));
+        assert!(!claim_engine_start(&flag));
     }
 
     #[test]
