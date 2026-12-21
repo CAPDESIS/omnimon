@@ -259,8 +259,8 @@ pub fn is_immutable_blocked_process(process_name: &str, exe_path: Option<&Path>)
 /// `is_system` classification for process listings and AI filters: a
 /// protected name is only "system" when its executable actually lives on a
 /// trusted OS path. Name-only matching branded impostors (`/tmp/launchd`,
-/// `C:\Temp\svchost.exe`) as system — unselectable in the UI and hidden
-/// from AI analysis — even though the kill path already knew better.
+/// `C:\Temp\svchost.exe`) as system, unselectable in the UI and hidden
+/// from AI analysis, even though the kill path already knew better.
 /// An unknown path (`None`) fails closed, like the kill-path check.
 pub fn is_system_process(process_name: &str, exe_path: Option<&str>) -> bool {
     is_immutable_blocked_process(process_name, exe_path.map(Path::new))
