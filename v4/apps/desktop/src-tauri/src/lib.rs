@@ -759,6 +759,9 @@ async fn analyze_processes(
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
 
+    let privacy_mode = macmon_core::settings::read_settings()
+        .ai_privacy_mode
+        .unwrap_or(false);
     let (procs_to_send, sent_exe_paths) = macmon_core::watcher::with_cached_state(|sys_state| {
         let mut refs: Vec<&macmon_core::watcher::CachedProcessInfo> =
             sys_state.cached_process_info.iter().collect();
@@ -775,7 +778,7 @@ async fn analyze_processes(
             if !macmon_core::killer::is_system_process(&p.name, p.exe_path.as_deref()) {
                 out.push(serde_json::json!({
                     "pid": p.pid,
-                    "name": p.name,
+                    "name": macmon_core::ai::redact_process_name(&p.name, privacy_mode),
                     "memory_mb": p.memory_bytes / 1_048_576
                 }));
             }
@@ -819,6 +822,13 @@ async fn analyze_context(
     macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
+    // Fail-closed backend redaction (#302): every frontend caller (process
+    // modal, network map, automatic smart-health checks) funnels through
+    // here, so tokenization happens before any remote egress.
+    let privacy_mode = macmon_core::settings::read_settings()
+        .ai_privacy_mode
+        .unwrap_or(false);
+    let context = macmon_core::ai::redact_context_json(&context, privacy_mode);
     macmon_core::ai::analyze_context_key(ai_provider, &model, &context, &api_key)
         .await
         .map_err(|e| e.to_string())
