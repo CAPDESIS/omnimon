@@ -110,6 +110,7 @@ export const selectedRamMB = derived(
 /** Shallow comparison for SystemStats to avoid unnecessary re-renders on poll. */
 function shallowEqualStats(a: SystemStats, b: SystemStats): boolean {
   return (
+    Math.abs(a.cpu_usage_pct - b.cpu_usage_pct) < 0.05 &&
     a.ram_total_gb === b.ram_total_gb &&
     a.ram_used_pct === b.ram_used_pct &&
     a.swap_used_mb === b.swap_used_mb &&
@@ -149,7 +150,17 @@ export function applyDiff(current: ProcessEntry[], incoming: ProcessEntry[]): Pr
         existing.group_key !== p.group_key ||
         existing.grouped_name !== p.grouped_name ||
         existing.process_count !== p.process_count ||
-        existing.group_identity_type !== p.group_identity_type
+        existing.group_identity_type !== p.group_identity_type ||
+        existing.start_time !== p.start_time ||
+        existing.name !== p.name ||
+        existing.exec_name !== p.exec_name ||
+        existing.exe_path !== p.exe_path ||
+        existing.bundle_id !== p.bundle_id ||
+        existing.is_system !== p.is_system ||
+        existing.uptime !== p.uptime ||
+        existing.disk_read_mb !== p.disk_read_mb ||
+        existing.disk_write_mb !== p.disk_write_mb ||
+        existing.icon_data_url !== p.icon_data_url
       ) {
         result.push(p);
       } else {

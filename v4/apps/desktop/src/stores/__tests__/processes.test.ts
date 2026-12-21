@@ -137,6 +137,25 @@ describe("applyDiff", () => {
     expect(applyDiff([], [])).toEqual([]);
   });
 
+  it.each([
+    ["start_time", { start_time: 1_700_000_999 }],
+    ["name", { name: "OtherApp" }],
+    ["exec_name", { exec_name: "/usr/bin/otherapp" }],
+    ["exe_path", { exe_path: "/usr/bin/otherapp" }],
+    ["bundle_id", { bundle_id: "com.example.other" }],
+    ["uptime", { uptime: "3m" }],
+    ["disk_read_mb", { disk_read_mb: 42 }],
+    ["disk_write_mb", { disk_write_mb: 7 }],
+    ["is_system", { is_system: true }],
+    ["icon_data_url", { icon_data_url: "data:image/png;base64,AAA" }],
+  ] as const)("creates new object when %s changes (identity/uptime/disk, #312)", (_field, override) => {
+    const proc = makeProc({ pid: 1 });
+    const incoming = makeProc({ pid: 1, ...override });
+    const result = applyDiff([proc], [incoming]);
+    expect(result[0]).not.toBe(proc);
+    expect(result[0]).toBe(incoming);
+  });
+
   it("creates new object when grouping metadata changes", () => {
     const proc = makeProc({ pid: 1, grouped_name: "Chrome", process_count: 1, group_identity_type: "browser_family" });
     const incoming = makeProc({ pid: 1, grouped_name: "Chromium", process_count: 2, group_identity_type: "normalized_name" });
@@ -784,6 +803,28 @@ describe("handleMetricsUpdate", () => {
     });
 
     expect(get(stats)).toBe(initialStats);
+  });
+
+  it("updates stats when only cpu_usage_pct changes (#312)", () => {
+    const initialStats = {
+      cpu_usage_pct: 12.0,
+      ram_total_gb: 16,
+      ram_used_pct: 50,
+      swap_used_mb: 200,
+      total_processes: 1,
+      net_rx_bytes_per_sec: 1000,
+      net_tx_bytes_per_sec: 1000,
+    };
+
+    stats.set(initialStats);
+    processes.set([makeProc({ pid: 1 })]);
+
+    handleMetricsUpdate({
+      processes: [makeProc({ pid: 1 })],
+      stats: { ...initialStats, cpu_usage_pct: 94.5 },
+    });
+
+    expect(get(stats)?.cpu_usage_pct).toBe(94.5);
   });
 
   it("sets loading false even when downstream analysis throws", async () => {
