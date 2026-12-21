@@ -214,11 +214,15 @@ describe("AIChat", () => {
         "Kill Chrome",
         "openrouter",
         "test-model",
-        expect.arrayContaining([expect.arrayContaining(["system", expect.any(String)])]),
+        expect.any(Array),
         5,
         expect.any(Number),
+        expect.stringMatching(/^[a-z]{2}(-[A-Z]{2})?$/),
       );
     });
+    // #345: the UI language is its own argument; history never carries a system entry.
+    const [, , , sentHistory] = mockAiChat.mock.lastCall as unknown as [string, string, string, Array<[string, string]>];
+    expect(sentHistory.some(([role]) => role === "system")).toBe(false);
   });
 
   it("muestra indicador de loading mientras espera respuesta", async () => {

@@ -1004,6 +1004,7 @@ async fn ai_chat(
     history: Vec<(String, String)>,
     cache_ttl_minutes: Option<u64>,
     stream_id: Option<u32>,
+    locale: Option<String>,
 ) -> Result<macmon_core::ai::ChatResponse, String> {
     macmon_core::rate_limit::check_rate_limit("ai_chat", &macmon_core::rate_limit::profiles::AI)?;
     macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
@@ -1040,9 +1041,9 @@ async fn ai_chat(
     // text.
     //
     // #345: tabs are untrusted observed data. They ride in their own
-    // delimited `user` messages — never concatenated into the system
+    // delimited `user` messages, never concatenated into the system
     // prompt, where an injection-pattern hit (or a >20k-char URL) used
-    // to block the whole chat — while the trusted close_tabs guidance
+    // to block the whole chat, while the trusted close_tabs guidance
     // below stays in the system prompt.
     let tabs_context = match get_browser_tabs() {
         Ok(tabs) if !tabs.is_empty() => tabs_observed_context_messages(&tabs, privacy_mode),
@@ -1055,6 +1056,10 @@ async fn ai_chat(
             system_prompt.push_str("\nWhen using close_tabs, the pattern matches against tab URLs and titles. Use pipe (|) to separate multiple patterns. To close all EXCEPT certain tabs, use close_tabs with patterns matching the tabs TO CLOSE (not the ones to keep).");
         }
     }
+
+    // UI language arrives as its own argument (#345): it is appended to the
+    // trusted system prompt here, never sent as a history entry.
+    system_prompt = macmon_core::ai::with_chat_language(&system_prompt, locale.as_deref());
 
     // Build messages array: history + observed tabs context + current
     // user message.
