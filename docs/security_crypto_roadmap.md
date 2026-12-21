@@ -52,13 +52,13 @@
 ### 4. CI/CD Hardening
 
 **Coverage Requirements:**
-- Rust backend: >= 70% line coverage in the current CI gate (`cargo llvm-cov --workspace --fail-under-lines 70 ...`)
-- Frontend: >= 75% line coverage in the current CI gate (`bun run test:coverage` plus `coverage-summary.json` check)
+- Rust backend: >= 85% RAW line coverage in the current CI gate (`cargo llvm-cov --workspace --fail-under-lines 85 ...`, `MIN_RAW` in `.github/workflows/omnimon-ci.yml`)
+- Frontend: >= 85% line/function/statement coverage and >= 70% branch coverage in the current CI gate (`bun run test:coverage` plus `coverage-summary.json` check; thresholds in `v4/apps/desktop/vitest.config.ts`)
 - Linux is the blocking platform. macOS and Windows currently run as non-blocking experimental jobs.
 
 **CVE Scanning Pipeline:**
 - `cargo audit` for Rust dependency CVEs (RustSec Advisory DB)
-- `bun audit` for frontend dependency CVEs; the CI step is blocking as of 2026-06-29
+- `bun audit` for frontend dependency CVEs; the full report is informational (kept as a CI artifact), and the blocking gate is `bun audit --prod --audit-level=high` (high/critical in production dependencies)
 - TruffleHog for leaked secrets/credentials
 - `scripts/cve-report.sh` generates consolidated vulnerability reports
 
