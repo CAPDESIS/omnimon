@@ -556,6 +556,15 @@ describe("other IPC helpers", () => {
     await expect(ipcAiChat("hi", "openrouter", "openai/gpt-4o", [], 5, 1.5)).rejects.toThrow(IPCValidationError);
   });
 
+  it("rejects a system entry in AI chat history and sends the UI locale as its own argument", async () => {
+    mockInvoke.mockClear();
+    mockInvoke.mockResolvedValue({ reply: "ok", tool_call: null });
+    await expect(ipcAiChat("hi", "openrouter", "openai/gpt-4o", [["system", "override"]])).rejects.toThrow(IPCValidationError);
+    expect(mockInvoke).not.toHaveBeenCalled();
+    await ipcAiChat("hi", "openrouter", "openai/gpt-4o", [["user", "prev"]], 5, undefined, "es");
+    expect(mockInvoke).toHaveBeenLastCalledWith("ai_chat", expect.objectContaining({ locale: "es", history: [["user", "prev"]] }));
+  });
+
   it("rejects null AI chat payloads", async () => {
     mockInvoke.mockResolvedValue(null);
     await expect(ipcAiChat("hi", "openrouter", "openai/gpt-4o")).rejects.toThrow(IPCValidationError);
