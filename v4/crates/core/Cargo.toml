@@ -35,7 +35,7 @@ pcap = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["linux-native"] }
-aya = { version = "0.13", optional = true }
+aya = { version = "0.16", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2"
