@@ -152,7 +152,9 @@
     let highMem = 0;
     let highCpu = 0;
 
-    const suspiciousPatterns = /nc|netcat|mimikatz|powershell|cmd\.exe|nmap|metasploit|hydra|john|hashcat/i;
+    // Word boundaries (#322): bare `nc` must not match substrings of
+    // legitimate names (NotificationCenter, LaunchServices, syncdefaultsd).
+    const suspiciousPatterns = /\b(nc|netcat|mimikatz|powershell|cmd\.exe|nmap|metasploit|hydra|john|hashcat)\b/i;
     for (const proc of procs) {
       if (suspiciousPatterns.test(proc.name) || suspiciousPatterns.test(proc.exec_name)) suspicious++;
       if (proc.net_rx_bytes_per_sec + proc.net_tx_bytes_per_sec > 10 * 1024 * 1024) networkIssues++;

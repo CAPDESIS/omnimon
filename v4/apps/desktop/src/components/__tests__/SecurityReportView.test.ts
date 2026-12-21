@@ -133,6 +133,32 @@ describe("SecurityReportView", () => {
     expect(screen.getByText("High CPU (>80%)")).toBeInTheDocument();
   });
 
+  it("quick scan does not flag legitimate processes containing 'nc' as substring (#322)", async () => {
+    mockProcesses.set([
+      makeProc({ pid: 1, name: "NotificationCenter", exec_name: "NotificationCenter" }),
+      makeProc({ pid: 2, name: "LaunchServices", exec_name: "LaunchServices" }),
+      makeProc({ pid: 3, name: "syncdefaultsd", exec_name: "syncdefaultsd" }),
+    ]);
+    render(SecurityReportView, { props: { onclose } });
+    await fireEvent.click(screen.getByText("Quick scan"));
+    expect(await screen.findByText("Suspicious processes")).toBeInTheDocument();
+    const suspiciousValue = document.querySelector(".scan-stat-value");
+    expect(suspiciousValue?.textContent).toBe("0");
+  });
+
+  it("quick scan still flags exact nc and netcat (#322)", async () => {
+    mockProcesses.set([
+      makeProc({ pid: 1, name: "nc", exec_name: "nc" }),
+      makeProc({ pid: 2, name: "netcat", exec_name: "/usr/bin/netcat" }),
+      makeProc({ pid: 3, name: "NotificationCenter", exec_name: "NotificationCenter" }),
+    ]);
+    render(SecurityReportView, { props: { onclose } });
+    await fireEvent.click(screen.getByText("Quick scan"));
+    expect(await screen.findByText("Suspicious processes")).toBeInTheDocument();
+    const suspiciousValue = document.querySelector(".scan-stat-value");
+    expect(suspiciousValue?.textContent).toBe("2");
+  });
+
   it("shows CVE findings", () => {
     const map = new Map<number, ProcessSecurityInfo>();
     map.set(50, {
