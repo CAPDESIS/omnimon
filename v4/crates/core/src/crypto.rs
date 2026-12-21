@@ -510,22 +510,30 @@ fn verify_binary_integrity(
 // ---------------------------------------------------------------------------
 
 /// Generates a fresh 256-bit encryption key using the OS CSPRNG.
-pub fn generate_encryption_key() -> [u8; 32] {
+///
+/// The key is returned in a [`DerivedKey`], so its material is zeroized
+/// on drop instead of lingering as a plain array in memory (#356). The
+/// intermediate buffer used to fill it is zeroized as well.
+pub fn generate_encryption_key() -> DerivedKey {
     let mut key = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut key);
-    key
+    let derived = DerivedKey(key);
+    key.zeroize();
+    derived
 }
 
 /// Rotates an encryption key: generates a new key, re-encrypts `existing_payload`
 /// from `old_key` to the new key, and returns `(new_key, re_encrypted_payload)`.
 /// The caller is responsible for persisting the new key to the keyring.
+/// The intermediate plaintext is held in a [`zeroize::Zeroizing`] buffer
+/// and wiped when this function returns (#356).
 pub fn rotate_key(
     old_key: &[u8; 32],
     existing_payload: &EncryptedPayload,
-) -> Result<([u8; 32], EncryptedPayload), String> {
-    let plaintext = decrypt_bytes(old_key, existing_payload)?;
+) -> Result<(DerivedKey, EncryptedPayload), String> {
+    let plaintext = zeroize::Zeroizing::new(decrypt_bytes(old_key, existing_payload)?);
     let new_key = generate_encryption_key();
-    let new_payload = encrypt_bytes(&new_key, &plaintext)?;
+    let new_payload = encrypt_bytes(new_key.as_bytes(), &plaintext)?;
     Ok((new_key, new_payload))
 }
 
@@ -731,9 +739,9 @@ mod tests {
         let encrypted = encrypt_bytes(&old_key, plaintext).expect("encrypt");
 
         let (new_key, new_encrypted) = rotate_key(&old_key, &encrypted).expect("rotate");
-        assert_ne!(old_key, new_key);
+        assert_ne!(old_key, *new_key.as_bytes());
 
-        let decrypted = decrypt_bytes(&new_key, &new_encrypted).expect("decrypt");
+        let decrypted = decrypt_bytes(new_key.as_bytes(), &new_encrypted).expect("decrypt");
         assert_eq!(decrypted, plaintext);
     }
 
@@ -750,7 +758,29 @@ mod tests {
     fn generate_encryption_key_is_random() {
         let k1 = generate_encryption_key();
         let k2 = generate_encryption_key();
-        assert_ne!(k1, k2);
+        assert_ne!(k1.as_bytes(), k2.as_bytes());
+    }
+
+    // --- Zeroize guarantees (#356) ---
+
+    #[test]
+    fn generated_key_zeroizes_on_drop() {
+        // Observe the backing bytes through a raw pointer. The value is
+        // dropped in place (its Drop runs, the allocation is kept), so
+        // the bytes read afterwards are exactly what the drop left --
+        // no allocator metadata can scribble over them. DerivedKey is
+        // a single-field tuple struct over [u8; 32], so the array sits
+        // at offset 0. The 32-byte allocation is intentionally leaked.
+        let boxed = Box::into_raw(Box::new(generate_encryption_key()));
+        let raw = boxed as *const u8;
+        let before: [u8; 32] = unsafe { std::ptr::read(raw.cast::<[u8; 32]>()) };
+        assert!(
+            before.iter().any(|b| *b != 0),
+            "fresh key must not be all zeros"
+        );
+        unsafe { std::ptr::drop_in_place(boxed) };
+        let after: [u8; 32] = unsafe { std::ptr::read(raw.cast::<[u8; 32]>()) };
+        assert_eq!(after, [0u8; 32], "dropped key material must be zeroized");
     }
 
     // --- Signing Key Import/Export Tests ---
