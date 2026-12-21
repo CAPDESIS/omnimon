@@ -37,6 +37,14 @@ describe("markdown link interception", () => {
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 
+  it("intercepts anchors without the guard attribute inside chat markdown containers (#300)", () => {
+    document.body.innerHTML =
+      '<span data-chat-markdown><a href="https://example.com/raw">x</a></span>';
+    const ev = click(document.querySelector("a")!);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith("plugin:shell|open", { path: "https://example.com/raw" });
+  });
+
   it("leaves unrelated anchors alone", () => {
     document.body.innerHTML = '<a href="https://example.com">x</a>';
     const a = document.querySelector("a")!;
