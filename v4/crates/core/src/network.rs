@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::Networks;
@@ -145,6 +145,12 @@ impl CollectorWindow {
 trait NativeCollector: Send {
     fn is_active(&self) -> bool;
     fn capture_window(&mut self, interval: Duration) -> CollectorWindow;
+    /// Shared live activity flag for collectors whose capture can drop and
+    /// recover at runtime (#314); `None` means the static `is_active()`
+    /// value is wrapped once by the engine.
+    fn active_flag(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
 }
 
 struct NoopCollector;
@@ -162,14 +168,24 @@ impl NativeCollector for NoopCollector {
 pub struct NetworkTelemetryEngine {
     backend: NetworkCaptureBackend,
     privileged_path_available: bool,
-    deep_packet_inspection_active: bool,
+    dpi_active: Arc<AtomicBool>,
     capture_rx: Receiver<CollectorWindow>,
     dropped_windows: Arc<AtomicU64>,
     pending_capture: CollectorWindow,
     networks: Networks,
-    prev_rx: u64,
-    prev_tx: u64,
     last_tick: Instant,
+}
+
+/// Sums sysinfo's per-interface received/transmitted deltas (#314).
+///
+/// `NetworkData::received()` is already the delta since the last refresh
+/// for that interface (a newly discovered interface starts at 0), unlike
+/// lifetime totals whose global subtraction spikes when interfaces appear
+/// or vanish.
+fn sum_interface_deltas(deltas: impl Iterator<Item = (u64, u64)>) -> (u64, u64) {
+    deltas.fold((0, 0), |(rx, tx), (r, t)| {
+        (rx.saturating_add(r), tx.saturating_add(t))
+    })
 }
 
 impl Default for NetworkTelemetryEngine {
@@ -181,17 +197,12 @@ impl Default for NetworkTelemetryEngine {
 impl NetworkTelemetryEngine {
     pub fn new() -> Self {
         let networks = Networks::new_with_refreshed_list();
-        let prev_rx = networks
-            .values()
-            .map(sysinfo::NetworkData::total_received)
-            .sum();
-        let prev_tx = networks
-            .values()
-            .map(sysinfo::NetworkData::total_transmitted)
-            .sum();
 
         let choice = make_collector();
-        let deep_packet_inspection_active = choice.collector.is_active();
+        let dpi_active = choice
+            .collector
+            .active_flag()
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(choice.collector.is_active())));
         let (capture_tx, capture_rx) = mpsc::channel(CAPTURE_QUEUE_DEPTH);
         let dropped_windows = Arc::new(AtomicU64::new(0));
         let dropped_windows_thread = Arc::clone(&dropped_windows);
@@ -218,13 +229,11 @@ impl NetworkTelemetryEngine {
         Self {
             backend: choice.backend,
             privileged_path_available: choice.privileged_path_available,
-            deep_packet_inspection_active,
+            dpi_active,
             capture_rx,
             dropped_windows,
             pending_capture: CollectorWindow::default(),
             networks,
-            prev_rx,
-            prev_tx,
             last_tick: Instant::now(),
         }
     }
@@ -234,25 +243,20 @@ impl NetworkTelemetryEngine {
             self.pending_capture.merge_from(window);
         }
 
-        self.networks.refresh();
-        let total_rx: u64 = self
-            .networks
-            .values()
-            .map(sysinfo::NetworkData::total_received)
-            .sum();
-        let total_tx: u64 = self
-            .networks
-            .values()
-            .map(sysinfo::NetworkData::total_transmitted)
-            .sum();
+        // refresh_list (not refresh) so interfaces added after startup
+        // (VPN tunnels, USB ethernet, tethering) are discovered and removed
+        // ones dropped (#314). Per-interface deltas avoid the false spikes
+        // and zeroing that subtracting lifetime totals produced whenever
+        // the interface set changed.
+        self.networks.refresh_list();
+        let (rx_delta, tx_delta) = sum_interface_deltas(
+            self.networks
+                .values()
+                .map(|data| (data.received(), data.transmitted())),
+        );
 
         let interval_ms = self.last_tick.elapsed().as_millis().max(1);
         self.last_tick = Instant::now();
-
-        let rx_delta = total_rx.saturating_sub(self.prev_rx);
-        let tx_delta = total_tx.saturating_sub(self.prev_tx);
-        self.prev_rx = total_rx;
-        self.prev_tx = total_tx;
 
         let capture = std::mem::take(&mut self.pending_capture);
         let (process_throughput, recent_connections) = capture.into_rates(interval_ms);
@@ -261,7 +265,7 @@ impl NetworkTelemetryEngine {
             backend: self.backend,
             backend_label: self.backend.as_str().to_string(),
             privileged_path_available: self.privileged_path_available,
-            deep_packet_inspection_active: self.deep_packet_inspection_active,
+            deep_packet_inspection_active: self.dpi_active.load(Ordering::SeqCst),
             net_rx_bytes_per_sec: scale_to_per_sec(rx_delta, interval_ms),
             net_tx_bytes_per_sec: scale_to_per_sec(tx_delta, interval_ms),
             observed_interval_ms: interval_ms,
@@ -357,36 +361,86 @@ mod macos {
     use pcap::{Active, Capture, Device};
     use std::collections::HashMap;
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     pub struct MacPcapCollector {
         cap: Option<Capture<Active>>,
-        active: bool,
+        active_flag: Arc<AtomicBool>,
         port_pid_map: HashMap<u16, u32>,
         map_refreshed_at: Instant,
     }
 
+    /// What `capture_window` should do after a `next_packet` error (#314).
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum CaptureErrorAction {
+        /// Benign end of window (timeout / no more packets): keep the handle.
+        EndWindow,
+        /// Interface dropped or changed (Wi-Fi↔Ethernet, VPN reconnect,
+        /// sleep/wake): discard the handle and reopen the device.
+        Reopen,
+    }
+
+    pub fn classify_capture_error(err: &pcap::Error) -> CaptureErrorAction {
+        match err {
+            pcap::Error::TimeoutExpired | pcap::Error::NoMorePackets => {
+                CaptureErrorAction::EndWindow
+            }
+            _ => CaptureErrorAction::Reopen,
+        }
+    }
+
+    /// Bounded exponential backoff between reopen attempts.
+    pub fn reopen_backoff(attempt: u32) -> Duration {
+        let ms = 100u64.saturating_mul(1u64 << attempt.min(10));
+        Duration::from_millis(ms.min(2000))
+    }
+
+    fn open_default_capture() -> Result<Capture<Active>, String> {
+        let device = Device::lookup()
+            .map_err(|e| format!("pcap device lookup failed: {e}"))?
+            .or_else(|| Device::list().ok().and_then(|mut d| d.pop()))
+            .ok_or_else(|| "no network capture device available".to_string())?;
+
+        Capture::from_device(device)
+            .map_err(|e| format!("pcap from_device failed: {e}"))?
+            .promisc(false)
+            .immediate_mode(true)
+            .timeout(100)
+            .open()
+            .map_err(|e| format!("pcap open failed: {e}"))
+    }
+
     impl MacPcapCollector {
         pub fn new() -> Result<Self, String> {
-            let device = Device::lookup()
-                .map_err(|e| format!("pcap device lookup failed: {e}"))?
-                .or_else(|| Device::list().ok().and_then(|mut d| d.pop()))
-                .ok_or_else(|| "no network capture device available".to_string())?;
-
-            let cap = Capture::from_device(device)
-                .map_err(|e| format!("pcap from_device failed: {e}"))?
-                .promisc(false)
-                .immediate_mode(true)
-                .timeout(100)
-                .open()
-                .map_err(|e| format!("pcap open failed: {e}"))?;
-
             Ok(Self {
-                cap: Some(cap),
-                active: true,
+                cap: Some(open_default_capture()?),
+                active_flag: Arc::new(AtomicBool::new(true)),
                 port_pid_map: HashMap::new(),
                 map_refreshed_at: Instant::now() - Duration::from_secs(10),
             })
+        }
+
+        /// Reopens the default capture device with bounded backoff (#314).
+        /// On success the shared flag flips back to active; after the last
+        /// attempt it stays false so snapshots stop claiming live DPI.
+        fn try_reopen(&mut self) -> bool {
+            for attempt in 0..3u32 {
+                if attempt > 0 {
+                    std::thread::sleep(reopen_backoff(attempt - 1));
+                }
+                match open_default_capture() {
+                    Ok(cap) => {
+                        self.cap = Some(cap);
+                        self.active_flag.store(true, Ordering::SeqCst);
+                        return true;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            self.active_flag.store(false, Ordering::SeqCst);
+            false
         }
 
         fn maybe_refresh_socket_map(&mut self) {
@@ -400,25 +454,55 @@ mod macos {
 
     impl NativeCollector for MacPcapCollector {
         fn is_active(&self) -> bool {
-            self.active
+            self.active_flag.load(Ordering::SeqCst)
+        }
+
+        fn active_flag(&self) -> Option<Arc<AtomicBool>> {
+            Some(Arc::clone(&self.active_flag))
         }
 
         fn capture_window(&mut self, interval: Duration) -> CollectorWindow {
             self.maybe_refresh_socket_map();
-            let Some(cap) = self.cap.as_mut() else {
+            if self.cap.is_none() && !self.try_reopen() {
                 return CollectorWindow::default();
-            };
+            }
             let started = Instant::now();
             let mut process_traffic: HashMap<u32, ProcessTrafficAcc> = HashMap::new();
             let mut recent_connections = Vec::new();
 
-            while started.elapsed() < interval {
-                let Ok(packet) = cap.next_packet() else {
-                    break;
-                };
+            enum Poll {
+                Meta(Option<super::ParsedTransport>),
+                EndWindow,
+                Reopen,
+            }
 
-                let Some(meta) = super::parse_ipv4_transport(packet.data) else {
-                    continue;
+            while started.elapsed() < interval {
+                // Poll under a short borrow: the parsed meta is owned, so
+                // reopening (which needs &mut self) can happen right after.
+                let poll = {
+                    let Some(cap) = self.cap.as_mut() else {
+                        break;
+                    };
+                    match cap.next_packet() {
+                        Ok(packet) => Poll::Meta(super::parse_ipv4_transport(packet.data)),
+                        Err(err) => match classify_capture_error(&err) {
+                            CaptureErrorAction::EndWindow => Poll::EndWindow,
+                            CaptureErrorAction::Reopen => Poll::Reopen,
+                        },
+                    }
+                };
+                let meta = match poll {
+                    Poll::EndWindow => break,
+                    Poll::Reopen => {
+                        self.active_flag.store(false, Ordering::SeqCst);
+                        self.cap = None;
+                        if !self.try_reopen() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Poll::Meta(None) => continue,
+                    Poll::Meta(Some(meta)) => meta,
                 };
 
                 if let Some(pid) = self.port_pid_map.get(&meta.src_port) {
@@ -513,6 +597,43 @@ mod macos {
         let normalized = socket_repr.split("->").next().unwrap_or(socket_repr).trim();
         let port_part = normalized.rsplit(':').next()?;
         port_part.parse::<u16>().ok()
+    }
+
+    #[cfg(test)]
+    mod recovery_tests {
+        use super::*;
+
+        #[test]
+        fn classify_timeout_and_no_more_packets_end_the_window() {
+            assert_eq!(
+                classify_capture_error(&pcap::Error::TimeoutExpired),
+                CaptureErrorAction::EndWindow
+            );
+            assert_eq!(
+                classify_capture_error(&pcap::Error::NoMorePackets),
+                CaptureErrorAction::EndWindow
+            );
+        }
+
+        #[test]
+        fn classify_device_errors_trigger_reopen() {
+            assert_eq!(
+                classify_capture_error(&pcap::Error::PcapError("link down".to_string())),
+                CaptureErrorAction::Reopen
+            );
+            assert_eq!(
+                classify_capture_error(&pcap::Error::InvalidLinktype),
+                CaptureErrorAction::Reopen
+            );
+        }
+
+        #[test]
+        fn reopen_backoff_grows_and_caps() {
+            assert_eq!(reopen_backoff(0), Duration::from_millis(100));
+            assert_eq!(reopen_backoff(1), Duration::from_millis(200));
+            assert_eq!(reopen_backoff(2), Duration::from_millis(400));
+            assert_eq!(reopen_backoff(10), Duration::from_millis(2000));
+        }
     }
 }
 
@@ -972,6 +1093,32 @@ fn parse_ipv4_transport_inner(frame: &[u8], ip_offset: usize) -> Option<ParsedTr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- per-interface delta aggregation (#314) ---
+
+    #[test]
+    fn sum_interface_deltas_ignores_new_interface_without_spike() {
+        // sysinfo reports received()==0 for an interface on its first
+        // refresh_list sighting (old == current), regardless of its
+        // lifetime counters: summing per-interface deltas cannot spike
+        // the way subtracting global totals did.
+        let (rx, tx) = sum_interface_deltas([(120, 40), (0, 0), (7, 3)].into_iter());
+        assert_eq!((rx, tx), (127, 43));
+    }
+
+    #[test]
+    fn sum_interface_deltas_preserves_remaining_interfaces_after_removal() {
+        // Middle interface disconnected and dropped from the list; the
+        // remaining interfaces keep their exact deltas.
+        let (rx, tx) = sum_interface_deltas([(120, 40), (7, 3)].into_iter());
+        assert_eq!((rx, tx), (127, 43));
+    }
+
+    #[test]
+    fn sum_interface_deltas_saturates_instead_of_wrapping() {
+        let (rx, tx) = sum_interface_deltas([(u64::MAX, 1), (1, 1)].into_iter());
+        assert_eq!((rx, tx), (u64::MAX, 2));
+    }
 
     #[test]
     fn backend_labels_are_stable() {
