@@ -821,8 +821,8 @@ fn record_poll_outcome(state: &mut EngineState, snapshot: &StoredPlugin, outcome
 
 /// Returns the cell's value, initializing it with `init` when unset (#309).
 ///
-/// `OnceLock::set` returns `Err(rejected_value)` on a lost race — the value
-/// just built, NOT the stored one — so the loser must re-read the cell to
+/// `OnceLock::set` returns `Err(rejected_value)` on a lost race: the value
+/// just built, NOT the stored one, so the loser must re-read the cell to
 /// land on the single shared instance instead of operating on an orphan
 /// with its own independent state.
 fn init_once_arc<T: Clone>(cell: &OnceLock<T>, init: impl FnOnce() -> T) -> T {
@@ -1434,7 +1434,7 @@ mod tests {
 
     // --- poll_once TOCTOU (#309) ---
     // poll_once snapshots plugins, drops the lock while Lua runs, then used
-    // to write runtime unconditionally — resurrecting removed plugins and
+    // to write runtime unconditionally, resurrecting removed plugins and
     // overwriting "disabled". These tests race poll_once against
     // remove_plugin / set_enabled and require the stale write to be dropped.
 
