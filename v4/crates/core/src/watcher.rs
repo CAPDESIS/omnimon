@@ -155,7 +155,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
         system.refresh_memory();
     }
     system.refresh_cpu();
-    // #307: minimal refresh kind — the tick only reads name, exe, memory,
+    // #307: minimal refresh kind: the tick only reads name, exe, memory,
     // virtual_memory, cpu_usage, disk_usage and start_time. Pulling
     // environ/cmd/cwd/root/user/group for every process every 3 s
     // (ProcessRefreshKind::everything()) was pure overhead.
