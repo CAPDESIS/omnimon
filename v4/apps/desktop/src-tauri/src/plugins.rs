@@ -1,8 +1,12 @@
-use mlua::{Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, Nil, StdLib, VmState};
+use mlua::{
+    Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, Nil, StdLib, Value, Variadic,
+    VmState,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -495,16 +499,154 @@ fn validate_metrics(metrics: Vec<PluginMetricInput>) -> Result<Vec<PluginMetric>
         .collect()
 }
 
+/// `pcall`/`xpcall`/`coroutine.resume` shims for the execution timeout (#301).
+///
+/// A Lua `pcall` around an infinite loop catches the hook's error, and Lua
+/// resets the instruction hook counter when entering the protected call, so
+/// `while true do pcall(spin) end` could swallow the timeout forever. These
+/// shims behave like the originals for ordinary errors, but once the shared
+/// `timed_out` flag is set they re-raise the timeout as an unrecoverable
+/// error that propagates out of every nested protected call.
+fn install_timeout_guards(lua: &Lua, timed_out: Arc<AtomicBool>) -> Result<(), String> {
+    let globals = lua.globals();
+
+    let flag = Arc::clone(&timed_out);
+    let pcall_shim = lua
+        .create_function(move |lua, args: Variadic<Value>| {
+            let mut iter = args.into_iter();
+            let Some(Value::Function(func)) = iter.next() else {
+                return Ok(Variadic::from_iter([
+                    Value::Boolean(false),
+                    Value::String(lua.create_string("attempt to call a non-function value")?),
+                ]));
+            };
+            match func.call::<MultiValue>(iter.collect::<Variadic<Value>>()) {
+                Ok(values) => {
+                    let mut out = vec![Value::Boolean(true)];
+                    out.extend(values.into_iter());
+                    Ok(Variadic::from_iter(out))
+                }
+                Err(err) => {
+                    if flag.load(Ordering::SeqCst) {
+                        Err(mlua::Error::RuntimeError(
+                            "plugin execution exceeded the time budget".to_string(),
+                        ))
+                    } else {
+                        Ok(Variadic::from_iter([
+                            Value::Boolean(false),
+                            Value::String(lua.create_string(err.to_string())?),
+                        ]))
+                    }
+                }
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    globals
+        .set("pcall", pcall_shim)
+        .map_err(|err| err.to_string())?;
+
+    let flag = Arc::clone(&timed_out);
+    let xpcall_shim = lua
+        .create_function(move |lua, args: Variadic<Value>| {
+            let mut iter = args.into_iter();
+            let func = iter.next();
+            let msgh = iter.next();
+            let Some(Value::Function(func)) = func else {
+                return Ok(Variadic::from_iter([
+                    Value::Boolean(false),
+                    Value::String(lua.create_string("attempt to call a non-function value")?),
+                ]));
+            };
+            match func.call::<MultiValue>(iter.collect::<Variadic<Value>>()) {
+                Ok(values) => {
+                    let mut out = vec![Value::Boolean(true)];
+                    out.extend(values.into_iter());
+                    Ok(Variadic::from_iter(out))
+                }
+                Err(err) => {
+                    if flag.load(Ordering::SeqCst) {
+                        return Err(mlua::Error::RuntimeError(
+                            "plugin execution exceeded the time budget".to_string(),
+                        ));
+                    }
+                    let message = match msgh {
+                        Some(Value::Function(handler)) => {
+                            let err_value = Value::String(lua.create_string(err.to_string())?);
+                            handler.call::<Value>(err_value).unwrap_or_else(|_| {
+                                Value::String(lua.create_string("error in error handling").unwrap())
+                            })
+                        }
+                        _ => Value::String(lua.create_string(err.to_string())?),
+                    };
+                    Ok(Variadic::from_iter([Value::Boolean(false), message]))
+                }
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    globals
+        .set("xpcall", xpcall_shim)
+        .map_err(|err| err.to_string())?;
+
+    // Same bypass class via coroutine.resume: it reports errors as return
+    // values instead of raising, so a resume loop could swallow the timeout.
+    if let Ok(coroutine) = globals.get::<mlua::Table>("coroutine") {
+        let flag = Arc::clone(&timed_out);
+        let resume_shim = lua
+            .create_function(move |lua, args: Variadic<Value>| {
+                let mut iter = args.into_iter();
+                let Some(Value::Thread(thread)) = iter.next() else {
+                    return Ok(Variadic::from_iter([
+                        Value::Boolean(false),
+                        Value::String(lua.create_string("cannot resume a non-coroutine value")?),
+                    ]));
+                };
+                match thread.resume::<MultiValue>(iter.collect::<Variadic<Value>>()) {
+                    Ok(values) => {
+                        let mut out = vec![Value::Boolean(true)];
+                        out.extend(values.into_iter());
+                        Ok(Variadic::from_iter(out))
+                    }
+                    Err(err) => {
+                        if flag.load(Ordering::SeqCst) {
+                            Err(mlua::Error::RuntimeError(
+                                "plugin execution exceeded the time budget".to_string(),
+                            ))
+                        } else {
+                            Ok(Variadic::from_iter([
+                                Value::Boolean(false),
+                                Value::String(lua.create_string(err.to_string())?),
+                            ]))
+                        }
+                    }
+                }
+            })
+            .map_err(|err| err.to_string())?;
+        coroutine
+            .set("resume", resume_shim)
+            .map_err(|err| err.to_string())?;
+    }
+
+    Ok(())
+}
+
 fn run_plugin_source(file_name: &str, source: &str) -> Result<ValidationResult, String> {
     let lua = create_plugin_lua()?;
     lua.set_memory_limit(MAX_SCRIPT_MEMORY_BYTES)
         .map_err(|e| format!("failed to set Lua memory limit: {e}"))?;
 
+    let timed_out = Arc::new(AtomicBool::new(false));
+    install_timeout_guards(&lua, Arc::clone(&timed_out))?;
+
     let start = Instant::now();
-    lua.set_hook(
+    let hook_flag = Arc::clone(&timed_out);
+    // Global (not per-thread) hook (#301): a per-thread hook is copied by
+    // lua_newthread into coroutines without a registry entry, and mlua then
+    // silently uninstalls it on first fire — coroutines escaped the budget.
+    lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(PLUGIN_HOOK_GRANULARITY),
         move |_, _| {
             if start.elapsed() > Duration::from_millis(PLUGIN_TIMEOUT_MS) {
+                hook_flag.store(true, Ordering::SeqCst);
                 return Err(mlua::Error::RuntimeError(
                     "plugin execution exceeded the time budget".to_string(),
                 ));
@@ -806,7 +948,7 @@ pub fn list_plugins(app: AppHandle) -> Result<Vec<PluginDescriptor>, String> {
 
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-pub fn install_plugin(
+pub async fn install_plugin(
     app: AppHandle,
     file_name: String,
     source: String,
@@ -815,7 +957,12 @@ pub fn install_plugin(
         "install_plugin",
         &macmon_core::rate_limit::profiles::CONFIG,
     )?;
-    engine(&app)?.install_plugin(file_name, source)
+    let engine = engine(&app)?;
+    // Script evaluation runs on a blocking thread so a slow or stuck plugin
+    // cannot stall the Tauri IPC dispatcher (#301).
+    tauri::async_runtime::spawn_blocking(move || engine.install_plugin(file_name, source))
+        .await
+        .map_err(|err| format!("plugin install task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -1294,6 +1441,83 @@ mod tests {
     fn run_plugin_source_rejects_missing_collect() {
         let err = run_plugin_source("bad.lua", "function manifest() return {} end").unwrap_err();
         assert!(err.contains("collect"));
+    }
+
+    // --- execution timeout (#301) ---
+    // Each case must terminate with the budget error well under 500 ms;
+    // before the fix the coroutine and pcall cases never terminated.
+
+    #[test]
+    fn run_plugin_source_direct_infinite_loop_times_out() {
+        let start = Instant::now();
+        let err = run_plugin_source("loop.lua", "function collect(ctx) while true do end end")
+            .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("plugin execution exceeded the time budget"),
+            "err={err}"
+        );
+    }
+
+    #[test]
+    fn run_plugin_source_coroutine_infinite_loop_times_out() {
+        let start = Instant::now();
+        let err = run_plugin_source(
+            "loop.lua",
+            "function collect(ctx) local f = coroutine.wrap(function() while true do end end); f(); return { metrics = {} } end",
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("plugin execution exceeded the time budget"),
+            "err={err}"
+        );
+    }
+
+    #[test]
+    fn run_plugin_source_pcall_loop_cannot_swallow_timeout() {
+        let start = Instant::now();
+        let err = run_plugin_source(
+            "loop.lua",
+            "function collect(ctx) while true do pcall(function() while true do end end) end end",
+        )
+        .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("plugin execution exceeded the time budget"),
+            "err={err}"
+        );
+    }
+
+    #[test]
+    fn run_plugin_source_pcall_still_catches_ordinary_errors() {
+        let source = r#"
+            function collect(ctx)
+              local ok, err = pcall(function() error("boom") end)
+              if ok then error("pcall must report failure") end
+              if not string.find(tostring(err), "boom", 1, true) then
+                error("pcall must surface the original error")
+              end
+              local ok2, val = pcall(function() return 41 + 1 end)
+              if not ok2 or val ~= 42 then error("pcall success path broken") end
+              return { metrics = { { name = "pcall_ok", value = 1, kind = "gauge" } } }
+            end
+        "#;
+        let result = run_plugin_source("pcall-ok.lua", source).expect("lua plugin");
+        assert_eq!(result.metrics.len(), 1);
+        assert_eq!(result.metrics[0].name, "pcall_ok");
     }
 
     #[test]
