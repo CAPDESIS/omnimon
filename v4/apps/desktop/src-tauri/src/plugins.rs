@@ -523,7 +523,7 @@ fn install_timeout_guards(lua: &Lua, timed_out: Arc<AtomicBool>) -> Result<(), S
             match func.call::<MultiValue>(iter.collect::<Variadic<Value>>()) {
                 Ok(values) => {
                     let mut out = vec![Value::Boolean(true)];
-                    out.extend(values.into_iter());
+                    out.extend(values);
                     Ok(Variadic::from_iter(out))
                 }
                 Err(err) => {
@@ -560,7 +560,7 @@ fn install_timeout_guards(lua: &Lua, timed_out: Arc<AtomicBool>) -> Result<(), S
             match func.call::<MultiValue>(iter.collect::<Variadic<Value>>()) {
                 Ok(values) => {
                     let mut out = vec![Value::Boolean(true)];
-                    out.extend(values.into_iter());
+                    out.extend(values);
                     Ok(Variadic::from_iter(out))
                 }
                 Err(err) => {
@@ -603,7 +603,7 @@ fn install_timeout_guards(lua: &Lua, timed_out: Arc<AtomicBool>) -> Result<(), S
                 match thread.resume::<MultiValue>(iter.collect::<Variadic<Value>>()) {
                     Ok(values) => {
                         let mut out = vec![Value::Boolean(true)];
-                        out.extend(values.into_iter());
+                        out.extend(values);
                         Ok(Variadic::from_iter(out))
                     }
                     Err(err) => {
@@ -641,7 +641,7 @@ fn run_plugin_source(file_name: &str, source: &str) -> Result<ValidationResult, 
     let hook_flag = Arc::clone(&timed_out);
     // Global (not per-thread) hook (#301): a per-thread hook is copied by
     // lua_newthread into coroutines without a registry entry, and mlua then
-    // silently uninstalls it on first fire — coroutines escaped the budget.
+    // silently uninstalls it on first fire: coroutines escaped the budget.
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(PLUGIN_HOOK_GRANULARITY),
         move |_, _| {
