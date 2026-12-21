@@ -10,6 +10,7 @@ pub struct ProcessMemoryEntry {
     pub pid: u32,
     pub name: String,
     pub memory_bytes: u64,
+    pub exe_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +96,7 @@ pub fn top_processes_by_memory(limit: usize) -> Vec<ProcessMemoryEntry> {
                     pid: p.pid,
                     name: p.name.clone(),
                     memory_bytes: p.memory_bytes,
+                    exe_path: p.exe_path.clone(),
                 })
                 .collect(),
         )
@@ -114,6 +116,7 @@ pub fn top_processes_by_memory(limit: usize) -> Vec<ProcessMemoryEntry> {
             pid: pid.as_u32(),
             name: process.name().to_string(),
             memory_bytes: process.memory(),
+            exe_path: process.exe().map(|e| e.display().to_string()),
         })
         .collect();
 
@@ -149,7 +152,7 @@ pub fn snapshot_process_telemetry() -> Vec<ProcessTelemetry> {
                 &process_name,
                 &exec_name,
                 exe_path.as_deref(),
-                crate::killer::is_immutable_blocked_process_name(&process_name),
+                crate::killer::is_system_process(&process_name, exe_path.as_deref()),
             );
             let energy_impact_score = estimate_energy_impact(
                 process.cpu_usage(),
@@ -365,13 +368,15 @@ mod tests {
             pid: 42,
             name: "chrome".to_string(),
             memory_bytes: 1_048_576,
+            exe_path: None,
         };
 
         let encoded = serde_json::to_value(&entry).expect("serialize ProcessMemoryEntry");
         let expected = json!({
             "pid": 42,
             "name": "chrome",
-            "memory_bytes": 1_048_576
+            "memory_bytes": 1_048_576,
+            "exe_path": null
         });
 
         assert_eq!(encoded, expected);
