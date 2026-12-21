@@ -12,64 +12,84 @@ pub struct NativeMemorySnapshot {
     pub swap_used_mb: u64,
 }
 
+/// `sysctlbyname` into a POD buffer; `None` unless the kernel accepts the
+/// call and reports exactly `size_of::<T>()` bytes.
+#[cfg(target_os = "macos")]
+fn sysctlbyname_pod<T>(name: &str) -> Option<T> {
+    use std::ffi::CString;
+    use std::os::raw::c_void;
+
+    let c_name = CString::new(name).ok()?;
+    let mut value = std::mem::MaybeUninit::<T>::uninit();
+    let mut len = std::mem::size_of::<T>();
+    // SAFETY: `c_name` is NUL-terminated and outlives the call; `value` is
+    // valid for writes of `len` bytes; `newp`/`newlen` are null/0 (read-only).
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c_name.as_ptr(),
+            value.as_mut_ptr().cast::<c_void>(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len != std::mem::size_of::<T>() {
+        return None;
+    }
+    // SAFETY: the kernel filled the whole buffer on success (`len` checked).
+    Some(unsafe { value.assume_init() })
+}
+
 #[cfg(target_os = "macos")]
 fn cached_total_memory() -> Option<u64> {
-    use std::process::Command;
     use std::sync::OnceLock;
     static HW_MEMSIZE: OnceLock<Option<u64>> = OnceLock::new();
-    *HW_MEMSIZE.get_or_init(|| {
-        Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()
-            .and_then(|out| {
-                if !out.status.success() {
-                    return None;
-                }
-                String::from_utf8(out.stdout).ok()
-            })
-            .and_then(|s| s.trim().parse::<u64>().ok())
-    })
+    *HW_MEMSIZE.get_or_init(|| sysctlbyname_pod::<u64>("hw.memsize"))
 }
 
 #[cfg(target_os = "macos")]
 pub fn collect_native_memory_snapshot() -> Option<NativeMemorySnapshot> {
-    use std::process::Command;
-
     let total_memory_bytes = cached_total_memory()?;
 
-    let vm_stat_output = Command::new("vm_stat").output().ok().and_then(|out| {
-        if out.status.success() {
-            String::from_utf8(out.stdout).ok()
-        } else {
-            None
-        }
-    })?;
-
-    let mut page_size: u64 = 4096;
-    let mut free_pages: u64 = 0;
-    let mut inactive_pages: u64 = 0;
-    for line in vm_stat_output.lines() {
-        if line.contains("page size of") && line.contains("bytes") {
-            let digits: String = line.chars().filter(|c| c.is_ascii_digit()).collect();
-            if let Ok(parsed) = digits.parse::<u64>() {
-                page_size = parsed;
-            }
-        } else if line.starts_with("Pages free") {
-            let digits: String = line.chars().filter(|c| c.is_ascii_digit()).collect();
-            if let Ok(parsed) = digits.parse::<u64>() {
-                free_pages = parsed;
-            }
-        } else if line.starts_with("Pages inactive") {
-            let digits: String = line.chars().filter(|c| c.is_ascii_digit()).collect();
-            if let Ok(parsed) = digits.parse::<u64>() {
-                inactive_pages = parsed;
-            }
-        }
+    // FFI equivalent of `vm_stat` (issue #307): HOST_VM_INFO64 reports the
+    // same page counters, without fork+exec on every 3 s watcher tick.
+    let mut vm_stats = std::mem::MaybeUninit::<libc::vm_statistics64>::uninit();
+    let mut vm_count = libc::HOST_VM_INFO64_COUNT;
+    // `mach_host_self()` hands out a new send right per call; cache the one
+    // right for the process lifetime instead of leaking one per tick.
+    use std::sync::OnceLock;
+    static HOST_PORT: OnceLock<libc::mach_port_t> = OnceLock::new();
+    // libc marks `mach_host_self` deprecated in favour of the `mach2`
+    // crate; the underlying Mach call is stable ABI, and adding a crate
+    // for this one symbol is not warranted.
+    #[allow(deprecated)]
+    let host_port = *HOST_PORT.get_or_init(|| {
+        // SAFETY: mach_host_self always returns a valid host send right.
+        unsafe { libc::mach_host_self() }
+    });
+    // SAFETY: `vm_stats` is valid for writes of HOST_VM_INFO64_COUNT
+    // integers; `vm_count` is a valid mutable out-param for the count.
+    let rc = unsafe {
+        libc::host_statistics64(
+            host_port,
+            libc::HOST_VM_INFO64,
+            vm_stats.as_mut_ptr().cast::<libc::integer_t>(),
+            &mut vm_count,
+        )
+    };
+    if rc != 0 {
+        return None;
     }
+    // SAFETY: on success the kernel filled the whole vm_statistics64 struct.
+    let vm_stats = unsafe { vm_stats.assume_init() };
 
-    let free_bytes = free_pages.saturating_mul(page_size);
-    let inactive_bytes = inactive_pages.saturating_mul(page_size);
+    // SAFETY: sysconf only reads the page-size constant; `_SC_PAGESIZE`
+    // always answers on macOS, with the historical 4096 fallback.
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_size = u64::try_from(page_size).unwrap_or(0).max(4096);
+
+    let free_bytes = u64::from(vm_stats.free_count).saturating_mul(page_size);
+    let inactive_bytes = u64::from(vm_stats.inactive_count).saturating_mul(page_size);
     let available_bytes = free_bytes.saturating_add(inactive_bytes);
     let used_memory_bytes = total_memory_bytes.saturating_sub(available_bytes);
     let free_percent = if total_memory_bytes > 0 {
@@ -80,35 +100,10 @@ pub fn collect_native_memory_snapshot() -> Option<NativeMemorySnapshot> {
         0
     };
 
-    let swap_used_mb = Command::new("sysctl")
-        .args(["-n", "vm.swapusage"])
-        .output()
-        .ok()
-        .and_then(|out| {
-            if !out.status.success() {
-                return None;
-            }
-            String::from_utf8(out.stdout).ok()
-        })
-        .and_then(|line| {
-            let marker = "used =";
-            let pos = line.find(marker)?;
-            let tail = &line[pos + marker.len()..];
-            let mut num = String::new();
-            for ch in tail.chars() {
-                if ch.is_ascii_digit() || ch == '.' {
-                    num.push(ch);
-                } else if !num.is_empty() {
-                    break;
-                }
-            }
-            let value = num.parse::<f64>().ok()?;
-            if tail.contains('G') {
-                Some((value * 1024.0) as u64)
-            } else {
-                Some(value as u64)
-            }
-        })
+    // FFI equivalent of `sysctl -n vm.swapusage` (#307); 0 on failure, as
+    // before, so a swap-read error never masks the memory reading.
+    let swap_used_mb = sysctlbyname_pod::<libc::xsw_usage>("vm.swapusage")
+        .map(|usage| usage.xsu_used / (1024 * 1024))
         .unwrap_or(0);
 
     Some(NativeMemorySnapshot {
@@ -228,6 +223,23 @@ mod tests {
             matches!(result, Err(KillError::Blocked(ref name)) if name == "launchd"),
             "expected Blocked(launchd), got {result:?}"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_memory_snapshot_macos_satisfies_invariants() {
+        // #307: the macOS snapshot must come from libc FFI
+        // (host_statistics64 + sysctlbyname), never from spawning
+        // `vm_stat`/`sysctl` subprocesses on the 3 s watcher tick.
+        let snapshot = collect_native_memory_snapshot().expect("FFI snapshot must succeed");
+        assert!(snapshot.total_memory_bytes > 0);
+        assert!(snapshot.used_memory_bytes <= snapshot.total_memory_bytes);
+        assert!(snapshot.free_memory_bytes <= snapshot.total_memory_bytes);
+        assert_eq!(
+            snapshot.used_memory_bytes + snapshot.free_memory_bytes,
+            snapshot.total_memory_bytes
+        );
+        assert!(snapshot.free_percent <= 100);
     }
 
     #[test]
