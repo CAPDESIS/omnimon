@@ -105,7 +105,7 @@ pub fn build_telemetry_snapshot_from_state(
                 energy_impact_score: entry.energy_impact_score,
                 cpu_usage_percent: entry.cpu_pct,
                 start_time: entry.start_time,
-                is_system: crate::killer::is_immutable_blocked_process_name(&entry.name),
+                is_system: crate::killer::is_system_process(&entry.name, entry.exe_path.as_deref()),
             }
         })
         .collect();
@@ -250,5 +250,55 @@ mod tests {
         assert_eq!(chrome.pids, vec![10, 11]);
 
         let _ = SystemState::default();
+    }
+
+    #[test]
+    fn snapshot_marks_impostor_with_protected_name_as_not_system() {
+        #[cfg(target_os = "macos")]
+        let (name, impostor_path, trusted_path) = (
+            "WindowServer",
+            "/tmp/WindowServer",
+            "/System/Library/CoreServices/WindowServer",
+        );
+        #[cfg(target_os = "windows")]
+        let (name, impostor_path, trusted_path) = (
+            "svchost.exe",
+            "C:\\Temp\\svchost.exe",
+            "C:\\Windows\\System32\\svchost.exe",
+        );
+        #[cfg(target_os = "linux")]
+        let (name, impostor_path, trusted_path) =
+            ("systemd", "/tmp/systemd", "/usr/lib/systemd/systemd");
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        return;
+
+        let mk = |pid: u32, exe_path: &str| CachedProcessInfo {
+            pid,
+            name: name.into(),
+            exec_name: name.into(),
+            exe_path: Some(exe_path.into()),
+            memory_bytes: 100,
+            ..Default::default()
+        };
+        let state = SystemState {
+            cached_process_info: vec![mk(1, impostor_path), mk(2, trusted_path)],
+            ..Default::default()
+        };
+        let snap = build_telemetry_snapshot_from_state(&state, None, false);
+        let by_pid: HashMap<u32, bool> = snap
+            .processes
+            .iter()
+            .map(|p| (p.pid, p.is_system))
+            .collect();
+        assert_eq!(
+            by_pid.get(&1),
+            Some(&false),
+            "impostor en {impostor_path} no debe marcarse system"
+        );
+        assert_eq!(
+            by_pid.get(&2),
+            Some(&true),
+            "proceso real en {trusted_path} debe marcarse system"
+        );
     }
 }

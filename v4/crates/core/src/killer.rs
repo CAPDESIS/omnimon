@@ -209,6 +209,55 @@ pub fn is_immutable_blocked_process_name(process_name: &str) -> bool {
     blocked.contains(lowered_name.as_str())
 }
 
+/// The Windows install root production trusts: `$SystemRoot` (or
+/// `$windir`), falling back to the conventional `C:\Windows`. The root
+/// is injectable in [`windows_path_is_trusted`] so tests can pass a
+/// non-`C:` root without touching the process environment (#359).
+fn windows_system_root() -> String {
+    for key in ["SystemRoot", "windir"] {
+        if let Ok(value) = std::env::var(key) {
+            if !value.trim().is_empty() {
+                return value;
+            }
+        }
+    }
+    r"C:\Windows".to_string()
+}
+
+/// Resolves `.`/`..` segments of a slash-normalized, lowercased absolute
+/// path. A `..` that would escape above the start is dropped, matching
+/// how the OS resolves the path, so `…/system32/../../temp/x` can never
+/// masquerade as living under the trusted tree.
+fn resolve_dot_segments(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
+}
+
+/// True when `path_normalized` (slash-normalized, lowercased) is the
+/// shell or a system binary under the trusted Windows `root`: exactly
+/// `<root>/explorer.exe`, or anything under `<root>/system32/` or
+/// `<root>/syswow64/`, after resolving `.`/`..` segments (#359).
+fn windows_path_is_trusted(path_normalized: &str, root: &str) -> bool {
+    let root = root.replace('\\', "/").to_ascii_lowercase();
+    let root = resolve_dot_segments(root.trim_end_matches('/'));
+    if root.is_empty() {
+        return false;
+    }
+    let resolved = resolve_dot_segments(path_normalized);
+    resolved == format!("{root}/explorer.exe")
+        || resolved.starts_with(&format!("{root}/system32/"))
+        || resolved.starts_with(&format!("{root}/syswow64/"))
+}
+
 fn path_is_trusted_for_blocked_process(exe_path: &Path) -> bool {
     // Normalize path separators for consistent comparison
     let path_normalized = exe_path
@@ -222,10 +271,9 @@ fn path_is_trusted_for_blocked_process(exe_path: &Path) -> bool {
             || path_normalized.starts_with("/usr/sbin/")
             || path_normalized == "/sbin/launchd"
     } else if cfg!(target_os = "windows") {
-        // Normalized paths with forward slashes for comparison
-        path_normalized.starts_with("c:/windows/system32/")
-            || path_normalized.starts_with("c:/windows/syswow64/")
-            || path_normalized == "c:/windows/explorer.exe"
+        // Trust follows the actual install root ($SystemRoot), not a
+        // hardcoded C: drive (#359).
+        windows_path_is_trusted(&path_normalized, &windows_system_root())
     } else if cfg!(target_os = "linux") {
         path_normalized.starts_with("/sbin/")
             || path_normalized.starts_with("/usr/sbin/")
@@ -254,6 +302,16 @@ pub fn is_immutable_blocked_process(process_name: &str, exe_path: Option<&Path>)
         Some(path) => path_is_trusted_for_blocked_process(path),
         None => true,
     }
+}
+
+/// `is_system` classification for process listings and AI filters: a
+/// protected name is only "system" when its executable actually lives on a
+/// trusted OS path. Name-only matching branded impostors (`/tmp/launchd`,
+/// `C:\Temp\svchost.exe`) as system, unselectable in the UI and hidden
+/// from AI analysis, even though the kill path already knew better.
+/// An unknown path (`None`) fails closed, like the kill-path check.
+pub fn is_system_process(process_name: &str, exe_path: Option<&str>) -> bool {
+    is_immutable_blocked_process(process_name, exe_path.map(Path::new))
 }
 
 /// Match a user `never_kill` / extra-blocklist tag against live identity.
@@ -769,6 +827,53 @@ mod tests {
         }
     }
 
+    // #359: the trusted Windows root must come from the injected
+    // parameter (SystemRoot in production), not a hardcoded C: drive.
+    #[test]
+    fn windows_trusted_root() {
+        assert!(windows_path_is_trusted(
+            "d:/windows/system32/svchost.exe",
+            r"D:\Windows"
+        ));
+        assert!(windows_path_is_trusted(
+            "d:/windows/syswow64/svchost.exe",
+            "D:/Windows/"
+        ));
+        assert!(windows_path_is_trusted(
+            "d:/windows/explorer.exe",
+            "d:/windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "c:/users/x/svchost.exe",
+            r"D:\Windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "d:/windows/temp/svchost.exe",
+            r"D:\Windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "c:/windows/system32/svchost.exe",
+            r"D:\Windows"
+        ));
+    }
+
+    #[test]
+    fn windows_trusted_root_rejects_dotdot_escape() {
+        assert!(!windows_path_is_trusted(
+            "c:/windows/system32/../../temp/svchost.exe",
+            r"C:\Windows"
+        ));
+        assert!(!windows_path_is_trusted(
+            "c:/windows/system32/../../../users/x/svchost.exe",
+            r"C:\Windows"
+        ));
+        // A `..` that stays inside the trusted tree still resolves there.
+        assert!(windows_path_is_trusted(
+            "c:/windows/system32/../system32/svchost.exe",
+            r"C:\Windows"
+        ));
+    }
+
     #[test]
     fn display_messages_are_human_readable() {
         assert_eq!(KillError::InvalidPid(0).to_string(), "invalid pid: 0");
@@ -944,6 +1049,48 @@ mod tests {
             refuse_if_identity_changed(&expected, Some(&live)),
             Err(KillError::IdentityMismatch { pid: 100 })
         ));
+    }
+
+    #[test]
+    fn is_system_process_rejects_impostors_on_untrusted_paths() {
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_system_process(
+                "WindowServer",
+                Some("/System/Library/CoreServices/WindowServer")
+            ));
+            assert!(!is_system_process(
+                "WindowServer",
+                Some("/tmp/WindowServer")
+            ));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            assert!(is_system_process(
+                "svchost.exe",
+                Some("C:\\Windows\\System32\\svchost.exe")
+            ));
+            assert!(!is_system_process(
+                "svchost.exe",
+                Some("C:\\Temp\\svchost.exe")
+            ));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            assert!(is_system_process(
+                "systemd",
+                Some("/usr/lib/systemd/systemd")
+            ));
+            assert!(!is_system_process("systemd", Some("/tmp/systemd")));
+        }
+
+        // Unknown path fails closed for protected names (DEFAULT list is
+        // platform-independent); ordinary processes are never system.
+        assert!(is_system_process("launchd", None));
+        assert!(!is_system_process("node", Some("/tmp/node")));
+        assert!(!is_system_process("node", None));
     }
 
     #[test]

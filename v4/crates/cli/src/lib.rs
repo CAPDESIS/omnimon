@@ -798,9 +798,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             let model = ai.default_model();
 
             let top_procs = metrics::top_processes_by_memory(30);
+            // Executable paths of everything offered to the AI, keyed by
+            // pid, so returned suggestions keep the path-aware filter
+            // instead of falling back to name-only matching (#313).
+            let sent_exe_paths: std::collections::HashMap<u32, Option<String>> = top_procs
+                .iter()
+                .map(|p| (p.pid, p.exe_path.clone()))
+                .collect();
             let mut procs_to_send: Vec<serde_json::Value> = Vec::new();
             for p in &top_procs {
-                if !killer::is_immutable_blocked_process_name(&p.name) {
+                if !killer::is_system_process(&p.name, p.exe_path.as_deref()) {
                     procs_to_send.push(serde_json::json!({
                         "pid": p.pid,
                         "name": p.name,
@@ -822,7 +829,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 profile,
             )) {
                 Ok(mut suggestions) => {
-                    suggestions.retain(|s| !killer::is_immutable_blocked_process_name(&s.name));
+                    suggestions.retain(|s| match sent_exe_paths.get(&s.pid) {
+                        Some(exe) => !killer::is_system_process(&s.name, exe.as_deref()),
+                        None => !killer::is_immutable_blocked_process_name(&s.name),
+                    });
                     if suggestions.is_empty() {
                         println!("No optimization suggestions — your system looks healthy.");
                     } else {
@@ -1083,21 +1093,26 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                 };
 
-                let old_key: [u8; 32] = match entry.get_password() {
+                // Key material stays in Zeroizing buffers (#356): the
+                // decoded bytes and the old key are wiped on drop.
+                let old_key = match entry.get_password() {
                     Ok(stored) => {
                         use base64::Engine;
-                        let decoded = base64::engine::general_purpose::STANDARD
-                            .decode(&stored)
-                            .unwrap_or_default();
+                        let decoded = zeroize::Zeroizing::new(
+                            base64::engine::general_purpose::STANDARD
+                                .decode(&stored)
+                                .unwrap_or_default(),
+                        );
                         if decoded.len() == 32 {
                             let mut k = [0u8; 32];
                             k.copy_from_slice(&decoded);
-                            k
+                            zeroize::Zeroizing::new(k)
                         } else {
                             eprintln!("Error: existing key in keyring is corrupted. Generating fresh key instead.");
                             let new_key = crypto::generate_encryption_key();
                             use base64::Engine as _;
-                            let encoded = base64::engine::general_purpose::STANDARD.encode(new_key);
+                            let encoded = base64::engine::general_purpose::STANDARD
+                                .encode(new_key.as_bytes());
                             save_key_with(
                                 |val| entry.set_password(val).map_err(|e| e.to_string()),
                                 &encoded,
@@ -1110,7 +1125,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                         println!("No existing key found. Generating initial encryption key...");
                         let new_key = crypto::generate_encryption_key();
                         use base64::Engine;
-                        let encoded = base64::engine::general_purpose::STANDARD.encode(new_key);
+                        let encoded =
+                            base64::engine::general_purpose::STANDARD.encode(new_key.as_bytes());
                         save_key_with(
                             |val| entry.set_password(val).map_err(|e| e.to_string()),
                             &encoded,
@@ -1123,7 +1139,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 // Generate new key and store it
                 let new_key = crypto::generate_encryption_key();
                 use base64::Engine;
-                let encoded = base64::engine::general_purpose::STANDARD.encode(new_key);
+                let encoded = base64::engine::general_purpose::STANDARD.encode(new_key.as_bytes());
                 match entry.set_password(&encoded) {
                     Ok(_) => {
                         // Re-encrypt existing report if present
@@ -1135,9 +1151,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                 {
                                     match crypto::decrypt_bytes(&old_key, &payload) {
                                         Ok(plaintext) => {
-                                            if let Ok(re_enc) =
-                                                crypto::encrypt_bytes(&new_key, &plaintext)
-                                            {
+                                            let plaintext = zeroize::Zeroizing::new(plaintext);
+                                            if let Ok(re_enc) = crypto::encrypt_bytes(
+                                                new_key.as_bytes(),
+                                                &plaintext,
+                                            ) {
                                                 if let Ok(json) =
                                                     serde_json::to_string_pretty(&re_enc)
                                                 {
