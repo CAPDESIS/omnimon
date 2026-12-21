@@ -393,16 +393,29 @@ fn focus_browser_tab(tab_id: String, tab_url: String, browser: String) -> Result
 fn check_cdp_availability() -> std::collections::HashMap<String, bool> {
     use macmon_core::browser::{cdp_is_available, BrowserKind};
 
-    let mut status = std::collections::HashMap::new();
+    let probes: Vec<(String, String)> = BrowserKind::all()
+        .iter()
+        .filter(|browser| browser.supports_cdp())
+        .map(|browser| {
+            (
+                browser.display_name().to_string(),
+                format!("http://localhost:{}", browser.cdp_port()),
+            )
+        })
+        .collect();
 
-    for browser in BrowserKind::all() {
-        if browser.supports_cdp() {
-            let port = browser.cdp_port();
-            let base = format!("http://localhost:{}", port);
-            let available = cdp_is_available(&base);
-            status.insert(browser.display_name().to_string(), available);
+    // Probe concurrently on the shared CDP runtime/client (#306) instead
+    // of serializing one runtime+client build per browser.
+    let mut status = std::collections::HashMap::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<(String, std::thread::ScopedJoinHandle<'_, bool>)> = probes
+            .iter()
+            .map(|(name, base)| (name.clone(), scope.spawn(|| cdp_is_available(base))))
+            .collect();
+        for (name, handle) in handles {
+            status.insert(name, handle.join().unwrap_or(false));
         }
-    }
+    });
 
     status
 }
