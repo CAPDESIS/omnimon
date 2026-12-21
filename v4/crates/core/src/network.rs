@@ -1100,7 +1100,7 @@ mod tests {
     fn sum_interface_deltas_ignores_new_interface_without_spike() {
         // sysinfo reports received()==0 for an interface on its first
         // refresh_list sighting (old == current), regardless of its
-        // lifetime counters — summing per-interface deltas cannot spike
+        // lifetime counters: summing per-interface deltas cannot spike
         // the way subtracting global totals did.
         let (rx, tx) = sum_interface_deltas([(120, 40), (0, 0), (7, 3)].into_iter());
         assert_eq!((rx, tx), (127, 43));
