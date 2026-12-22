@@ -1,9 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import ZombieKiller from "../ZombieKiller.svelte";
 import { confirmAction } from "../../lib/confirm";
+import enLocale from "../../locales/en.json";
+import esLocale from "../../locales/es.json";
 
 vi.mock("../../lib/confirm", () => ({
   confirmAction: vi.fn(() => Promise.resolve(true)),
@@ -33,6 +37,13 @@ type ZombieKillerConfig = {
 
 const mockInvoke = vi.mocked(invoke);
 const mockListen = vi.mocked(listen);
+const { mockConfirmAction } = vi.hoisted(() => ({
+  mockConfirmAction: vi.fn(async () => true),
+}));
+
+vi.mock("../../lib/confirm", () => ({
+  confirmAction: mockConfirmAction,
+}));
 
 function baseConfig(): ZombieKillerConfig {
   return {
@@ -76,6 +87,8 @@ describe("ZombieKiller", () => {
     vi.mocked(confirmAction).mockResolvedValue(true);
 
     mockInvoke.mockReset();
+    mockConfirmAction.mockReset();
+    mockConfirmAction.mockResolvedValue(true);
     mockInvoke.mockImplementation(async (command, payload) => {
       if (command === "get_zombie_killer_config") return { ...config };
       if (command === "list_zombie_candidates") return [...zombies];
@@ -165,6 +178,43 @@ describe("ZombieKiller", () => {
       expect(screen.queryByText("proc-a")).not.toBeInTheDocument();
       expect(screen.queryByText("proc-b")).not.toBeInTheDocument();
     });
+  });
+
+  it("mantiene candidatos fallidos tras kill_all parcial y exige confirmación para autoKill (#185)", async () => {
+    zombies = [
+      makeCandidate({ pid: 100, name: "proc-a" }),
+      makeCandidate({ pid: 200, name: "proc-b" }),
+    ];
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "get_zombie_killer_config") return { ...config };
+      if (command === "list_zombie_candidates") return [...zombies];
+      if (command === "kill_all_zombies") {
+        // Only pid 100 succeeded; pid 200 failed on backend.
+        return [{ pid: 100, processName: "proc-a", killed: true }];
+      }
+      return undefined;
+    });
+
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+    await waitFor(() => {
+      expect(screen.getByText("proc-b")).toBeInTheDocument();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Kill all/ }));
+    await waitFor(() => {
+      expect(screen.queryByText("proc-a")).not.toBeInTheDocument();
+      expect(screen.getByText("proc-b")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    });
+
+    // autoKill requires confirmation: rejecting leaves it unchecked.
+    mockConfirmAction.mockResolvedValueOnce(false);
+    const autoKillCheckbox = screen.getByLabelText(/Auto-kill/i) as HTMLInputElement;
+    await fireEvent.click(autoKillCheckbox);
+    await waitFor(() => {
+      expect(mockConfirmAction).toHaveBeenCalled();
+    });
+    expect(autoKillCheckbox.checked).toBe(false);
   });
 
   it("guarda configuración con clamps aplicados", async () => {
@@ -421,5 +471,35 @@ describe("ZombieKiller", () => {
 
     await waitFor(() => expect(vi.mocked(confirmAction)).toHaveBeenCalledTimes(1));
     expect(mockInvoke).not.toHaveBeenCalledWith("kill_all_zombies");
+  });
+
+  it("uses valid en/es locale keys across modified Wave 2 Svelte components", () => {
+    const hasKey = (localeObj: Record<string, unknown>, key: string): boolean => {
+      let cur: unknown = localeObj;
+      for (const part of key.split(".")) {
+        if (!cur || typeof cur !== "object" || !(part in cur)) return false;
+        cur = (cur as Record<string, unknown>)[part];
+      }
+      return typeof cur === "string";
+    };
+
+    const components = [
+      "Automations.svelte",
+      "ConnectionsTable.svelte",
+      "ProcessDetailsModal.svelte",
+      "ProfileSettings.svelte",
+      "ZombieKiller.svelte",
+    ];
+    const missing: string[] = [];
+    for (const file of components) {
+      const source = readFileSync(path.resolve(__dirname, "..", file), "utf8");
+      for (const match of source.matchAll(/\bt\(\s*["']([a-zA-Z0-9_.]+)["']/g)) {
+        const key = match[1];
+        if (!hasKey(enLocale as Record<string, unknown>, key) || !hasKey(esLocale as Record<string, unknown>, key)) {
+          missing.push(`${file}:${key}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });

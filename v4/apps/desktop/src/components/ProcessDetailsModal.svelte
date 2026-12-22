@@ -14,6 +14,8 @@
   import { focusFirstFocusable, trapFocus } from "../lib/focusTrap";
   import { withTimeout, RequestCancelledError } from "../lib/withTimeout";
   import { AI_CHAT_TIMEOUT_MS } from "../lib/constants";
+  import { confirmAction } from "../lib/confirm";
+  import { toast } from "../stores/toasts";
   import Button from "./Button.svelte";
   import ModalShell from "./ModalShell.svelte";
 
@@ -100,6 +102,11 @@
 
   async function closeTab(tab: BrowserTab) {
     if (closingTabLocks.has(tab.id) || closingSelectedLock) return;
+    const confirmed = await confirmAction(
+      t("tabs.confirmCloseTab", { title: tab.title || tab.url }),
+      [{ label: tab.title || tab.url, detail: tab.url }],
+    );
+    if (!confirmed) return;
     closingTabLocks.add(tab.id);
     closingTabs = new Set([...closingTabs, tab.id]);
     try {
@@ -110,6 +117,10 @@
       selectedTabIds = next;
     } catch (e) {
       console.error("Failed to close tab:", e);
+      toast.error(
+        t("tabs.closeErrorTitle"),
+        e instanceof Error ? e.message : String(e),
+      );
     } finally {
       closingTabLocks.delete(tab.id);
       const after = new Set(closingTabs);
@@ -122,8 +133,14 @@
     if (closingSelectedLock) return;
     const toClose = allBrowserTabs.filter((t) => selectedTabIds.has(t.id));
     if (toClose.length === 0) return;
+    const confirmed = await confirmAction(
+      t("tabs.confirmCloseSelected", { count: toClose.length }),
+      toClose.map((tab) => ({ label: tab.title || tab.url, detail: tab.url })),
+    );
+    if (!confirmed) return;
     closingSelectedLock = true;
     closingSelected = true;
+    let failedCount = 0;
     try {
       for (const tab of toClose) {
         if (closingTabLocks.has(tab.id)) continue;
@@ -135,14 +152,21 @@
           const next = new Set(selectedTabIds);
           next.delete(tab.id);
           selectedTabIds = next;
-        } catch {
-          // continue closing others
+        } catch (e) {
+          console.error("Failed to close selected tab:", e);
+          failedCount += 1;
         } finally {
           closingTabLocks.delete(tab.id);
           const after = new Set(closingTabs);
           after.delete(tab.id);
           closingTabs = after;
         }
+      }
+      if (failedCount > 0) {
+        toast.error(
+          t("tabs.closeErrorTitle"),
+          t("tabs.closeCountFailed", { count: failedCount }),
+        );
       }
     } finally {
       closingSelectedLock = false;

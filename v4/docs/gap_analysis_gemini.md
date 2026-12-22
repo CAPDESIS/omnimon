@@ -1,3 +1,5 @@
+> **Status (2026-12-11):** SUPERSEDED / PARTIALLY IMPLEMENTED — Historical v3 vs v4 gap analysis. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) and [`docs/ROADMAP.md`](../../docs/ROADMAP.md) for current implementation status.
+
 # Gap Analysis: macmon v3 vs v4 (Multiplataforma)
 
 ## Resumen Ejecutivo

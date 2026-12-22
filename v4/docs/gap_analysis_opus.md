@@ -1,3 +1,5 @@
+> **Status (2026-12-11):** SUPERSEDED / PARTIALLY IMPLEMENTED — Historical 2026-03-05 v3 vs v4 snapshot. `browser.rs`, `ai.rs` tool calling, `killer.rs` OS blocklists, and profile presets are now implemented. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
+
 # Gap Analysis: macmon v3 (AppKit + Bash) vs v4 (Rust + Tauri + Svelte)
 
 **Author:** Claude Opus 4.6

@@ -195,6 +195,52 @@ class WorkflowGraphTests(unittest.TestCase):
     def test_security_is_not_serialized_behind_coverage(self) -> None:
         self.assertNotIn("coverage", self.needs("security"))
 
+    def test_sign_release_generates_sbom_and_attests_provenance(self) -> None:
+        sign_job = self.jobs["sign-release"]
+        perms = sign_job.get("permissions", {})
+        self.assertEqual(perms.get("id-token"), "write")
+        self.assertEqual(perms.get("attestations"), "write")
+        steps = sign_job.get("steps", [])
+        uses = [str(s.get("uses", "")) for s in steps]
+        self.assertTrue(
+            any(re.fullmatch(r"actions/attest-build-provenance@[0-9a-f]{40}(?:\s+#.*)?", u) for u in uses),
+            f"actions/attest-build-provenance must be SHA-pinned, got: {uses}",
+        )
+        self.assertTrue(
+            any(re.fullmatch(r"actions/attest-sbom@[0-9a-f]{40}(?:\s+#.*)?", u) for u in uses),
+            f"actions/attest-sbom must be SHA-pinned, got: {uses}",
+        )
+        self.assertTrue(any("generate-sbom.py" in str(s.get("run", "")) for s in steps))
+
+
+class SbomTests(unittest.TestCase):
+    def test_generate_sbom_produces_valid_cyclonedx_json(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="omnimon-sbom-test-"))
+        try:
+            out = tmp / "sbom.cdx.json"
+            proc = subprocess.run(
+                [
+                    "python3",
+                    str(ROOT / "scripts" / "generate-sbom.py"),
+                    "--root",
+                    str(ROOT),
+                    "--version",
+                    "6.8.2",
+                    "--output",
+                    str(out),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(data["bomFormat"], "CycloneDX")
+            self.assertEqual(data["specVersion"], "1.5")
+            self.assertEqual(data["metadata"]["component"]["version"], "6.8.2")
+            self.assertGreater(len(data["components"]), 50)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class SigningScriptTests(unittest.TestCase):
     def setUp(self) -> None:

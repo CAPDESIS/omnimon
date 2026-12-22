@@ -73,3 +73,6 @@ Ambas claves son independientes y deben configurarse por separado.
 
 4. **Verificar** que `tauri.conf.json` tiene la pubkey correcta y que
    el CI puede firmar ejecutando un `workflow_dispatch` de prueba.
+5. **Custodia y respaldo offline (Key Escrow):** Ver la sección
+   [Custodia, Respaldo y Recuperación de Claves](./RELEASE_SIGNING.md#custodia-respaldo-y-recuperaci%C3%B3n-de-claves-key-escrow)
+   en `RELEASE_SIGNING.md` para el procedimiento de bóveda offline, restauración y rotación.

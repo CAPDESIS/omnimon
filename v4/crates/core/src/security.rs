@@ -104,6 +104,9 @@ pub fn evaluate_network_events(
 ) -> Vec<ProcessBehaviorObservation> {
     let mut observations = Vec::new();
     for event in events {
+        if event.direction != crate::network::TrafficDirection::Outbound {
+            continue;
+        }
         let hits_blocklist = policy.blocked_ips.iter().any(|ip| ip == &event.dst_ip);
         let unusual_port = policy.unusual_ports.contains(&event.dst_port);
         if !hits_blocklist && !unusual_port {
@@ -293,5 +296,23 @@ mod tests {
             .map(|t| t.technique_id.clone())
             .collect::<Vec<_>>();
         assert!(ids.contains(&"T1071".to_string()));
+    }
+
+    #[test]
+    fn inbound_traffic_to_unusual_dst_port_produces_zero_observations() {
+        let policy = NetworkPolicy::default();
+        let events = vec![crate::network::ProcessConnectionEvent {
+            pid: 99,
+            protocol: crate::network::TransportProtocol::Tcp,
+            direction: crate::network::TrafficDirection::Inbound,
+            src_ip: "8.8.8.8".to_string(),
+            dst_ip: "10.0.0.2".to_string(),
+            src_port: 55000,
+            dst_port: 4444,
+            bytes: 128,
+        }];
+
+        let observations = evaluate_network_events(&events, &policy);
+        assert!(observations.is_empty());
     }
 }

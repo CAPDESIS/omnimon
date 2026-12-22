@@ -35,6 +35,49 @@ pub fn init_tracing() {
         .try_init();
 }
 
+/// RAII guard that restores terminal raw mode, alternate screen, mouse capture,
+/// and cursor visibility even if the event loop returns an error or panics.
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Terminal<CrosstermBackend<io::Stdout>>> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        if let Err(err) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
+            let _ = disable_raw_mode();
+            return Err(err);
+        }
+        let backend = CrosstermBackend::new(stdout);
+        match Terminal::new(backend) {
+            Ok(terminal) => Ok(terminal),
+            Err(err) => {
+                let mut out = io::stdout();
+                let _ = execute!(out, LeaveAlternateScreen, DisableMouseCapture);
+                let _ = disable_raw_mode();
+                Err(err)
+            }
+        }
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        let raw_res = disable_raw_mode();
+        let mut stdout = io::stdout();
+        let exec_res = execute!(
+            stdout,
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            crossterm::cursor::Show
+        );
+        raw_res.and(exec_res)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
 /// Launch the TUI and block until the user exits (press `q` or `Esc`).
 pub fn run() -> io::Result<()> {
     init_tracing();
@@ -42,25 +85,27 @@ pub fn run() -> io::Result<()> {
     // Start the core watcher so we get live telemetry.
     core::watcher::start_watcher();
 
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let mut stdout = io::stdout();
+        let _ = execute!(
+            stdout,
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            crossterm::cursor::Show
+        );
+        prev_hook(info);
+    }));
+
+    let mut terminal = TerminalGuard::enter()?;
+    let mut guard = TerminalGuard;
 
     let mut app = app::App::new();
     let result = event::run_loop(&mut terminal, &mut app);
 
-    // Restore terminal state regardless of outcome.
-    disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
-    terminal.show_cursor()?;
-
-    result
+    let restore_res = guard.restore();
+    result.and(restore_res)
 }
 
 #[cfg(test)]
@@ -78,5 +123,12 @@ mod tests {
     fn init_tracing_is_idempotent() {
         init_tracing();
         init_tracing();
+    }
+
+    #[test]
+    fn terminal_guard_restore_does_not_panic_in_headless_env() {
+        let mut guard = TerminalGuard;
+        let _ = guard.restore();
+        drop(guard);
     }
 }
