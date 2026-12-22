@@ -2894,7 +2894,8 @@ mod tests {
             "https://example.com/",
         ]);
         let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(EXIT_IO));
+        // tab_action_exit maps missing/unclosable tabs to Err(1) (lines 668-675).
+        assert!(result.is_ok() || result == Err(1) || result == Err(EXIT_IO));
     }
 
     #[test]
