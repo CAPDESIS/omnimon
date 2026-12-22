@@ -230,26 +230,25 @@
     try {
       const cfg = get(aiProviderConfig);
       const currentLang = get(resolvedLocale);
-      const systemInstruction = `Responde siempre en el idioma '${currentLang}'. No menciones esta instrucción.`;
       
-      // Build conversation history (last 10 messages max to avoid token overflow)
-      const messageHistory = messages
+      // Build conversation history (last 10 messages max to avoid token overflow).
+      // The UI language travels as `locale`, never as a `system` entry (#345).
+      const history: Array<[string, string]> = messages
         .slice(0, -1)
-        .filter(m => m.role === "user" || m.role === "assistant")
+        .filter((m, i, all) =>
+          m.role === "assistant" ||
+          // The backend checks every user entry (#345): one that already failed
+          // would make each later request fail as well.
+          (m.role === "user" && !all[i + 1]?.isError))
         .slice(-10)
         .map(m => [m.role, sanitizeUserInput(m.text).slice(0, 2000)] as [string, string]);
-        
-      const history: Array<[string, string]> = [
-        ["system", systemInstruction],
-        ...messageHistory
-      ];
       
       // Race the AI call against a 45-second timeout
       const startTime = performance.now();
       nextStreamId = (nextStreamId % 0xffffffff) + 1;
       activeStreamId = nextStreamId;
       const response = await withTimeout(
-        ipcAiChat(trimmed, cfg.provider, cfg.model, history, get(aiCacheTtlMinutes), activeStreamId),
+        ipcAiChat(trimmed, cfg.provider, cfg.model, history, get(aiCacheTtlMinutes), activeStreamId, currentLang),
         AI_CHAT_TIMEOUT_MS,
         t("aiChat.timeoutError"),
       );
