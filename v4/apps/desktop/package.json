@@ -36,7 +36,7 @@
     "@typescript-eslint/types": "^8.72.2",
     "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
-    "jsdom": "^29.1.1",
+    "jsdom": "^31.3.0",
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6",
