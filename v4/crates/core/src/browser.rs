@@ -1,6 +1,7 @@
 //! Browser integration. Uses the Chrome DevTools Protocol (CDP) to track, focus, and manage individual browser tabs across Chrome, Safari, Brave, Edge, and Arc.
 
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Validate a tab ID: reject empty, >512 chars, control chars, path traversal chars.
@@ -158,10 +159,23 @@ struct CdpTabTarget {
 }
 
 fn build_runtime() -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_current_thread()
+    // Multi-thread: the shared runtime is driven via block_on from several
+    // caller threads (IPC pool, watcher, availability probes) (#306).
+    tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("failed to build tokio runtime: {e}"))
+}
+
+/// The one Tokio runtime shared by every CDP call (#306). Building (and
+/// tearing down) a runtime per invocation cost a thread pool spawn per
+/// probe; a build failure is cached and re-reported to every caller.
+fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    match RUNTIME.get_or_init(build_runtime) {
+        Ok(runtime) => Ok(runtime),
+        Err(err) => Err(err.clone()),
+    }
 }
 
 fn map_cdp_targets_to_tabs(targets: Vec<CdpTabTarget>, browser: BrowserKind) -> Vec<BrowserTab> {
@@ -181,11 +195,20 @@ fn map_cdp_targets_to_tabs(targets: Vec<CdpTabTarget>, browser: BrowserKind) -> 
 /// loopback. `.no_proxy()` keeps the request direct even when the
 /// environment defines HTTP(S)_PROXY (#361): loopback traffic must never
 /// be routed through an external proxy.
-fn loopback_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .no_proxy()
-        .build()
+/// The one HTTP client shared by every CDP call (#306). Per-request
+/// timeouts are applied at the call sites instead of baking them into a
+/// fresh client (and connection pool) per invocation.
+fn shared_loopback_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(client) => Ok(client),
+        Err(err) => Err(err.clone()),
+    }
 }
 
 /// Validates that a CDP base URL points to localhost (prevents SSRF).
@@ -210,19 +233,20 @@ pub fn cdp_is_available(base_url: &str) -> bool {
     if validate_cdp_url(base_url).is_err() {
         return false;
     }
-    let runtime = match build_runtime() {
+    let runtime = match shared_runtime() {
         Ok(r) => r,
         Err(_) => return false,
     };
 
     runtime.block_on(async {
-        let client = match loopback_client(Duration::from_millis(500)) {
+        let client = match shared_loopback_client() {
             Ok(c) => c,
             Err(_) => return false,
         };
 
         match client
             .get(format!("{}/json/version", base_url))
+            .timeout(Duration::from_millis(500))
             .send()
             .await
         {
@@ -240,11 +264,14 @@ pub fn cdp_list_tabs(base_url: &str) -> Result<Vec<BrowserTab>, String> {
 /// Lists open tabs via CDP for a specific browser kind, filtering to page-type targets.
 pub fn cdp_list_tabs_for(base_url: &str, browser: BrowserKind) -> Result<Vec<BrowserTab>, String> {
     validate_cdp_url(base_url)?;
-    let runtime = build_runtime()?;
+    let runtime = shared_runtime()?;
+    let client = shared_loopback_client()?;
     let targets_result = runtime.block_on(async {
-        let client = loopback_client(Duration::from_secs(2))?;
-
-        let response = client.get(format!("{}/json/list", base_url)).send().await?;
+        let response = client
+            .get(format!("{}/json/list", base_url))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await?;
 
         if !response.status().is_success() {
             return Ok::<Vec<CdpTabTarget>, reqwest::Error>(Vec::new());
@@ -275,12 +302,15 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
 
     validate_cdp_url(base_url)?;
 
-    let runtime = build_runtime()?;
+    let runtime = shared_runtime()?;
+    let client = shared_loopback_client()?;
     let close_result = runtime.block_on(async {
-        let client = loopback_client(Duration::from_secs(2))?;
-
         let endpoint = format!("{}/json/close/{}", base_url, tab_id);
-        let response = client.get(endpoint).send().await?;
+        let response = client
+            .get(endpoint)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await?;
         Ok::<bool, reqwest::Error>(response.status().is_success())
     });
 
@@ -382,11 +412,29 @@ impl NativeTabProvider {
         let app_name = browser
             .applescript_app_name()
             .ok_or_else(|| format!("{} does not support AppleScript", browser.display_name()))?;
-        let script = format!(
+        let script = Self::chromium_tabs_script(app_name);
+        let out = Self::run_osascript(&script, &[])?;
+        Ok(Self::parse_lines(&out, browser))
+    }
+
+    /// AppleScript that lists Chromium tabs. Title/URL sanitization is pure
+    /// AppleScript (#306): the previous `do shell script "printf | tr"`
+    /// forked /bin/sh + tr twice per tab (4 subprocesses/tab), exhausting
+    /// the 5 s osascript timeout on real browser sessions.
+    fn chromium_tabs_script(app_name: &str) -> String {
+        format!(
             r#"
 on sanitizeText(inputText)
     set t to inputText as text
-    return do shell script "printf %s " & quoted form of t & " | tr '\t\r\n' '   '"
+    set oldDelimiters to AppleScript's text item delimiters
+    repeat with ch in {{character id 9, character id 13, character id 10}}
+        set AppleScript's text item delimiters to ch
+        set parts to text items of t
+        set AppleScript's text item delimiters to " "
+        set t to parts as text
+    end repeat
+    set AppleScript's text item delimiters to oldDelimiters
+    return t
 end sanitizeText
 
 tell application "{app}"
@@ -404,17 +452,30 @@ tell application "{app}"
 end tell
 "#,
             app = app_name
-        );
-        let out = Self::run_osascript(&script, &[])?;
-        Ok(Self::parse_lines(&out, browser))
+        )
     }
 
     /// Safari uses `name of t` instead of `title of t`.
     fn list_safari_tabs(&self) -> Result<Vec<BrowserTab>, String> {
-        let script = r#"
+        let script = Self::safari_tabs_script();
+        let out = Self::run_osascript(script, &[])?;
+        Ok(Self::parse_lines(&out, BrowserKind::Safari))
+    }
+
+    /// AppleScript that lists Safari tabs (pure-AppleScript sanitize, #306).
+    fn safari_tabs_script() -> &'static str {
+        r#"
 on sanitizeText(inputText)
     set t to inputText as text
-    return do shell script "printf %s " & quoted form of t & " | tr '\t\r\n' '   '"
+    set oldDelimiters to AppleScript's text item delimiters
+    repeat with ch in {character id 9, character id 13, character id 10}
+        set AppleScript's text item delimiters to ch
+        set parts to text items of t
+        set AppleScript's text item delimiters to " "
+        set t to parts as text
+    end repeat
+    set AppleScript's text item delimiters to oldDelimiters
+    return t
 end sanitizeText
 
 tell application "Safari"
@@ -450,9 +511,7 @@ tell application "Safari"
     end repeat
     return output
 end tell
-"#;
-        let out = Self::run_osascript(script, &[])?;
-        Ok(Self::parse_lines(&out, BrowserKind::Safari))
+"#
     }
 
     /// Generic Chromium close tab (works for Chrome, Brave, Edge, Arc).
@@ -700,11 +759,15 @@ pub fn cdp_activate_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
         return Err("error_invalid_tab_id".to_string());
     }
     validate_cdp_url(base_url)?;
-    let runtime = build_runtime()?;
+    let runtime = shared_runtime()?;
+    let client = shared_loopback_client()?;
     let result = runtime.block_on(async {
-        let client = loopback_client(Duration::from_secs(2))?;
         let endpoint = format!("{}/json/activate/{}", base_url, tab_id);
-        let response = client.get(endpoint).send().await?;
+        let response = client
+            .get(endpoint)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await?;
         Ok::<bool, reqwest::Error>(response.status().is_success())
     });
     match result {
@@ -798,6 +861,49 @@ mod tests {
         assert_eq!(tabs[0].id, "1");
         assert_eq!(tabs[0].title, "Tab One");
         assert_eq!(tabs[0].url, "https://example.com");
+    }
+
+    // --- AppleScript sanitize + shared CDP runtime/client (#306) ---
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn generated_tab_scripts_do_not_fork_subshells() {
+        let chromium = NativeTabProvider::chromium_tabs_script("Google Chrome");
+        let safari = NativeTabProvider::safari_tabs_script();
+        for script in [&chromium, &safari.to_string()] {
+            assert!(
+                !script.contains("do shell script"),
+                "script must not fork a shell per tab: {script}"
+            );
+            assert!(script.contains("text item delimiters"));
+            assert!(script.contains("sanitizeText"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn parse_lines_preserves_quotes_unicode_and_spaces() {
+        let raw = "7\u{1f}Mi \"Título\" pestaña 🦀\u{1f}https://example.com/a b?q=\"x\"\n";
+        let tabs = NativeTabProvider::parse_lines(raw, BrowserKind::Chrome);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].title, "Mi \"Título\" pestaña 🦀");
+        assert_eq!(tabs[0].url, "https://example.com/a b?q=\"x\"");
+    }
+
+    #[test]
+    fn shared_cdp_runtime_and_client_are_singletons() {
+        let r1 = shared_runtime().expect("runtime");
+        let r2 = shared_runtime().expect("runtime");
+        assert!(
+            std::ptr::eq(r1, r2),
+            "CDP calls must reuse one Tokio runtime"
+        );
+        let c1 = shared_loopback_client().expect("client");
+        let c2 = shared_loopback_client().expect("client");
+        assert!(
+            std::ptr::eq(c1, c2),
+            "CDP calls must reuse one reqwest::Client"
+        );
     }
 
     #[test]

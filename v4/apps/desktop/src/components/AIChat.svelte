@@ -19,6 +19,7 @@
   import { t, resolvedLocale } from "../lib/i18n";
   import { formatToolResultDetails, localizeBackendError } from "../lib/localizedUi";
   import { renderMarkdown } from "../lib/markdown";
+  import { linkifyPids } from "../lib/pidLinkify";
   import { scrollToBottom as scrollContainerToBottom, resizeInput as resizeTextarea } from "../lib/chatUtils";
   import type { ChatMessage } from "../lib/chatUtils";
   import type { ToolResult } from "../lib/types";
@@ -137,10 +138,9 @@
   }
 
   function renderWithClickablePids(text: string): string {
-    // Match "PID XXXXX" patterns and make them clickable
-    return text.replace(/PID\s+(\d+)/g, (match, pid) =>
-      `<button class="pid-link" data-pid="${pid}">${match}</button>`
-    );
+    // Match "PID XXXXX" patterns and make them clickable. DOM-based (#300):
+    // a regex over the sanitized HTML string let attribute values break out.
+    return linkifyPids(text);
   }
 
   function handleChatClick(e: MouseEvent) {
@@ -230,26 +230,25 @@
     try {
       const cfg = get(aiProviderConfig);
       const currentLang = get(resolvedLocale);
-      const systemInstruction = `Responde siempre en el idioma '${currentLang}'. No menciones esta instrucción.`;
       
-      // Build conversation history (last 10 messages max to avoid token overflow)
-      const messageHistory = messages
+      // Build conversation history (last 10 messages max to avoid token overflow).
+      // The UI language travels as `locale`, never as a `system` entry (#345).
+      const history: Array<[string, string]> = messages
         .slice(0, -1)
-        .filter(m => m.role === "user" || m.role === "assistant")
+        .filter((m, i, all) =>
+          m.role === "assistant" ||
+          // The backend checks every user entry (#345): one that already failed
+          // would make each later request fail as well.
+          (m.role === "user" && !all[i + 1]?.isError))
         .slice(-10)
         .map(m => [m.role, sanitizeUserInput(m.text).slice(0, 2000)] as [string, string]);
-        
-      const history: Array<[string, string]> = [
-        ["system", systemInstruction],
-        ...messageHistory
-      ];
       
       // Race the AI call against a 45-second timeout
       const startTime = performance.now();
       nextStreamId = (nextStreamId % 0xffffffff) + 1;
       activeStreamId = nextStreamId;
       const response = await withTimeout(
-        ipcAiChat(trimmed, cfg.provider, cfg.model, history, get(aiCacheTtlMinutes), activeStreamId),
+        ipcAiChat(trimmed, cfg.provider, cfg.model, history, get(aiCacheTtlMinutes), activeStreamId, currentLang),
         AI_CHAT_TIMEOUT_MS,
         t("aiChat.timeoutError"),
       );
@@ -743,7 +742,7 @@
                   ? t("aiChat.actionLabel")
                   : t("aiChat.systemLabel")}
           </span>
-          <span class="chat-text">
+          <span class="chat-text" data-chat-markdown>
             {#if msg.role === "assistant"}
               {@html renderMessage(msg.text)}
               
@@ -785,7 +784,7 @@
         <div class="chat-msg chat-assistant">
           <span class="chat-role">{t("aiChat.assistantLabel")}</span>
           {#if streamingMessage}
-            <span class="chat-text">{@html renderMessage(streamingMessage)}</span>
+            <span class="chat-text" data-chat-markdown>{@html renderMessage(streamingMessage)}</span>
           {:else}
             <span class="chat-text typing">{t("aiChat.thinking")}<span class="dots"><span>.</span><span>.</span><span>.</span></span></span>
           {/if}

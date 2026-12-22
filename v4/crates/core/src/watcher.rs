@@ -146,9 +146,26 @@ const BACKEND_UNKNOWN: &str = "Unknown";
 /// `buf.process_info` is cleared and refilled in-place so its heap capacity
 /// is carried forward across ticks (zero reallocation after warm-up).
 fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
-    system.refresh_memory();
+    // #307: on macOS the native FFI snapshot (os_native) is the memory
+    // source; refreshing sysinfo memory there only to overwrite it is
+    // wasted work. Off macOS the native snapshot is always None and the
+    // sysinfo fallback below behaves exactly as before.
+    let native = crate::os_native::collect_native_memory_snapshot();
+    if native.is_none() {
+        system.refresh_memory();
+    }
     system.refresh_cpu();
-    system.refresh_processes_specifics(ProcessRefreshKind::everything());
+    // #307: minimal refresh kind: the tick only reads name, exe, memory,
+    // virtual_memory, cpu_usage, disk_usage and start_time. Pulling
+    // environ/cmd/cwd/root/user/group for every process every 3 s
+    // (ProcessRefreshKind::everything()) was pure overhead.
+    system.refresh_processes_specifics(
+        ProcessRefreshKind::new()
+            .with_memory()
+            .with_cpu()
+            .with_disk_usage()
+            .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
 
     let fallback_total = system.total_memory();
     let fallback_free = system.available_memory();
@@ -160,7 +177,6 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
     } else {
         0
     };
-    let native = crate::os_native::collect_native_memory_snapshot();
     let total_memory_bytes = native
         .map(|m| m.total_memory_bytes)
         .unwrap_or(fallback_total);
@@ -614,6 +630,59 @@ mod tests {
         assert_eq!(state.net_tx_bytes_per_sec, 0);
         assert!(!state.net_dpi_active);
         assert!(state.updated_at_unix_ms > 0);
+    }
+
+    #[test]
+    fn collect_state_populates_process_fields_with_minimal_refresh_kind() {
+        // #307: collect_state must keep filling every consumed field
+        // (exe path, memory, virtual memory, disk, start_time) with the
+        // minimal ProcessRefreshKind, without ProcessRefreshKind::everything().
+        let mut system = System::new_all();
+        let mut buffers = WatcherBuffers::new();
+
+        let state = collect_state(&mut system, &mut buffers);
+
+        assert!(
+            !state.cached_process_info.is_empty(),
+            "watcher should report at least the current process"
+        );
+        let current_pid = std::process::id();
+        let me = state
+            .cached_process_info
+            .iter()
+            .find(|p| p.pid == current_pid)
+            .expect("current process must be present in the snapshot");
+        assert!(!me.name.is_empty(), "name must be populated");
+        assert!(
+            me.memory_bytes > 0 || me.virtual_memory_bytes > 0,
+            "memory/virtual_memory must be populated (kind.with_memory)"
+        );
+        assert!(
+            me.start_time > 0,
+            "start_time must be populated (was {}); minimal kind must not drop it",
+            me.start_time
+        );
+        // The minimal kind includes exe (OnlyIfNotSet): at least the current
+        // process must resolve an executable path, and every entry must
+        // expose a real exec_name (exe file name or process name fallback).
+        assert!(
+            me.exe_path.is_some()
+                || state
+                    .cached_process_info
+                    .iter()
+                    .any(|p| p.exe_path.is_some()),
+            "exe paths must be populated (kind.with_exe)"
+        );
+        assert!(
+            state
+                .cached_process_info
+                .iter()
+                .all(|p| !p.exec_name.is_empty()),
+            "exec_name must never be empty"
+        );
+        let _ = (me.disk_read_bytes, me.disk_write_bytes, me.cpu_pct);
+        assert!(state.total_memory_bytes >= state.used_memory_bytes);
+        assert!(state.free_percent <= 100);
     }
 
     #[test]

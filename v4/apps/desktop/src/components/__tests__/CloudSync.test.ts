@@ -5,6 +5,8 @@ import CloudSync from "../CloudSync.svelte";
 
 const mockInvoke = vi.mocked(invoke);
 
+const PLACEHOLDER_SAVED = "Key saved. Enter a new one to replace it";
+
 describe("CloudSync", () => {
   afterEach(() => {
     cleanup();
@@ -14,9 +16,9 @@ describe("CloudSync", () => {
     mockInvoke.mockReset();
   });
 
-  it("sincroniza con exito via sync_cloud", async () => {
+  it("never receives the stored secret: has_cloud_key bool + saved placeholder (#340)", async () => {
     mockInvoke.mockImplementation(async (command, payload) => {
-      if (command === "get_cloud_key") return "saved-key";
+      if (command === "has_cloud_key") return true;
       if (command === "save_cloud_key") return undefined;
       if (command === "sync_cloud") return { uploaded_bytes: 123, sha256: "a".repeat(64) };
       throw new Error(`Unexpected command: ${String(command)} ${JSON.stringify(payload)}`);
@@ -25,7 +27,11 @@ describe("CloudSync", () => {
     render(CloudSync);
 
     const input = await screen.findByLabelText("API Key:");
-    expect(input).toHaveValue("saved-key");
+    // The key stays in the Rust keyring: the input must be empty, with
+    // only the saved-state placeholder hinting that a key exists.
+    expect(input).toHaveValue("");
+    expect(input).toHaveAttribute("placeholder", PLACEHOLDER_SAVED);
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_cloud_key");
 
     await fireEvent.click(screen.getByText("Sync now"));
 
@@ -33,9 +39,43 @@ describe("CloudSync", () => {
     expect(mockInvoke).toHaveBeenCalledWith("sync_cloud");
   });
 
+  it("shows the entry placeholder when no key is stored (#340)", async () => {
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "has_cloud_key") return false;
+      throw new Error(`Unexpected command: ${String(command)}`);
+    });
+
+    render(CloudSync);
+
+    const input = await screen.findByLabelText("API Key:");
+    expect(input).toHaveValue("");
+    expect(input).toHaveAttribute("placeholder", "Enter your CrabNebula API key");
+    expect(screen.getByText("Save key")).toBeDisabled();
+  });
+
+  it("saves a typed key, then clears the input and shows the saved placeholder (#340)", async () => {
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "has_cloud_key") return false;
+      if (command === "save_cloud_key") return undefined;
+      throw new Error(`Unexpected command: ${String(command)}`);
+    });
+
+    render(CloudSync);
+
+    const input = await screen.findByLabelText("API Key:");
+    await fireEvent.input(input, { target: { value: "cn_live_new_key" } });
+    await fireEvent.click(screen.getByText("Save key"));
+
+    expect(await screen.findByText("Key saved successfully!")).toBeInTheDocument();
+    expect(mockInvoke).toHaveBeenCalledWith("save_cloud_key", { key: "cn_live_new_key" });
+    // The secret must not linger in webview state after saving.
+    expect(input).toHaveValue("");
+    expect(input).toHaveAttribute("placeholder", PLACEHOLDER_SAVED);
+  });
+
   it("muestra error limpio sin clave al sincronizar", async () => {
     mockInvoke.mockImplementation(async (command) => {
-      if (command === "get_cloud_key") return "saved-key";
+      if (command === "has_cloud_key") return true;
       if (command === "sync_cloud") throw "no cloud key configured";
       return undefined;
     });

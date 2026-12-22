@@ -453,8 +453,10 @@ export async function ipcApplyAiRules(payload: string): Promise<number> {
 }
 
 /** Sends a chat message to the AI backend with tool calling support. */
-/** `streamId` tags the `ai-stream-token` events this call emits. */
-export async function ipcAiChat(message: string, provider: string, model: string, history: Array<[string, string]> = [], cacheTtlMinutes = 5, streamId?: number): Promise<ChatResponse> {
+/** `streamId` tags the `ai-stream-token` events this call emits.
+ * History roles are user and assistant only (#345): the UI language goes in
+ * `locale`, never as a `system` history entry. */
+export async function ipcAiChat(message: string, provider: string, model: string, history: Array<[string, string]> = [], cacheTtlMinutes = 5, streamId?: number, locale?: string): Promise<ChatResponse> {
   assertString("ai_chat args.message", message);
   const normalizedMessage = normalizeTextInput(message);
   if (!normalizedMessage || normalizedMessage.length > 4000) {
@@ -462,6 +464,7 @@ export async function ipcAiChat(message: string, provider: string, model: string
   }
   assertIntegerInRange("ai_chat args.cacheTtlMinutes", cacheTtlMinutes, 0, 60);
   if (streamId !== undefined) assertIntegerInRange("ai_chat args.streamId", streamId, 1, 0xffffffff);
+  if (locale !== undefined) assertString("ai_chat args.locale", locale);
   if (!Array.isArray(history) || history.length > 24) {
     throw new IPCValidationError("ai_chat args.history", history, "History must be an array up to 24 entries");
   }
@@ -471,7 +474,7 @@ export async function ipcAiChat(message: string, provider: string, model: string
     }
     assertString(`ai_chat args.history[${index}][0]`, entry[0]);
     assertString(`ai_chat args.history[${index}][1]`, entry[1]);
-    if (!["system", "user", "assistant"].includes(entry[0])) {
+    if (!["user", "assistant"].includes(entry[0])) {
       throw new IPCValidationError(`ai_chat args.history[${index}][0]`, entry[0], "Invalid history role");
     }
     if (normalizeTextInput(entry[1]).length > 4000) {
@@ -487,6 +490,7 @@ export async function ipcAiChat(message: string, provider: string, model: string
     history: sanitizedHistory,
     cacheTtlMinutes,
     ...(streamId === undefined ? {} : { streamId }),
+    ...(locale === undefined ? {} : { locale }),
   });
 
   if (result == null || typeof result !== "object") {
