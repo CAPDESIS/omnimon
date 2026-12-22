@@ -746,8 +746,10 @@ mod macos {
                 }
             }
 
-            let pcap_packets_dropped = cap
-                .stats()
+            let pcap_packets_dropped = self
+                .cap
+                .as_mut()
+                .and_then(|c| c.stats().ok())
                 .map(|s| pcap_stat_total_drops(s.dropped, s.if_dropped))
                 .unwrap_or(0);
 
