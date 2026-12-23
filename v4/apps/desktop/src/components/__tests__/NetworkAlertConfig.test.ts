@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { get, writable } from "svelte/store";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { locale } from "../../lib/i18n";
 
@@ -78,5 +78,25 @@ describe("NetworkAlertConfig", () => {
 
     await fireEvent.click(screen.getByText("Eliminar"));
     expect(get(mockNetworkAlertRules)).toHaveLength(0);
+  });
+
+  it("Escape closes the modal from a form input and restores focus to the trigger (#344)", async () => {
+    const { default: NetworkAlertConfig } = await import("../NetworkAlertConfig.svelte");
+    render(NetworkAlertConfig);
+
+    const trigger = screen.getByText("Agregar regla");
+    (trigger as HTMLElement).focus();
+    await fireEvent.click(trigger);
+
+    const input = screen.getByPlaceholderText("Mi alerta de red");
+    const behind = vi.fn();
+    window.addEventListener("keydown", behind);
+    await fireEvent.keyDown(input, { key: "Escape" });
+    window.removeEventListener("keydown", behind);
+
+    // Only the top layer closes: whatever is behind never sees the key.
+    expect(behind).not.toHaveBeenCalled();
+    expect(screen.queryByPlaceholderText("Mi alerta de red")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
   });
 });

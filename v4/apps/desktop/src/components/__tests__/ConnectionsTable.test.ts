@@ -156,4 +156,33 @@ describe("ConnectionsTable", () => {
       mockConnections.splice(mockConnections.length - 2, 2);
     }
   });
+
+  it("sorts via keyboard-focusable header buttons and exposes aria-sort (#344)", async () => {
+    render(ConnectionsTable);
+
+    const processHeader = screen.getAllByRole("columnheader")[0];
+    expect(processHeader.getAttribute("aria-sort")).toBe("none");
+    const sortButton = processHeader.querySelector("button");
+    expect(sortButton).not.toBeNull();
+    expect((sortButton as HTMLButtonElement).tabIndex).toBe(0);
+
+    await fireEvent.click(sortButton as HTMLElement);
+    expect(processHeader.getAttribute("aria-sort")).toBe("descending");
+
+    await fireEvent.click(sortButton as HTMLElement);
+    expect(processHeader.getAttribute("aria-sort")).toBe("ascending");
+  });
+
+  it("expands a row with Enter and exposes aria-expanded (#344)", async () => {
+    render(ConnectionsTable);
+
+    const row = screen.getByText(/Chrome/).closest("tr") as HTMLElement;
+    expect(row.getAttribute("tabindex")).toBe("0");
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+
+    await fireEvent.keyDown(row, { key: "Enter" });
+
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Total subida:")).toBeInTheDocument();
+  });
 });

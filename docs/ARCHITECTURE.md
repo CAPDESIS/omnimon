@@ -206,6 +206,8 @@ Rules define: `process_pattern`, `metric` (cpu/ram), `threshold`, `duration_secs
 
 The frontend communicates with Rust through Tauri's IPC bus. All commands are defined in `apps/desktop/src-tauri/src/lib.rs`.
 
+The normative command catalog (signatures and return shapes) is `COMMANDS_REFERENCE.md` at the repo root; this section only summarizes rate limiting and events. Cache maintenance commands such as `clear_ai_cache` are intentionally unrated (no profile bucket) and listed there.
+
 **Rate limiting profiles:**
 
 | Profile | Capacity | Refill/sec | Commands |
@@ -254,14 +256,17 @@ graph TD
 
 ## Testing Architecture
 
-**Unit tests (1366 total, measured 2026-10-14, re-verified post-RUSTAUDIT):**
-- Frontend: 715 tests via Vitest + Testing Library (47 test files) — `npx vitest run` in `v4/apps/desktop`, 715 passed, 0 failed
-- Rust workspace: 651 tests (`cargo test --workspace` in `v4/`, 651 passed, 0 failed across all crates)
-- Coverage (frontend v8, `bun run test:coverage` in `v4/apps/desktop`, clover.xml): 86.7% statements (4900/5650), 70.6% branches (2740/3882), 86.7% functions (1981/2285)
+**Measured on 2026-12-23 at `27e7b27c`** (GitHub Actions run [51310912607](https://github.com/CAPDESIS/omnimon/actions/runs/51310912607), Linux; later commits change these figures):
+- Frontend: 950 tests in 66 files, all passed (`bun run test` in `v4/apps/desktop`)
+- Rust workspace: 887 tests passed, 1 ignored (`cargo test --workspace -- --test-threads=1` in `v4/`: core 485 unit + 98 integration + 1 shutdown, desktop 179 + 2, cli 64 + 18, tui 40). Platform-specific tests make the total differ on macOS and Windows.
+- Coverage (Rust, `cargo llvm-cov --workspace`, RAW workspace total, gated in CI at >= 85%): 87.46% lines (20195/23091)
+- Coverage (frontend v8, `bun run test:coverage` in `v4/apps/desktop`): 89.88% statements (9353/10406), 75.96% branches (3442/4531), 91.29% functions (2223/2435), 91.53% lines (5905/6451)
 
-**E2E tests (7 total):**
-- Framework: Playwright (standalone, no Tauri WebDriver)
-- 5 suites: app-loads, process-table, navigation, settings, ai-chat
+Older dated snapshots with other totals live under `docs/audits/` (marked SUPERSEDED where applicable); do not cite them as current.
+
+**E2E tests (10 total):**
+- Framework: Playwright (standalone, no Tauri WebDriver), counted with `bunx playwright test --list`
+- 6 spec files: app-loads, ai-chat, dialog-accessibility, navigation, process-table, settings
 - Fixtures mock Tauri IPC (metrics, tabs, network, AI)
 
 ## Security Design
@@ -277,6 +282,10 @@ Immutable blocklists prevent killing critical OS processes (`launchd`, `csrss.ex
 
 ### Content Security Policy
 Strict CSP in `tauri.conf.json`: `connect-src 'self'` only. LLM provider calls originate from native Rust via Tauri IPC, never from the webview (see `SECURITY.md` §8).
+
+### External Links (shell.open)
+
+External URLs never navigate the webview. Markdown/chat anchors are intercepted in the capture phase (`src/lib/externalLinks.ts`): only `https:`, `http:`, and `mailto:` URLs pass `safeExternalUrl`, and they open through `plugin:shell|open` in the system browser (plain `window.open` outside Tauri). Two layers enforce this: the frontend allowlist, and the `plugins.shell.open` regex in `tauri.conf.json`, which the shell plugin applies in Rust to every `open` call and which accepts only the same three schemes. The `shell:allow-open` capability grants the command and carries no URL scope of its own. Keep both layers, and do not add raw anchor navigation in chat markdown (see also the #300 defense-in-depth guard in the same module).
 
 ### Cryptographic Operations
 - **AES-256-GCM:** Encryption for security reports and the audit-trail primitive (tested library; no production writer yet, see `NIST_COMPLIANCE.md` AU-9)

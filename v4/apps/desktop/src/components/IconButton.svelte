@@ -106,7 +106,11 @@
     color: var(--fg);
     border-color: color-mix(in srgb, var(--icon-button-border) 55%, var(--accent) 45%);
     transform: translateY(-1px);
-    outline: none;
+  }
+
+  .ui-icon-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .ui-icon-button:disabled {

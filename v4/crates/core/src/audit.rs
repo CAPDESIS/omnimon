@@ -110,6 +110,21 @@ pub fn audit_processes_against_cves_with_stats(
     let mut invalid_reqs = 0usize;
     let mut counted_invalid = false;
 
+    // Parse each distinct requirement string once per analysis (#144):
+    // previously this ran per (process x entry x req). Semantics identical.
+    // Owned String keys: req strings borrow from `db`, whose lifetime the
+    // closure form could not express against the cache borrow.
+    let mut req_cache: std::collections::HashMap<String, Option<VersionReq>> =
+        std::collections::HashMap::new();
+    macro_rules! cached_req {
+        ($req_str:expr) => {
+            req_cache
+                .entry($req_str.to_string())
+                .or_insert_with(|| VersionReq::parse($req_str).ok())
+                .clone()
+        };
+    }
+
     for process in processes {
         let Some(version) = parse_semver(&process.version) else {
             continue;
@@ -122,13 +137,13 @@ pub fn audit_processes_against_cves_with_stats(
 
             let mut affected = false;
             for req_str in &entry.affected_version_reqs {
-                match VersionReq::parse(req_str) {
-                    Ok(req) => {
+                match cached_req!(req_str) {
+                    Some(req) => {
                         if req.matches(&version) {
                             affected = true;
                         }
                     }
-                    Err(_) => {
+                    None => {
                         if !counted_invalid {
                             invalid_reqs += 1;
                         }
@@ -154,7 +169,7 @@ pub fn audit_processes_against_cves_with_stats(
     if !counted_invalid {
         for entry in &db.entries {
             for req_str in &entry.affected_version_reqs {
-                if VersionReq::parse(req_str).is_err() {
+                if cached_req!(req_str).is_none() {
                     invalid_reqs += 1;
                 }
             }

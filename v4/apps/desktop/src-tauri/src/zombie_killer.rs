@@ -52,14 +52,16 @@ fn zombies_handle() -> Arc<RwLock<Vec<ZombieCandidate>>> {
 
 fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| {
-        eprintln!("[zombie_killer] RwLock poisoned (write), recovering: {e}");
+        tracing::warn!("[zombie_killer] RwLock poisoned (write), recovering: {e}");
+        lock.clear_poison();
         e.into_inner()
     })
 }
 
 fn read_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|e| {
-        eprintln!("[zombie_killer] RwLock poisoned (read), recovering: {e}");
+        tracing::warn!("[zombie_killer] RwLock poisoned (read), recovering: {e}");
+        lock.clear_poison();
         e.into_inner()
     })
 }
@@ -78,11 +80,11 @@ fn load_config_once(app: &AppHandle) {
                         let sanitized = zombie_killer::sanitize_config(parsed);
                         *write_lock_or_recover(&config_handle()) = sanitized;
                     }
-                    Err(e) => eprintln!("[zombie_killer] stored config parse failed: {e}"),
+                    Err(e) => tracing::error!("[zombie_killer] stored config parse failed: {e}"),
                 }
             }
         }
-        Err(e) => eprintln!("[zombie_killer] store open failed on load: {e}"),
+        Err(e) => tracing::error!("[zombie_killer] store open failed on load: {e}"),
     }
     *loaded = true;
 }
@@ -93,15 +95,15 @@ fn save_config(app: &AppHandle, config: &ZombieKillerConfig) {
             match serde_json::to_value(config) {
                 Ok(value) => store.set(CONFIG_KEY, value),
                 Err(e) => {
-                    eprintln!("[zombie_killer] serialize config failed: {e}");
+                    tracing::error!("[zombie_killer] serialize config failed: {e}");
                     return;
                 }
             }
             if let Err(e) = store.save() {
-                eprintln!("[zombie_killer] store save failed: {e}");
+                tracing::error!("[zombie_killer] store save failed: {e}");
             }
         }
-        Err(e) => eprintln!("[zombie_killer] store open failed on save: {e}"),
+        Err(e) => tracing::error!("[zombie_killer] store open failed on save: {e}"),
     }
 }
 
@@ -244,7 +246,7 @@ pub fn kill_all_zombies(
                 killed_keys.insert((z.pid, z.start_time));
                 results.push(r);
             }
-            Err(e) => eprintln!("[zombie_killer] kill_all: pid {} failed: {}", z.pid, e),
+            Err(e) => tracing::error!("[zombie_killer] kill_all: pid {} failed: {}", z.pid, e),
         }
     }
     if !killed_keys.is_empty() {
@@ -306,7 +308,7 @@ pub fn start_engine(app: AppHandle) {
                 run_tick(&app, &mut first_seen, &mut notified);
             }));
             if tick.is_err() {
-                eprintln!("[zombie_killer] panic in engine tick — skipping this cycle");
+                tracing::error!("[zombie_killer] panic in engine tick; skipping this cycle");
             }
         }
     });
@@ -329,7 +331,7 @@ fn run_tick(
         if !zombies.is_empty() {
             zombies.clear();
             if let Err(e) = app.emit(EVENT_ZOMBIES_UPDATED, Vec::<ZombieCandidate>::new()) {
-                eprintln!("[zombie_killer] emit clear failed: {e}");
+                tracing::warn!("[zombie_killer] emit clear failed: {e}");
             }
         }
         return;
@@ -356,7 +358,7 @@ fn run_tick(
         let is_kill = config.auto_kill;
         if is_kill {
             if let Err(e) = identified_kill_for_zombie(z, &config.never_kill) {
-                eprintln!("[zombie_killer] auto-kill failed for {}: {}", z.pid, e);
+                tracing::error!("[zombie_killer] auto-kill failed for {}: {}", z.pid, e);
                 // Leave it un-notified so we try again next tick.
                 continue;
             }
@@ -382,7 +384,7 @@ fn run_tick(
         *zombies = confirmed.clone();
     }
     if let Err(e) = app.emit(EVENT_ZOMBIES_UPDATED, &confirmed) {
-        eprintln!("[zombie_killer] emit update failed: {e}");
+        tracing::warn!("[zombie_killer] emit update failed: {e}");
     }
 }
 

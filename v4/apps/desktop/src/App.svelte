@@ -3,13 +3,11 @@
   import { get } from "svelte/store";
   import ProcessTable from "./components/ProcessTable.svelte";
   import ToastContainer from "./components/ToastContainer.svelte";
-  import SmartAlerts from "./components/SmartAlerts.svelte";
   import AppLayout from "./components/layout/AppLayout.svelte";
   import AppHeader from "./components/layout/AppHeader.svelte";
   import AppStatusBar from "./components/layout/AppStatusBar.svelte";
   import NavigationTabs from "./components/layout/NavigationTabs.svelte";
   import SystemDashboard from "./components/SystemDashboard.svelte";
-  import AIConfigPanel from "./components/layout/AIConfigPanel.svelte";
   import ProfileSettings from "./components/ProfileSettings.svelte";
 
   import { handleMarkdownLinkClick } from "./lib/externalLinks";
@@ -19,7 +17,6 @@
   import Button from "./components/Button.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import Skeleton from "./components/Skeleton.svelte";
-  import AIChat from "./components/AIChat.svelte";
   import ThemeSelector from "./components/ThemeSelector.svelte";
   import { totalFindings } from "./stores/security";
   import { initSecurityAlertListener } from "./stores/alerts";
@@ -39,6 +36,7 @@
     fetchMetrics,
     startPolling,
     stopPolling,
+    setWindowHidden,
     setPollingTarget,
     killSelected,
     killSingle,
@@ -69,6 +67,7 @@
     initPreferenceSubscriptions,
     increaseFontSize,
     decreaseFontSize,
+    setFontSize,
     moveColumnUp,
     moveColumnDown,
     MIN_IDLE_THRESHOLD,
@@ -118,7 +117,11 @@
   let securityReportViewPromise = $state<Promise<any> | null>(null);
   let helpCenterModalPromise = $state<Promise<any> | null>(null);
   let systemMetricModalPromise = $state<Promise<any> | null>(null);
-  // AIChat is now eagerly imported (no lazy loading needed for ~11KB component)
+  // AIChat loads lazily on first open (#144): its transitive markdown
+  // chunk (~91KB) stays out of the first-paint graph until then.
+  let aiChatPromise = $state<Promise<any> | null>(null);
+  let aiConfigPanelPromise = $state<Promise<any> | null>(null);
+  let smartAlertsPromise = $state<Promise<any> | null>(null);
   let networkMapPromise = $state<Promise<any> | null>(null);
   let cloudSyncPromise = $state<Promise<any> | null>(null);
   let automationsPromise = $state<Promise<any> | null>(null);
@@ -152,6 +155,18 @@
     systemMetricModalPromise ??= import("./components/SystemMetricModal.svelte");
   }
 
+
+  function loadAIConfigPanel() {
+    aiConfigPanelPromise ??= import("./components/layout/AIConfigPanel.svelte");
+  }
+
+  function loadAIChat() {
+    aiChatPromise ??= import("./components/AIChat.svelte");
+  }
+
+  function loadSmartAlerts() {
+    smartAlertsPromise ??= import("./components/SmartAlerts.svelte");
+  }
 
   function loadNetworkMap() {
     networkMapPromise ??= import("./components/NetworkMap.svelte");
@@ -257,6 +272,10 @@
   $effect(() => {
     if (activeTab === "browser") untrack(loadChromeTabManager);
     if (activeTab === "network") untrack(loadNetworkMap);
+    if (activeTab === "aichat") {
+      untrack(loadAIChat);
+      untrack(loadAIConfigPanel);
+    }
   });
   function onDividerMousedown(e: MouseEvent) {
     e.preventDefault();
@@ -507,6 +526,8 @@
   }
 
   onMount(() => {
+    // SmartAlerts (and its markdown chunk) loads after first paint (#144).
+    loadSmartAlerts();
     logger.debug("[APP] onMount started");
     let disposed = false;
     const unlistenFns: Array<() => void> = [];
@@ -529,16 +550,12 @@
     logger.debug(`[APP] Platform detected: ${platform}`);
     document.documentElement.setAttribute("data-platform", platform);
 
-    // Polling only runs while the window is visible. `null` until the first
+    // A hidden window pauses the timers but keeps evaluating alerts. `null` until the first
     // visibility event or the initial query answers.
     let windowVisible: boolean | null = null;
     const setWindowVisible = (visible: boolean) => {
       windowVisible = visible;
-      if (visible) {
-        startPolling($refreshInterval);
-      } else {
-        stopPolling();
-      }
+      setWindowHidden(!visible);
     };
     // A focused window is on screen even if no visibility event was emitted
     // (for example, macOS unhiding the app with Cmd+Tab).
@@ -562,7 +579,7 @@
       if (disposed) return;
       logger.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
-      if (windowVisible !== false) startPolling($refreshInterval);
+      startPolling($refreshInterval);
       preferencesReady = true;
       unsubPrefs = initPreferenceSubscriptions();
       // Restart polling when refreshInterval changes dynamically
@@ -571,7 +588,7 @@
         if (val !== lastInterval) {
           lastInterval = val;
           stopPolling();
-          if (windowVisible !== false) startPolling(val);
+          startPolling(val);
         }
       });
     });
@@ -841,6 +858,7 @@
       onopenhelp={openHelpCenter}
       ondecreasefont={decreaseFontSize}
       onincreasefont={increaseFontSize}
+      onsetfont={setFontSize}
     />
   {/snippet}
 
@@ -890,7 +908,7 @@
         </div>
       {/if}
       {#if activeTab === "processes"}
-        <div class="tab-pane">
+        <div class="tab-pane" id="nav-panel-processes" role="tabpanel" aria-labelledby="nav-tab-processes" tabindex="0">
           {#if $loading}
             <div class="loading-shell" role="status" aria-busy="true" aria-label={t("common.loadingAria")}>
               <div class="loading-toolbar-card">
@@ -922,7 +940,7 @@
       {/if}
 
       {#if activeTab === "network"}
-        <div class="tab-pane scrollable-pane">
+        <div class="tab-pane scrollable-pane" id="nav-panel-network" role="tabpanel" aria-labelledby="nav-tab-network" tabindex="0">
           {#if basicModeNetworkHint}
             <div class="mode-hint-card" role="note" style="border: 1px solid var(--border); border-radius: 16px; background: color-mix(in srgb, var(--bg-card, var(--bg-secondary)) 92%, white 2%); padding: 14px 16px; margin: 12px 16px; display: flex; flex-direction: column; gap: 6px;">
               <span class="mode-hint-label" style="color: var(--accent); text-transform: uppercase; font-size: calc(var(--base-font-size) * 0.75); font-weight: 800; letter-spacing: 0.5px;">{t("common.userView")}</span>
@@ -944,7 +962,7 @@
       {/if}
 
       {#if activeTab === "browser"}
-        <div class="tab-pane scrollable-pane">
+        <div class="tab-pane scrollable-pane" id="nav-panel-browser" role="tabpanel" aria-labelledby="nav-tab-browser" tabindex="0">
           {#if chromeTabManagerPromise}
             {#await chromeTabManagerPromise then ChromeTabManagerModule}
               <ChromeTabManagerModule.default filter={searchValue} />
@@ -960,17 +978,37 @@
       {/if}
 
       {#if activeTab === "aichat"}
-        <div class="tab-pane scrollable-pane aichat-pane" bind:this={aiChatHost}>
-          <AIConfigPanel 
-            isCollapsed={$aiConfigCollapsedStore} 
-            ontoggle={() => $aiConfigCollapsedStore = !$aiConfigCollapsedStore} 
-          />
-          <AIChat onopensettings={() => { closeAllModals(); showSettings = true; }} />
+        <div class="tab-pane scrollable-pane aichat-pane" id="nav-panel-aichat" role="tabpanel" aria-labelledby="nav-tab-aichat" tabindex="0" bind:this={aiChatHost}>
+          {#if aiConfigPanelPromise}
+            {#await aiConfigPanelPromise then AIConfigPanelModule}
+              <AIConfigPanelModule.default
+                isCollapsed={$aiConfigCollapsedStore}
+                ontoggle={() => $aiConfigCollapsedStore = !$aiConfigCollapsedStore}
+              />
+            {:catch}
+              <LazyLoadError onretry={() => retryLazy(() => (aiConfigPanelPromise = null), loadAIConfigPanel)} />
+            {/await}
+          {/if}
+          {#if aiChatPromise}
+            {#await aiChatPromise}
+              <div class="lazy-panel-fallback">
+                <Skeleton width="100%" height="100%" borderRadius="12px" />
+              </div>
+            {:then AIChatModule}
+              <AIChatModule.default onopensettings={() => { closeAllModals(); showSettings = true; }} />
+            {:catch}
+              <LazyLoadError onretry={() => retryLazy(() => (aiChatPromise = null), loadAIChat)} />
+            {/await}
+          {:else}
+            <div class="lazy-panel-fallback">
+              <Skeleton width="100%" height="100%" borderRadius="12px" />
+            </div>
+          {/if}
         </div>
       {/if}
 
       {#if activeTab === "settings"}
-        <div class="tab-pane scrollable-pane settings-pane">
+        <div class="tab-pane scrollable-pane settings-pane" id="nav-panel-settings" role="tabpanel" aria-labelledby="nav-tab-settings" tabindex="0">
           <div class="settings-pane-content">
             <ProfileSettings />
             <div class="settings-pane-actions">
@@ -1271,7 +1309,13 @@
 {/if}
 
 <ToastContainer />
-<SmartAlerts />
+{#if smartAlertsPromise}
+  {#await smartAlertsPromise then SmartAlertsModule}
+    <SmartAlertsModule.default />
+  {:catch}
+    <LazyLoadError onretry={() => retryLazy(() => (smartAlertsPromise = null), loadSmartAlerts)} />
+  {/await}
+{/if}
 
 {#if showAutomations}
   {#if automationsPromise}

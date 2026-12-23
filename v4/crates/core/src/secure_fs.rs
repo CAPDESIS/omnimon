@@ -30,6 +30,20 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Create `dir` (and parents) and always restrict the leaf to `0700` on
+/// Unix, including when it already existed with looser permissions (#149).
+/// Only for directories this app owns (the data dir and below), never for
+/// shared system paths.
+pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Open `path` for append, creating it `0600` on Unix and tightening an
 /// existing file to `0600`.
 pub fn open_private_append(path: &Path) -> io::Result<File> {
@@ -78,7 +92,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, path)?;
+        replace_file(&tmp, path)?;
         sync_dir(&dir);
         Ok(())
     })();
@@ -86,6 +100,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Rename `from` over `to`. Windows refuses the replacement for a moment while
+/// another thread, the desktop app or an antivirus holds the target open, so
+/// the attempt is repeated there for up to 200 ms.
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for _ in 0..20 {
+        match fs::rename(from, to) {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+    fs::rename(from, to)
 }
 
 fn sync_dir(dir: &Path) {
@@ -204,6 +235,22 @@ mod tests {
             0o600
         );
         assert_eq!(fs::read(&f).unwrap(), b"new-secret");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_tightens_preexisting_loose_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("ensure-private");
+        let sub = d.join("data");
+        fs::create_dir_all(&sub).unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&sub).unwrap();
+        assert_eq!(
+            fs::metadata(&sub).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         let _ = fs::remove_dir_all(&d);
     }
 

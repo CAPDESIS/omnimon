@@ -319,6 +319,7 @@
     "metricsUnavailable": "Metrics unavailable: {error}",
     "selectionCappedTitle": "Selection limited",
     "selectionCappedMessage": "{count} of {total} processes selected. Narrow the search to reach the rest.",
+    "selectionFullMessage": "Up to {max} processes can be terminated at once. Unselect one to add another.",
     "partialKillTitle": "Some processes could not be killed",
     "killErrorTitle": "Kill failed",
     "killMissingIdentity": "Cannot kill: process start time is unknown, so a recycled PID would be at risk."

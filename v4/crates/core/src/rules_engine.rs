@@ -210,9 +210,7 @@ pub fn upsert_rules_from_ai_json(payload_json: &str) -> Result<usize, String> {
         ));
     }
 
-    let mut guard = state()
-        .write()
-        .map_err(|_| "rules lock poisoned".to_string())?;
+    let mut guard = write_or_recover(state());
     guard.rules = payload.rules;
     Ok(guard.rules.len())
 }
@@ -226,11 +224,20 @@ pub fn replace_geoip_db_from_json(payload_json: &str) -> Result<usize, String> {
         .filter_map(ParsedGeoCidr::parse)
         .collect::<Vec<_>>();
 
-    let mut guard = state()
-        .write()
-        .map_err(|_| "rules lock poisoned".to_string())?;
+    let mut guard = write_or_recover(state());
     guard.geo_db = parsed;
     Ok(guard.geo_db.len())
+}
+
+/// Toma el write lock recuperando de poison, mismo idioma que el path de
+/// evaluación: un panic previo de otro hilo no debe denegar escrituras
+/// para siempre vía `Err("rules lock poisoned")` (#140).
+fn write_or_recover(lock: &RwLock<RulesState>) -> std::sync::RwLockWriteGuard<'_, RulesState> {
+    lock.write().unwrap_or_else(|poisoned| {
+        tracing::error!("[rules-engine] state lock poisoned on write; recovering");
+        lock.clear_poison();
+        poisoned.into_inner()
+    })
 }
 
 /// Clona las reglas recuperando el guard si el lock está envenenado
@@ -240,6 +247,7 @@ fn read_rules_cloned(lock: &RwLock<RulesState>) -> Vec<AlertRule> {
     lock.read()
         .unwrap_or_else(|poisoned| {
             tracing::error!("[rules-engine] state lock poisoned on read; recovering");
+            lock.clear_poison();
             poisoned.into_inner()
         })
         .rules
@@ -251,9 +259,7 @@ pub fn active_rules() -> Vec<AlertRule> {
 }
 
 pub fn remove_rule_by_id(id: &str) -> Result<bool, String> {
-    let mut guard = state()
-        .write()
-        .map_err(|_| "rules lock poisoned".to_string())?;
+    let mut guard = write_or_recover(state());
     let before = guard.rules.len();
     guard.rules.retain(|r| r.id != id);
     Ok(guard.rules.len() < before)
@@ -294,6 +300,7 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
     {
         let guard = state().read().unwrap_or_else(|poisoned| {
             tracing::error!("[rules-engine] state lock poisoned on read; recovering");
+            state().clear_poison();
             poisoned.into_inner()
         });
         let has_enabled_rule = guard.rules.iter().any(|r| r.enabled);
@@ -304,6 +311,7 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
 
     let mut guard = state().write().unwrap_or_else(|poisoned| {
         tracing::error!("[rules-engine] state lock poisoned on write; recovering");
+        state().clear_poison();
         poisoned.into_inner()
     });
 
@@ -327,6 +335,20 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
         .iter()
         .map(|r| (r.pid(), r))
         .collect::<HashMap<u32, &P>>();
+
+    // Parse each ProcessCidr destination once per call (#144): previously
+    // every (event x rule) pair re-parsed the CIDR string. The vector stays
+    // index-aligned with `rules`.
+    let parsed_cidrs: Vec<Option<ParsedCidr>> = rules
+        .iter()
+        .map(|rule| {
+            if matches!(rule.kind, RuleKind::ProcessCidr) {
+                rule.destination_cidr.as_deref().and_then(ParsedCidr::parse)
+            } else {
+                None
+            }
+        })
+        .collect();
     let needs_country = rules
         .iter()
         .any(|r| r.enabled && matches!(r.kind, RuleKind::ProcessCountry));
@@ -354,7 +376,7 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
             None
         };
 
-        for rule in rules.iter().filter(|r| r.enabled) {
+        for (rule_idx, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
             if !matches_process(rule, process_name) {
                 continue;
             }
@@ -378,10 +400,8 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
                     .as_ref()
                     .map(|ip| ip == &event.dst_ip)
                     .unwrap_or(false),
-                RuleKind::ProcessCidr => rule
-                    .destination_cidr
+                RuleKind::ProcessCidr => parsed_cidrs[rule_idx]
                     .as_ref()
-                    .and_then(|c| ParsedCidr::parse(c))
                     .map(|cidr| cidr.contains_ip_str(&event.dst_ip))
                     .unwrap_or(false),
                 RuleKind::ProcessPort => rule.destination_port == Some(event.dst_port),
@@ -539,6 +559,35 @@ mod tests {
         let rules = read_rules_cloned(&lock);
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].id, "poison-watch");
+    }
+
+    #[test]
+    fn write_or_recover_yields_usable_guard_after_poison() {
+        // #140: the write-side helper used by upsert/replace_geoip/remove
+        // must recover like the evaluation path instead of denying writes.
+        // Local lock on purpose: poisoning the global RULES_STATE would
+        // leak into peer tests that unwrap() it.
+        let lock = RwLock::new(RulesState {
+            rules: Vec::new(),
+            geo_db: Vec::new(),
+            last_matched: HashMap::new(),
+        });
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                let _guard = lock.write().unwrap();
+                panic!("poison the rules lock");
+            });
+            let _ = handle.join();
+        });
+        assert!(lock.write().is_err(), "precondición: lock envenenado");
+
+        let mut guard = write_or_recover(&lock);
+        guard
+            .last_matched
+            .insert("probe".to_string(), Instant::now());
+        drop(guard);
+        let guard = write_or_recover(&lock);
+        assert!(guard.last_matched.contains_key("probe"));
     }
 
     #[test]

@@ -15,7 +15,6 @@ base64 = "0.22"
 zeroize = "1"
 rand = "0.8"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 core = { path = "../core" }

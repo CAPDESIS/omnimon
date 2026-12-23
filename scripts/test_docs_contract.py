@@ -153,7 +153,12 @@ class DocumentationContracts(unittest.TestCase):
         self.assertNotIn("explicitly allowed LLM API domains", architecture)
         self.assertIn("connect-src 'self'", architecture)
         workflow = read(".github/workflows/omnimon-ci.yml")
-        self.assertIn("bunx playwright install --with-deps chromium", workflow)
+        # CI splits deps (always) from the cached browser download (#141);
+        # the local-dev instruction in e2e/README keeps --with-deps.
+        self.assertIn("bunx playwright install-deps chromium", workflow)
+        self.assertIn("bunx playwright install chromium", workflow)
+        self.assertIn("actions/cache@", workflow)
+        self.assertIn("steps.playwright-browsers.outputs.cache-hit != 'true'", workflow)
         self.assertIn("bun run test:e2e", workflow)
         e2e_readme = read("v4/apps/desktop/e2e/README.md")
         self.assertNotIn("are not installed automatically in CI", e2e_readme)

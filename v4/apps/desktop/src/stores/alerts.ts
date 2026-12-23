@@ -102,12 +102,14 @@ function evaluate(op: AlertRule["operator"], value: number, threshold: number): 
 export function evaluateAlerts(
   stats: SystemStats | null,
   processes: ProcessEntry[],
+  background = false,
 ): void {
   if (!stats) return;
   const rules = get(alertRules);
   
-  // Smart Health evaluation
-  evaluateSmartHealth(stats, processes);
+  // Smart Health calls the AI provider: do not spend credit on explanations
+  // nobody can see. The user's own rules below always run.
+  if (!background) evaluateSmartHealth(stats, processes);
 
   if (rules.length === 0) return;
 

@@ -211,10 +211,11 @@ export function handleMetricsUpdate(data: Metrics): void {
     // Feed time-series history & alert evaluation
     // System CPU from backend (sysinfo global_cpu_info, normalized 0-100%)
     pushMetrics(data.stats, data.stats.cpu_usage_pct ?? 0);
-    evaluateAlerts(data.stats, updated);
+    const background = isInBackground();
+    evaluateAlerts(data.stats, updated, background);
     // Throttle security analysis to avoid re-scanning every poll cycle
     const now = Date.now();
-    if (now - lastSecurityAnalysisTime >= SECURITY_ANALYSIS_INTERVAL_MS) {
+    if (!background && now - lastSecurityAnalysisTime >= SECURITY_ANALYSIS_INTERVAL_MS) {
       lastSecurityAnalysisTime = now;
       refreshSecurityAnalysis(updated);
     }
@@ -360,14 +361,27 @@ export async function killSingle(pid: number, name?: string): Promise<boolean> {
   }
 }
 
-/** Toggles the selection state of a process by PID. */
-export function toggleSelect(pid: number): void {
+/**
+ * Toggles the selection state of a process by PID. Returns whether the
+ * process ends up selected: at the batch limit a new one is refused, because
+ * the backend would reject the whole batch.
+ */
+export function toggleSelect(pid: number): boolean {
+  const current = get(selectedPids);
+  if (!current.has(pid) && current.size >= MAX_KILL_TARGETS) {
+    toast.info(
+      t("processes.selectionCappedTitle"),
+      t("processes.selectionFullMessage", { max: MAX_KILL_TARGETS }),
+    );
+    return false;
+  }
   selectedPids.update(($pids) => {
     const next = new Set($pids);
     if (next.has(pid)) next.delete(pid);
     else next.add(pid);
     return next;
   });
+  return !current.has(pid);
 }
 
 /** Selects all non-system processes currently visible in the filtered list. */
@@ -501,12 +515,41 @@ const pollingTargets = {
   network: false,
 };
 
+// While the window is out of sight only the tab and network timers pause
+// (#144). The metrics subscription stays: it is what evaluates the user's
+// alert rules, and those matter most when nobody is looking.
+let windowHidden = false;
+let visibilityListenerRegistered = false;
+
+function isInBackground(): boolean {
+  return windowHidden || (typeof document !== "undefined" && document.visibilityState === "hidden");
+}
+
+function syncTimers(): void {
+  if (!isPollingActive) return;
+  syncBrowserTabsPolling();
+  syncNetworkPolling();
+}
+
+/** Tells the store whether the native window is hidden (tray, minimized). */
+export function setWindowHidden(hidden: boolean): void {
+  if (windowHidden === hidden) return;
+  windowHidden = hidden;
+  syncTimers();
+}
+
+function ensureVisibilityListener(): void {
+  if (visibilityListenerRegistered || typeof document === "undefined") return;
+  document.addEventListener("visibilitychange", syncTimers);
+  visibilityListenerRegistered = true;
+}
+
 function syncBrowserTabsPolling(): void {
   if (tabIntervalId !== null) {
     clearInterval(tabIntervalId);
     tabIntervalId = null;
   }
-  if (!pollingTargets.browserTabs) return;
+  if (!pollingTargets.browserTabs || isInBackground()) return;
   fetchBrowserTabs();
   tabIntervalId = setInterval(fetchBrowserTabs, 10000);
 }
@@ -516,7 +559,7 @@ function syncNetworkPolling(): void {
     clearInterval(networkIntervalId);
     networkIntervalId = null;
   }
-  if (!pollingTargets.network) return;
+  if (!pollingTargets.network || isInBackground()) return;
   fetchNetworkConnections();
   networkIntervalId = setInterval(fetchNetworkConnections, pollingIntervalMs);
 }
@@ -534,6 +577,7 @@ export function startPolling(intervalMs = 3000): void {
   pollingIntervalMs = intervalMs > 0 ? intervalMs : get(refreshInterval);
   stopPolling();
   isPollingActive = true;
+  ensureVisibilityListener();
   const generation = listenGeneration;
   fetchMetrics();
   listen<Metrics>("metrics-update", (event: { payload: Metrics }) => {
@@ -584,6 +628,7 @@ export function stopPolling(): void {
 /** Reset all stores to initial state — test use only. */
 export function _resetForTest(): void {
   stopPolling();
+  windowHidden = false;
   processes.set([]);
   stats.set(null);
   browserTabs.set([]);

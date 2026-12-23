@@ -1,4 +1,4 @@
-> [!NOTE] Corte historico fechado (2026-10-26) - notas hasta v6.8.0; consulta README.md / CHANGELOG.md / GitHub Releases para el estado vigente (v6.8.1 publicado 2026-11-05).
+> [!NOTE] Corte historico fechado (2026-10-26) - notas hasta v6.8.0; consulta README.md / CHANGELOG.md / GitHub Releases para el estado vigente (v6.8.2 publicado 2026-11-30, @ a06daa08; v6.8.1 el 2026-11-05).
 
 # OmniMon v6.8.0 Release Notes
 
@@ -90,7 +90,7 @@ New Rust lints (`unnecessary_sort_by` and `collapsible_match`) promoted to hard 
 brew tap chochy2001/omnimon && brew install --cask omnimon
 
 # Linux
-curl -fsSL https://raw.githubusercontent.com/chochy2001/omnimon/main/scripts/install-web.sh | bash
+curl -fsSL https://raw.githubusercontent.com/CAPDESIS/omnimon/main/scripts/install-web.sh | bash
 
 # Windows — download .msi from GitHub Releases
 ```

@@ -120,6 +120,12 @@ class WorkflowGraphTests(unittest.TestCase):
         first = next(s for s in self.jobs["rename-assets"]["steps"] if "run" in s)
         self.assertIn("assert-draft", first["run"])
 
+    def test_release_build_does_not_use_a_cached_bun(self) -> None:
+        # The signed build downloads its toolchain instead of trusting a cache
+        # that any earlier run on main could have written.
+        step = next(s for s in self.jobs["release"]["steps"] if "setup-bun" in str(s.get("uses", "")))
+        self.assertIs(step["with"].get("no-cache"), True)
+
     def test_release_waits_for_the_test_job(self) -> None:
         self.assertIn("test", self.needs("release"))
 
@@ -744,6 +750,120 @@ class InstallerChecksumTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("Checksum OK", result.stdout)
                 self.assertIn("Error:", result.stderr)
+
+
+class InstallerEndToEndTests(unittest.TestCase):
+    """Runs the whole install-web.sh with stubbed system commands (#141).
+
+    PATH holds only the listed tools, so jq can really be absent.
+    """
+
+    TOOLS = ("bash", "awk", "cat", "cp", "grep", "head", "mktemp", "rm", "sed", "tr")
+    LINUX = ["OmniMon-6.8.2-Linux.deb.sig.json", "OmniMon-6.8.2-Linux.deb"]
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="omnimon-installer-"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        for tool in self.TOOLS:
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.stub("sha256sum", f'"{shutil.which("openssl")}" dgst -sha256 -r "$1"')
+        self.stub("sudo", '"$@"')
+        self.stub("curl", """
+out=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac; shift; done
+case "$url" in
+  */releases/latest) cat "$FIX/release.json" ;;
+  */SHA256SUMS.txt) cp "$FIX/sums" "$out" ;;
+  *) printf payload > "$out" ;;
+esac""")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def stub(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text("#!/bin/bash\n" + body + "\n")
+        path.chmod(0o755)
+
+    def install(self, assets: list[str], *args: str, system: str = "Linux", arch: str = "x86_64",
+                jq: bool = True, release: str | None = None, digest: str | None = None
+                ) -> subprocess.CompletedProcess:
+        self.stub("uname", f'[ "$1" = -s ] && echo {system} || echo {arch}')
+        (self.bin / "jq").unlink(missing_ok=True)
+        if jq:
+            (self.bin / "jq").symlink_to(shutil.which("jq"))
+        base = "https://github.com/CAPDESIS/omnimon/releases/download/v6.8.2/"
+        body = {
+            "tag_name": "v6.8.2",
+            "assets": [{"browser_download_url": base + n} for n in assets + ["SHA256SUMS.txt"]],
+        }
+        (self.tmp / "release.json").write_text(release if release is not None else json.dumps(body))
+        digest = digest or hashlib.sha256(b"payload").hexdigest()
+        (self.tmp / "sums").write_text(
+            "".join(f"{digest}  {n}\n" for n in assets if not n.endswith(".sig.json"))
+        )
+        env = {"PATH": str(self.bin), "HOME": str(self.tmp), "TMPDIR": str(self.tmp),
+               "FIX": str(self.tmp), "LOG": str(self.tmp / "log")}
+        return subprocess.run(
+            ["bash", str(ROOT / "scripts" / "install-web.sh"), *args],
+            capture_output=True, text=True, env=env,
+        )
+
+    def test_picks_the_installer_and_never_its_signature(self) -> None:
+        cases = (
+            ("Linux", "x86_64", self.LINUX, "OmniMon-6.8.2-Linux.deb"),
+            ("Darwin", "arm64", ["x-Apple-Silicon.dmg.sig.json", "x-x86_64.dmg", "x-Apple-Silicon.dmg"],
+             "x-Apple-Silicon.dmg"),
+            ("Darwin", "x86_64", ["x-Apple-Silicon.dmg", "x-x86_64.dmg"], "x-x86_64.dmg"),
+            ("Darwin", "arm64", ["x-Universal.dmg.sig.json", "x-Universal.dmg"], "x-Universal.dmg"),
+        )
+        for system, arch, assets, expected in cases:
+            for jq in (True, False):
+                with self.subTest(system=system, arch=arch, jq=jq):
+                    result = self.install(assets, "--dry-run", system=system, arch=arch, jq=jq)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"Checksum OK: {expected}\n", re.sub(r"\x1b\[[0-9;]*m", "", result.stdout))
+
+    def test_hash_is_still_checked_without_jq(self) -> None:
+        for jq in (True, False):
+            with self.subTest(jq=jq):
+                result = self.install(self.LINUX, "--dry-run", jq=jq, digest="0" * 64)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("SHA256 mismatch", result.stderr)
+
+    def test_unreadable_release_info_fails_with_a_message(self) -> None:
+        for release in ("not json", "{}"):
+            for jq in (True, False):
+                with self.subTest(release=release, jq=jq):
+                    result = self.install([], "--dry-run", jq=jq, release=release)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Could not parse release tag", result.stderr)
+
+    def test_deb_is_retried_after_dependencies_and_failure_is_reported(self) -> None:
+        self.stub("apt-get", "exit 0")
+        self.stub("dpkg", 'echo x >> "$LOG"; [ "$(grep -c x "$LOG")" -ge 2 ]')
+        result = self.install(self.LINUX)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.stub("dpkg", "exit 1")
+        result = self.install(self.LINUX)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Error:", result.stderr)
+        self.assertNotIn("installed successfully", result.stdout)
+
+    def test_windows_runs_msiexec_before_the_download_is_removed(self) -> None:
+        # MSYS rewrites a bare /i or /c into a drive path, and a detached
+        # installer would outlive the temporary directory.
+        self.stub("cygpath", 'echo "WIN:$2"')
+        self.stub("cmd.exe", 'echo "cmd $*" >> "$LOG"')
+        self.stub("msiexec", 'echo "$MSYS2_ARG_CONV_EXCL $1 $2" >> "$LOG"; [ -f "${2#WIN:}" ]')
+        result = self.install(["OmniMon-6.8.2-Windows.msi"], system="MINGW64_NT-10.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex((self.tmp / "log").read_text(), r"^\* /i WIN:.*OmniMon-6\.8\.2-Windows\.msi\n$")
+        self.stub("msiexec", "exit 66")
+        result = self.install(["OmniMon-6.8.2-Windows.msi"], system="MINGW64_NT-10.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Complete!", result.stdout)
 
 
 @unittest.skipIf(yaml is None, "PyYAML is required to extract the manifest generator")

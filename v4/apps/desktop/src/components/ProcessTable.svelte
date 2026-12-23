@@ -378,7 +378,11 @@
     }
     if (event.key === " ") {
       event.preventDefault();
-      handleRowClick(proc);
+      // System rows are focusable (inspection via Enter) but must not be
+      // selectable from the keyboard, same rule as the disabled checkbox.
+      if (!proc.is_system) {
+        handleRowClick(proc);
+      }
     }
   }
 
@@ -463,7 +467,8 @@
     onclick={() => handleRowClick(proc)}
     ondblclick={() => handleRowDblClick(proc)}
     onkeydown={(event: KeyboardEvent) => handleRowKeydown(event, proc)}
-    tabindex={proc.is_system ? -1 : 0}
+    tabindex="0"
+    aria-disabled={proc.is_system || undefined}
   >
     <td class="col-check">
       <input
@@ -471,7 +476,12 @@
         checked={$selectedPids.has(proc.pid)}
         disabled={proc.is_system}
         aria-label={t("table.selectProcess", { name: proc.name })}
-        onclick={(e: MouseEvent) => { e.stopPropagation(); toggleSelect(proc.pid); }}
+        onclick={(e: MouseEvent) => {
+          e.stopPropagation();
+          // A refused selection leaves the store untouched, so undo the
+          // browser's own check mark.
+          if (!toggleSelect(proc.pid)) (e.currentTarget as HTMLInputElement).checked = false;
+        }}
       />
     </td>
     {#each orderedVisibleCols as key (key)}

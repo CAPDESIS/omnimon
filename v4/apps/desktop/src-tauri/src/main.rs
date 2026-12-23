@@ -1,8 +1,6 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tracing_subscriber::EnvFilter;
-
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -15,22 +13,18 @@ fn default_directive() -> &'static str {
     }
 }
 
-/// Builds the log filter, honouring `RUST_LOG` (e.g. `RUST_LOG=warn`) and
-/// falling back to the build-profile default when unset or invalid.
-fn build_filter(rust_log: Option<&str>) -> EnvFilter {
-    match rust_log {
-        Some(spec) if !spec.trim().is_empty() => {
-            EnvFilter::try_new(spec).unwrap_or_else(|_| EnvFilter::new(default_directive()))
-        }
-        _ => EnvFilter::new(default_directive()),
-    }
-}
-
 fn main() {
-    let rust_log = std::env::var("RUST_LOG").ok();
-    tracing_subscriber::fmt()
-        .with_env_filter(build_filter(rust_log.as_deref()))
-        .init();
+    // Shared initializer (#142): RUST_LOG EnvFilter + rotating file layer;
+    // the profile default directive below is unchanged.
+    // The override goes first: the log lives in the app's own data directory.
+    let dropped_override = macmon_desktop_lib::drop_data_dir_override();
+    macmon_core::logging::init_tracing(default_directive());
+    if dropped_override {
+        tracing::warn!(
+            "{} only applies to the CLI and the TUI; ignoring it",
+            macmon_core::settings::DATA_DIR_ENV
+        );
+    }
 
     macmon_desktop_lib::run()
 }
@@ -41,12 +35,22 @@ mod tests {
 
     #[test]
     fn rust_log_overrides_default_level() {
-        assert_eq!(build_filter(Some("warn")).to_string(), "warn");
+        // Filter construction lives in core::logging since #142.
+        assert_eq!(
+            macmon_core::logging::build_filter(Some("warn"), default_directive()).to_string(),
+            "warn"
+        );
     }
 
     #[test]
     fn unset_or_invalid_rust_log_falls_back_to_default() {
-        assert_eq!(build_filter(None).to_string(), default_directive());
-        assert_eq!(build_filter(Some("  ")).to_string(), default_directive());
+        assert_eq!(
+            macmon_core::logging::build_filter(None, default_directive()).to_string(),
+            default_directive()
+        );
+        assert_eq!(
+            macmon_core::logging::build_filter(Some("  "), default_directive()).to_string(),
+            default_directive()
+        );
     }
 }
