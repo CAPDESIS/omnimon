@@ -141,6 +141,13 @@ fn state_handle() -> Arc<RwLock<SystemState>> {
 /// Static backend label used when no network engine data is available yet.
 const BACKEND_UNKNOWN: &str = "Unknown";
 
+/// MB de swap en uso: el snapshot nativo manda cuando existe; sin él
+/// (Windows/Linux siempre, o fallo FFI en macOS) se lee de sysinfo
+/// (`used_swap`, en bytes). Antes el fallback era 0 constante (#315).
+fn swap_used_mb_from(native_mb: Option<u64>, sysinfo_used_swap_bytes: u64) -> u64 {
+    native_mb.unwrap_or(sysinfo_used_swap_bytes / (1024 * 1024))
+}
+
 /// Collects system metrics into the provided buffer, avoiding fresh Vec/HashMap allocations.
 ///
 /// `buf.process_info` is cleared and refilled in-place so its heap capacity
@@ -183,7 +190,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
     let free_memory_bytes = native.map(|m| m.free_memory_bytes).unwrap_or(fallback_free);
     let used_memory_bytes = native.map(|m| m.used_memory_bytes).unwrap_or(fallback_used);
     let free_percent = native.map(|m| m.free_percent).unwrap_or(fallback_free_pct);
-    let swap_used_mb = native.map(|m| m.swap_used_mb).unwrap_or(0);
+    let swap_used_mb = swap_used_mb_from(native.map(|m| m.swap_used_mb), system.used_swap());
     let cpu_usage_percent = system.global_cpu_info().cpu_usage();
     let updated_at_unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -552,6 +559,19 @@ pub fn get_filtered_connections(
 mod tests {
     use super::*;
     use sysinfo::System;
+
+    #[test]
+    fn swap_used_mb_from_falls_back_to_sysinfo_without_native() {
+        // Windows/Linux: native siempre None → debe leer sysinfo (#315).
+        assert_eq!(swap_used_mb_from(None, 5 * 1024 * 1024), 5);
+        assert_eq!(swap_used_mb_from(None, 0), 0);
+    }
+
+    #[test]
+    fn swap_used_mb_from_prefers_native_when_present() {
+        assert_eq!(swap_used_mb_from(Some(7), 5 * 1024 * 1024), 7);
+        assert_eq!(swap_used_mb_from(Some(0), 5 * 1024 * 1024), 0);
+    }
 
     #[test]
     fn write_recovering_survives_poisoned_lock() {
