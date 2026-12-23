@@ -26,7 +26,7 @@ Guía completa para instalar todas las herramientas necesarias en **Windows**, *
 **Verificar:**
 ```powershell
 node --version
-npm --version
+bun --version
 ```
 
 **Instalar si falta:**
@@ -139,7 +139,7 @@ Si no tienes Homebrew:
 **Verificar:**
 ```bash
 node --version
-npm --version
+bun --version
 ```
 
 **Instalar:**
@@ -255,7 +255,7 @@ sudo pacman -S --needed \
 **Verificar:**
 ```bash
 node --version
-npm --version
+bun --version
 ```
 
 **Instalar (vía NodeSource):**
@@ -331,8 +331,6 @@ echo ""
 echo -n "Node.js: "
 node --version 2>/dev/null || echo "NO INSTALADO"
 
-echo -n "npm: "
-npm --version 2>/dev/null || echo "NO INSTALADO"
 
 echo -n "Rust/Cargo: "
 cargo --version 2>/dev/null || echo "NO INSTALADO (CRÍTICO)"
@@ -352,7 +350,6 @@ echo "=== Fin de verificación ==="
 Write-Host "=== Verificacion de Prerequisitos ===" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "Node.js: " -NoNewline; try { node --version } catch { Write-Host "NO INSTALADO" -ForegroundColor Red }
-Write-Host "npm: " -NoNewline; try { npm --version } catch { Write-Host "NO INSTALADO" -ForegroundColor Red }
 Write-Host "Cargo: " -NoNewline; try { cargo --version } catch { Write-Host "NO INSTALADO (CRITICO)" -ForegroundColor Red }
 Write-Host "rustc: " -NoNewline; try { rustc --version } catch { Write-Host "NO INSTALADO (CRITICO)" -ForegroundColor Red }
 Write-Host "Bun: " -NoNewline; try { bun --version } catch { Write-Host "No instalado (recomendado)" -ForegroundColor Yellow }
@@ -375,15 +372,15 @@ cd omnimon/v4
 ### macOS / Linux
 ```bash
 cd omnimon/v4
-./setup-dev.sh   # Solo la primera vez (instala deps de npm)
+./setup-dev.sh   # Solo la primera vez (instala deps con Bun)
 make dev
 ```
 
 **Alternativa universal:**
 ```bash
 cd omnimon/v4/apps/desktop
-bun install          # o npm install
-bun run tauri dev    # o npx tauri dev
+bun install
+bun run tauri dev
 ```
 
 ---

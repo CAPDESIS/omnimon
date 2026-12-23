@@ -139,9 +139,11 @@ Troubleshooting detallado: [EJECUTAR_DEV.md](./EJECUTAR_DEV.md#troubleshooting)
 cd omnimon/v4
 
 make dev                                    # Modo desarrollo full-stack
-bun run test                                # Tests unitarios frontend
 cargo test --workspace                      # Tests Rust
 cargo check --workspace                     # Type check Rust
+
+cd apps/desktop
+bun run test                                # Tests unitarios frontend
 bun run tauri build -- --debug --no-bundle  # Validación rápida full-stack
 ```
 

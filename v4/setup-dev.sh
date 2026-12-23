@@ -32,15 +32,10 @@ fi
 echo -n "[3/4] Bun: "
 if command -v bun &> /dev/null; then
     echo "$(bun --version)"
-    PKG_MGR="bun"
 else
-    echo "No instalado (usando npm como alternativa)"
-    if command -v npm &> /dev/null; then
-        PKG_MGR="npm"
-    else
-        echo "  -> Error: ni bun ni npm están disponibles"
-        ERRORS=$((ERRORS + 1))
-    fi
+    echo "NO INSTALADO"
+    echo "  -> Instala Bun: curl -fsSL https://bun.sh/install | bash"
+    ERRORS=$((ERRORS + 1))
 fi
 
 # 4. Platform-specific dependencies
@@ -85,7 +80,7 @@ echo "Instalando dependencias del frontend..."
 if [ -d "apps/desktop" ]; then
     cd apps/desktop
     if [ -f "package.json" ]; then
-        $PKG_MGR install
+        bun install --frozen-lockfile
     else
         echo "Advertencia: package.json no encontrado en apps/desktop"
     fi

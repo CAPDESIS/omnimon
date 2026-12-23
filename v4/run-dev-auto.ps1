@@ -7,7 +7,7 @@ Write-Host "===================================" -ForegroundColor Cyan
 Write-Host ""
 
 # Cambiar al directorio de la app
-$appDir = "C:\Users\ohcho\Documents\Apps\omnimon\v4\apps\desktop"
+$appDir = Join-Path $PSScriptRoot "apps\desktop"
 Set-Location $appDir
 
 Write-Host "[1/5] Auto-detectando herramientas..." -ForegroundColor Yellow
@@ -54,11 +54,11 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Write-Host "Por favor ejecuta CUALQUIERA de estas opciones:" -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  OPCION A) Abre 'Developer PowerShell for VS' y ejecuta:" -ForegroundColor Cyan
-    Write-Host "    cd C:\Users\ohcho\Documents\Apps\omnimon\v4" -ForegroundColor White
+    Write-Host "    cd $PSScriptRoot" -ForegroundColor White
     Write-Host "    .\run-dev.ps1" -ForegroundColor White
     Write-Host ""
     Write-Host "  OPCION B) Abre PowerShell normal y ejecuta:" -ForegroundColor Cyan
-    Write-Host "    cd C:\Users\ohcho\Documents\Apps\omnimon\v4\apps\desktop\src-tauri" -ForegroundColor White
+    Write-Host "    cd $PSScriptRoot\apps\desktop\src-tauri" -ForegroundColor White
     Write-Host "    cargo run" -ForegroundColor White
     Write-Host ""
     Write-Host "  OPCION C) Busca donde esta instalado Rust y agregalo al PATH" -ForegroundColor Cyan
@@ -67,21 +67,22 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-# Verificar que node este disponible
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Host "ERROR: Node.js no esta instalado o no esta en el PATH" -ForegroundColor Red
+# Verificar que bun este disponible (package manager del repo; se agrego al PATH arriba si esta en ~/.bun/bin)
+if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
+    Write-Host "ERROR: Bun no esta instalado o no esta en el PATH" -ForegroundColor Red
+    Write-Host "Instálalo desde https://bun.sh/ y reinicia PowerShell" -ForegroundColor Yellow
     pause
     exit 1
 }
 
 Write-Host "  [OK] Cargo: $(cargo --version)" -ForegroundColor Green
-Write-Host "  [OK] Node: $(node --version)" -ForegroundColor Green
+Write-Host "  [OK] Bun: $(bun --version)" -ForegroundColor Green
 Write-Host ""
 
 # Instalar dependencias si no existen
 if (-not (Test-Path "node_modules")) {
-    Write-Host "[2/5] Instalando dependencias de npm..." -ForegroundColor Yellow
-    npm install
+    Write-Host "[2/5] Instalando dependencias con Bun..." -ForegroundColor Yellow
+    bun install --frozen-lockfile
     if ($LASTEXITCODE -ne 0) {
         Write-Host "ERROR: Fallo la instalacion de dependencias" -ForegroundColor Red
         pause
@@ -96,13 +97,10 @@ Write-Host "[3/5] Verificando Tauri CLI..." -ForegroundColor Yellow
 
 # Verificar que @tauri-apps/cli este instalado
 if (-not (Test-Path "node_modules\@tauri-apps\cli")) {
-    Write-Host "  Instalando @tauri-apps/cli..." -ForegroundColor Yellow
-    npm install --save-dev @tauri-apps/cli@2
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: Fallo la instalacion de Tauri CLI" -ForegroundColor Red
-        pause
-        exit 1
-    }
+    Write-Host "ERROR: @tauri-apps/cli no esta instalado (es devDependency del repo)" -ForegroundColor Red
+    Write-Host "Ejecuta 'bun install --frozen-lockfile' en apps/desktop y reintenta" -ForegroundColor Yellow
+    pause
+    exit 1
 }
 
 Write-Host "  [OK] Tauri CLI instalado" -ForegroundColor Green
@@ -115,7 +113,7 @@ try {
     $bunVersion = bun --version 2>&1
     Write-Host "  [OK] Bun: $bunVersion" -ForegroundColor Green
 } catch {
-    Write-Host "  [!] Bun no encontrado - usando npm como fallback" -ForegroundColor DarkYellow
+    Write-Host "  [!] Bun no encontrado tras la verificacion inicial" -ForegroundColor DarkYellow
 }
 
 Write-Host ""
@@ -138,7 +136,7 @@ Write-Host "----------------------------------------" -ForegroundColor DarkGray
 Write-Host ""
 
 # Ejecutar tauri dev - esto abre la APP DE ESCRITORIO completa
-npx tauri dev
+bun run tauri dev
 
 # Si llegamos aqui, la app se cerro
 Write-Host ""
