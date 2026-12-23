@@ -107,6 +107,9 @@ describe("localizeBackendError", () => {
       "Process PID 777 not found (may have already exited)",
     );
     expect(localizeBackendError("process not found")).toBe("The process was not found.");
+    expect(localizeBackendError("error_cdp_timeout")).toBe(
+      "The browser did not answer in time. Check whether the tab changed before trying again.",
+    );
     expect(localizeBackendError("tool_process_explanation_unavailable")).toBe(
       "Process explanation unavailable.",
     );

@@ -673,7 +673,7 @@ describe("polling", () => {
     vi.clearAllMocks();
     mockInvoke.mockImplementation((cmd: string) => {
       if (cmd === "get_browser_tabs") return Promise.resolve([]);
-      if (cmd === "get_network_data") return Promise.resolve({ top_processes: [], recent_connections: [], net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0, capture_backend: "test", dpi_active: false });
+      if (cmd === "get_network_data") return Promise.resolve({ top_processes: [], recent_connections: [], net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0, capture_backend: "test", dpi_active: false, privileged_path_available: false });
       return Promise.resolve({
         processes: [],
         stats: { cpu_usage_pct: 25, ram_total_gb: 16, ram_used_pct: 0, swap_used_mb: 0, total_processes: 0, net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0 },

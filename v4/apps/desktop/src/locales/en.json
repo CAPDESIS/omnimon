@@ -520,8 +520,8 @@
     "enableAlerts": "Enable download alerts",
     "heavyDownloaders": "{count} process(es) consuming high bandwidth (e.g. {name}).",
     "captureBackendUnknown": "Unknown backend",
-    "captureNeedsBpf": "Packet capture needs BPF permissions (ChmodBPF or a privileged helper) — showing fallback data",
-    "captureBackendUnavailable": "eBPF capture unavailable (BPF object not bundled) — showing fallback data",
+    "captureNeedsBpf": "Packet capture needs BPF permissions (ChmodBPF or sudo): showing fallback data",
+    "captureBackendUnavailable": "eBPF capture unavailable (needs a BPF object, not bundled, and CAP_BPF/CAP_PERFMON): showing fallback data",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",
@@ -968,6 +968,7 @@
     "invalidTabId": "Invalid tab identifier.",
     "invalidTabInput": "Invalid tab input.",
     "cdpNotLocalhost": "CDP connection must be on localhost.",
+    "cdpTimeout": "The browser did not answer in time. Check whether the tab changed before trying again.",
     "firefoxNotSupported": "Firefox tab management is not supported on this platform."
   },
   "insights": {

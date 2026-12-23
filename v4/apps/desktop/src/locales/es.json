@@ -519,9 +519,9 @@
     "mapReady": "Topología lista",
     "enableAlerts": "Activar alertas de descarga",
     "heavyDownloaders": "{count} proceso(s) consumiendo mucho ancho de banda (ej. {name}).",
-    "captureNeedsBpf": "La captura de paquetes requiere permisos BPF (ChmodBPF o un helper privilegiado): mostrando datos alternativos",
+    "captureNeedsBpf": "La captura de paquetes requiere permisos BPF (ChmodBPF o sudo): mostrando datos alternativos",
     "captureBackendUnknown": "Motor desconocido",
-    "captureBackendUnavailable": "Captura eBPF no disponible (objeto BPF no incluido): mostrando datos alternativos",
+    "captureBackendUnavailable": "Captura eBPF no disponible (requiere un objeto BPF, no incluido, y CAP_BPF/CAP_PERFMON): mostrando datos alternativos",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",
@@ -968,6 +968,7 @@
     "invalidTabId": "Identificador de pestaña inválido.",
     "invalidTabInput": "Entrada de pestaña inválida.",
     "cdpNotLocalhost": "La conexión CDP debe ser en localhost.",
+    "cdpTimeout": "El navegador no respondió a tiempo. Comprueba si la pestaña cambió antes de reintentar.",
     "firefoxNotSupported": "La gestión de pestañas de Firefox no está soportada en esta plataforma."
   },
   "insights": {

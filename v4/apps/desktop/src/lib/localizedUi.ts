@@ -70,7 +70,7 @@ export function captureNeedsPrivilegeHint(
 /**
  * True when the backend reports eBPF but deep packet inspection is not
  * active (#201): the Linux collector could not load its BPF object (none
- * is bundled yet) and fell back, so the UI must say capture is
+ * is bundled yet, or capabilities are missing) and fell back, so the UI must say capture is
  * unavailable instead of presenting the eBPF label as live.
  */
 export function captureBackendUnavailableHint(
@@ -175,6 +175,7 @@ export function localizeBackendError(message: string): string {
   if (/^error_unknown_browser:/i.test(trimmed) || /Unknown browser/i.test(trimmed)) return t("errors.unknownBrowser");
   if (trimmed === "error_invalid_tab_id") return t("errors.invalidTabId");
   if (trimmed === "error_cdp_not_localhost") return t("errors.cdpNotLocalhost");
+  if (trimmed === "error_cdp_timeout") return t("errors.cdpTimeout");
   if (trimmed === "error_firefox_not_supported") return t("errors.firefoxNotSupported");
   if (/^error_tab_id_/i.test(trimmed) || /^error_tab_url_/i.test(trimmed)) return t("errors.invalidTabInput");
   if (/Unknown AI provider/i.test(trimmed)) return t("errors.unknownAiProvider");
