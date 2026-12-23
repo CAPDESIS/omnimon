@@ -733,18 +733,34 @@ mod tests {
     #[test]
     #[ignore = "manual: touches the real OS keyring"]
     fn keyring_roundtrip_real() {
-        let previous = get_cloud_key().ok();
-        let probe = "cn_live_roundtrip_probe_key_163";
-        save_cloud_key(probe).expect("save to OS keyring");
-        assert_eq!(get_cloud_key().expect("get from OS keyring"), probe);
-        match &previous {
-            Some(prev) => save_cloud_key(prev).expect("restore previous key"),
-            None => {
-                if let Ok(entry) = keyring::Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT) {
-                    let _ = entry.delete_credential();
+        /// Puts the user's key back on drop, so a failing assert cannot
+        /// leave the probe in its place.
+        struct RestoreKey(Option<String>);
+        impl Drop for RestoreKey {
+            fn drop(&mut self) {
+                let restored = match &self.0 {
+                    Some(key) => save_cloud_key(key),
+                    None => Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT)
+                        .and_then(|entry| entry.delete_credential())
+                        .map_err(|e| e.to_string()),
+                };
+                if let Err(e) = restored {
+                    eprintln!("could not restore the previous cloud key: {e}");
                 }
             }
         }
+
+        // A locked keyring is not an empty one: overwriting it would lose
+        // the key that could not be read.
+        let previous = match cloud_key_status() {
+            CloudKeyStatus::Present => Some(get_cloud_key().expect("read existing key")),
+            CloudKeyStatus::Missing => None,
+            CloudKeyStatus::Unavailable => panic!("OS keyring unavailable; nothing was changed"),
+        };
+        let _restore = RestoreKey(previous);
+        let probe = "cn_live_roundtrip_probe_key_163";
+        save_cloud_key(probe).expect("save to OS keyring");
+        assert!(get_cloud_key().expect("get from OS keyring") == probe);
     }
 
     #[tokio::test]
