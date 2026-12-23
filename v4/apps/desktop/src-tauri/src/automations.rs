@@ -1038,7 +1038,11 @@ pub fn start_engine(app: AppHandle) {
             let interval_secs = macmon_core::settings::read_settings()
                 .automation_interval_secs
                 .unwrap_or(DEFAULT_AUTOMATION_INTERVAL_SECS);
-            std::thread::sleep(Duration::from_secs(interval_secs));
+            // Cooperative shutdown (RunEvent::Exit): stop instead of
+            // sleeping through the configured interval.
+            if macmon_core::shutdown::sleep_interruptible(Duration::from_secs(interval_secs)) {
+                break;
+            }
             let rules = read_lock_or_recover(&get_rules()).clone();
             if rules.is_empty() {
                 engine_state.violations.clear();

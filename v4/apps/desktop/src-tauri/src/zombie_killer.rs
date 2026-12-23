@@ -299,7 +299,9 @@ pub fn start_engine(app: AppHandle) {
         let mut notified: HashSet<ProcessKey> = HashSet::new();
 
         loop {
-            std::thread::sleep(Duration::from_secs(TICK_INTERVAL_SECS));
+            if macmon_core::shutdown::sleep_interruptible(Duration::from_secs(TICK_INTERVAL_SECS)) {
+                break;
+            }
 
             // Run the tick body under catch_unwind. If rules evaluation, a kill,
             // or a store write panics, we log and skip this cycle instead of

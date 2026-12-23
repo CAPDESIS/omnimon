@@ -1011,7 +1011,9 @@ pub fn start_engine(app: AppHandle) -> Result<(), String> {
     let worker = Arc::clone(&engine);
     std::thread::spawn(move || loop {
         worker.poll_once();
-        std::thread::sleep(Duration::from_secs(PLUGIN_LOOP_SECS));
+        if macmon_core::shutdown::sleep_interruptible(Duration::from_secs(PLUGIN_LOOP_SECS)) {
+            break;
+        }
     });
     Ok(())
 }

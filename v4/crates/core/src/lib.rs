@@ -19,6 +19,7 @@ pub mod rules_engine;
 pub mod secure_fs;
 pub mod security;
 pub mod settings;
+pub mod shutdown;
 pub mod telemetry;
 pub mod watcher;
 #[cfg(target_os = "windows")]
