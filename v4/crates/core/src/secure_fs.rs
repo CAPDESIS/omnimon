@@ -190,6 +190,23 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_tightens_preexisting_loose_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("tighten");
+        let f = d.join("report.enc");
+        fs::write(&f, b"old").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic(&f, b"new-secret").unwrap();
+        assert_eq!(
+            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(&f).unwrap(), b"new-secret");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn quarantine_preserves_corrupt_bytes() {
         let d = tmpdir("corrupt");

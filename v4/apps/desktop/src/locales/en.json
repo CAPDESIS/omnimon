@@ -756,7 +756,8 @@
     "rulesAppliedTitle": "Rules Applied",
     "rulesErrorTitle": "Rules Error",
     "dismiss": "Dismiss",
-    "linkOpenFailedTitle": "Could not open link"
+    "linkOpenFailedTitle": "Could not open link",
+    "preferencesLoadFailedTitle": "Could not load saved preferences"
   },
   "cdpHelp": {
     "automationTitle": "Browser tabs need permission",

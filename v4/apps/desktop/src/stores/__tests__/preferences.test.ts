@@ -91,6 +91,23 @@ beforeEach(() => {
   customTheme.set(null);
 });
 
+describe("loadPreferences store failure reporting (#149)", () => {
+  it("shows one error toast and keeps defaults when the store fails to load", async () => {
+    vi.resetModules();
+    mockLoad.mockRejectedValueOnce(new Error("corrupt preferences.json"));
+    const fresh = await import("../preferences");
+    const freshToasts = await import("../toasts");
+    freshToasts._resetToasts();
+    mockLoad.mockRejectedValueOnce(new Error("corrupt preferences.json"));
+    await fresh.loadPreferences();
+    await fresh.loadPreferences();
+    const items = freshToasts.toasts ? (await import("svelte/store")).get(freshToasts.toasts) : [];
+    const errors = items.filter((i: { level: string }) => i.level === "error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0].title).toBe("Could not load saved preferences");
+  });
+});
+
 describe("loadPreferences", () => {
   it("loads saved font size", async () => {
     mockStore.get.mockImplementation((key: string) => {

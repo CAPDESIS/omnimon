@@ -756,7 +756,8 @@
     "rulesAppliedTitle": "Reglas aplicadas",
     "rulesErrorTitle": "Error de reglas",
     "dismiss": "Cerrar",
-    "linkOpenFailedTitle": "No se pudo abrir el enlace"
+    "linkOpenFailedTitle": "No se pudo abrir el enlace",
+    "preferencesLoadFailedTitle": "No se pudieron cargar las preferencias guardadas"
   },
   "cdpHelp": {
     "automationTitle": "Las pestañas necesitan permiso",
