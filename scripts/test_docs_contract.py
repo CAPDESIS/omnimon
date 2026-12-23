@@ -41,6 +41,21 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_root_readme_tracks_toolchain_and_policy_versions(self):
+        readme = read("README.md")
+        lock = read("v4/apps/desktop/bun.lock")
+        locked_ts = re.search(r'"typescript@(\d+\.\d+\.\d+)"', lock).group(1)
+        self.assertIn(f"TypeScript `{locked_ts}`", readme)
+        cask_version = re.search(
+            r'version "([^"]+)"', read("distribution/homebrew/omnimon.rb")
+        ).group(1)
+        self.assertIn(f"currently {cask_version}", readme)
+        cron = re.search(
+            r"cron: '([^']+)'", read(".github/workflows/release-policy.yml")
+        ).group(1)
+        self.assertNotIn("on daily schedule", readme)
+        self.assertIn(f"`{cron}`", readme)
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)
