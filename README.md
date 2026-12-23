@@ -21,7 +21,7 @@ OmniMon is a cross-platform system monitor built with Rust, Tauri, and Svelte. I
 ## Tech Stack
 
 - **Rust workspace (`v4/Cargo.toml`, `6.8.2`)**: Rust edition `2021` (CI toolchain `1.97.1`), `sysinfo 0.30`, `tokio 1`, `reqwest 0.13`, `keyring 3`, `aes-gcm 0.10`, `ed25519-dalek 3`, `pcap 1` (macOS), `aya 0.13` (Linux eBPF), `ratatui 0.30`, `clap 4.5`
-- **Desktop host & UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.0`, Svelte `5.57.3`, TypeScript `7.0.2`, Vite `8.3.8`, Bun `1.4.x` (`1.4.5` in CI), Vitest `4.1.12`, Playwright `1.65.1`
+- **Desktop host & UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.0`, Svelte `5.57.3`, TypeScript `6.0.3`, Vite `8.3.8`, Bun `1.4.x` (`1.4.5` in CI), Vitest `4.1.12`, Playwright `1.65.1`
 - **AI standard**: **OpenRouter** preferred fleet AI standard (direct `api.openai.com` removed; enforced by `scripts/openrouter-only-validate.py`)
 
 ## Highlights
@@ -56,7 +56,7 @@ omnimon/
 │       └── src-tauri/              # Tauri Rust host & tauri.conf.json
 ├── tools/macos-memory-guard/       # Optional macOS LaunchAgent & classifier selftest
 ├── scripts/                        # CI, OpenRouter guard, CVE report, release signing scripts
-├── distribution/homebrew/          # Homebrew cask definition (omnimon.rb, currently 6.8.0)
+├── distribution/homebrew/          # Homebrew cask definition (omnimon.rb, currently 6.8.2)
 ├── docs/                           # Architecture, CLI manual, roadmap, fleet status, audits
 ├── .github/workflows/              # omnimon-ci.yml and release-policy.yml
 └── omnimon_landing/                # Gitignored nested checkout (chochy2001/omnimon_landing)
@@ -176,7 +176,7 @@ bash tools/macos-memory-guard/memory-guard.sh selftest
 ### CI/CD Workflows
 
 - [`.github/workflows/omnimon-ci.yml`](.github/workflows/omnimon-ci.yml): Public-repo GitHub-hosted workflow (`ubuntu-latest`, plus `macos-latest` and `windows-latest` on `workflow_dispatch` / releases). Enforces `rustfmt`, `clippy --all-targets -D warnings`, `cargo test --workspace`, `bun run typecheck`, `bun run test`, `bun run build`, Vitest coverage (`>= 85%` lines/functions/statements, `>= 70%` branches), RAW Rust workspace `cargo llvm-cov` (`>= 85%` lines), `openrouter-only-validate.py`, `memory-guard.sh selftest`, `test_release_pipeline.py`, `cargo audit`, `bun audit`, Playwright E2E, Ed25519 signing preflight, and multi-OS release builds.
-- [`.github/workflows/release-policy.yml`](.github/workflows/release-policy.yml): Validates release workflow hygiene and runner isolation (`ubuntu-latest` for public repo) on daily schedule and `workflow_dispatch`.
+- [`.github/workflows/release-policy.yml`](.github/workflows/release-policy.yml): Validates release workflow hygiene and runner isolation (`ubuntu-latest` for public repo) on a weekly Sunday schedule (`13 12 * * 0`) and `workflow_dispatch`.
 - [`.github/dependabot.yml`](.github/dependabot.yml): Weekly automated dependency updates for Cargo (`/v4`), Bun (`/v4/apps/desktop`), and GitHub Actions (`/`). Security advisories are triaged against `cargo audit` / `bun audit --prod` and exact lockfile pins (`CVE_REPORT.md`).
 
 ### Environment Overrides
