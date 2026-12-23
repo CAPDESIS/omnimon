@@ -186,7 +186,6 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
-          no-cache: true
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
@@ -299,7 +298,6 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
-          no-cache: true
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
@@ -411,7 +409,6 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
-          no-cache: true
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
@@ -499,14 +496,28 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
-          no-cache: true
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile
         working-directory: ./v4/apps/desktop
 
+      # System deps are cheap to re-check on every run; the browser download
+      # is the expensive part, so cache it keyed by the lockfile (a
+      # Playwright bump changes the lock -> exact-match miss -> reinstall).
+      - name: Install Playwright system dependencies
+        run: bunx playwright install-deps chromium
+        working-directory: ./v4/apps/desktop
+
+      - name: Cache Playwright browsers
+        id: playwright-browsers
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('v4/apps/desktop/bun.lock', 'v4/apps/desktop/package.json') }}
+
       - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
+        if: steps.playwright-browsers.outputs.cache-hit != 'true'
+        run: bunx playwright install chromium
         working-directory: ./v4/apps/desktop
 
       - name: Run Playwright E2E
@@ -592,7 +603,6 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
-          no-cache: true
 
       - name: Install Frontend Dependencies
         run: bun install --frozen-lockfile

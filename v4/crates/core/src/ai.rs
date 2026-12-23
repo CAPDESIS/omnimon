@@ -93,7 +93,7 @@ const KEYRING_SERVICE_OLLAMA: &str = "omnimon_ollama";
 const KEYRING_USER: &str = "ai_api_key";
 
 // --- OpenRouter headers ---
-const OPENROUTER_REFERER: &str = "https://github.com/chochy2001/omnimon";
+const OPENROUTER_REFERER: &str = "https://github.com/CAPDESIS/omnimon";
 const OPENROUTER_TITLE: &str = "OmniMon";
 
 // --- Anthropic protocol version ---
