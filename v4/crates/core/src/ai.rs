@@ -577,6 +577,7 @@ pub async fn analyze_with_ai_key(
     // OpenAI-compatible endpoint (OpenRouter, Gemini)
     let body = serde_json::json!({
         "model": model,
+        "max_tokens": MAX_TOKENS_ANALYSIS,
         "messages": [
             {
                 "role": "system",
@@ -703,6 +704,7 @@ pub async fn analyze_context_key(
         // OpenAI-compatible
         let body = serde_json::json!({
             "model": model,
+            "max_tokens": MAX_TOKENS_CONTEXT,
             "messages": [
                 { "role": "system", "content": system_msg },
                 { "role": "user", "content": context }
@@ -1778,6 +1780,7 @@ pub async fn chat_with_tools(
         openai_msgs.extend(msg_array.iter().cloned());
         let body = serde_json::json!({
             "model": model,
+            "max_tokens": MAX_TOKENS_CHAT,
             "messages": openai_msgs
         });
         let resp = send_with_retry(|| {
@@ -1900,6 +1903,7 @@ where
         openai_msgs.extend(msg_array.iter().cloned());
         let body = json!({
             "model": model,
+            "max_tokens": MAX_TOKENS_CHAT,
             "messages": openai_msgs,
             "stream": true
         });
@@ -3578,6 +3582,9 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*2048"#.to_string(),
+            ))
             .create_async()
             .await;
         clear_ai_cache();
@@ -3602,6 +3609,48 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    async fn chat_streaming_openai_compatible_sends_max_tokens() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n";
+        let _m = server
+            .mock("POST", "/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*2048"#.to_string(),
+            ))
+            .create_async()
+            .await;
+        clear_ai_cache();
+        std::env::set_var(
+            "OMNIMON_GEMINI_API_URL",
+            format!("{}/v1/chat/completions", server.url()),
+        );
+        let messages = vec![("user".to_string(), "hi".to_string())];
+        let tokens: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let (reply, _tool) = chat_with_tools_streaming(
+            AiProvider::Gemini,
+            "gemini-2.0-flash",
+            "sk-test",
+            &messages,
+            "system",
+            5,
+            |t: &str| {
+                if let Ok(mut v) = tokens.lock() {
+                    v.push(t.to_string());
+                }
+            },
+        )
+        .await
+        .expect("streaming chat");
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        assert_eq!(reply, "Hello");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn analyze_with_ai_key_parses_openai_compatible_response() {
         let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut server = mockito::Server::new_async().await;
@@ -3618,6 +3667,9 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*4096"#.to_string(),
+            ))
             .create_async()
             .await;
 
@@ -3654,6 +3706,9 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*2048"#.to_string(),
+            ))
             .create_async()
             .await;
 
