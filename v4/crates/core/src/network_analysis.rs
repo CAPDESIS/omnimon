@@ -413,13 +413,26 @@ impl DnsCache {
         }
     }
 
-    /// Mark `ip` as resolving. Returns true only for the first caller —
+    /// Mark `ip` as resolving. Returns true only for the first caller:
     /// everyone else must reuse the pending lookup (singleflight).
     fn try_mark_in_flight(&self, ip: &IpAddr) -> bool {
         self.in_flight
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(*ip)
+    }
+
+    /// Resolve `ip` in the background unless a lookup for it is already pending
+    /// (singleflight, #140). Returns false when no slot was free.
+    fn start_lookup(&self, ip: IpAddr) -> bool {
+        if !self.try_mark_in_flight(&ip) {
+            return true;
+        }
+        let started = spawn_dns_lookup(ip);
+        if !started {
+            self.clear_in_flight(&ip);
+        }
+        started
     }
 
     fn clear_in_flight(&self, ip: &IpAddr) {
@@ -447,13 +460,8 @@ impl DnsCache {
             }
         }
 
-        // Schedule background resolution — singleflight (#140): only the
-        // first miss for an IP spawns a resolver; concurrent misses for the
-        // same IP wait on the pending lookup instead of duplicating work.
-        if self.try_mark_in_flight(ip) && !spawn_dns_lookup(*ip) {
-            // Saturated (or spawn failed): unmark so a later miss retries.
-            self.clear_in_flight(ip);
-        }
+        // Schedule background resolution. When saturated, a later miss retries.
+        let _ = self.start_lookup(*ip);
 
         None
     }
@@ -541,13 +549,22 @@ fn spawn_dns_lookup(ip: IpAddr) -> bool {
     true
 }
 
+/// Gives back the slot and the in-flight mark, also when the lookup panics:
+/// otherwise that address would never be resolved again.
+struct PendingLookup(IpAddr);
+
+impl Drop for PendingLookup {
+    fn drop(&mut self) {
+        dns_cache().clear_in_flight(&self.0);
+        DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Runs the lookup assuming a slot is already held; always releases it.
 fn resolve_and_cache(ip: IpAddr) {
+    let _pending = PendingLookup(ip);
     let hostname = resolve_hostname_blocking(&ip);
-    let cache = dns_cache();
-    cache.insert(ip, hostname);
-    cache.clear_in_flight(&ip);
-    DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+    dns_cache().insert(ip, hostname);
 }
 
 /// Timeout for DNS reverse lookups.
@@ -691,7 +708,7 @@ pub fn enqueue_dns_resolution(connections: &[NetworkConnection]) {
                 }
             }
             // Saturated: the remaining addresses are retried next tick.
-            if !spawn_dns_lookup(ip) {
+            if !dns_cache().start_lookup(ip) {
                 break;
             }
         }
@@ -2900,6 +2917,29 @@ short line
         assert!(try_acquire_dns_slot());
         assert_eq!(DNS_ACTIVE_LOOKUPS.load(Ordering::SeqCst), 1);
         DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+        clear_dns_cache();
+    }
+
+    #[test]
+    fn enqueue_dns_resolution_does_not_repeat_a_pending_lookup() {
+        let _guard = dns_test_guard();
+        clear_dns_cache();
+        let pending = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 21));
+        let waiting = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 22));
+        assert!(dns_cache().try_mark_in_flight(&pending));
+        // With no free slot a repeated lookup would fail and drop the mark.
+        DNS_ACTIVE_LOOKUPS.store(DNS_MAX_CONCURRENT, Ordering::SeqCst);
+        let mut first = make_test_conn(1, Protocol::TCP, 443);
+        first.remote_addr = pending;
+        let mut second = make_test_conn(2, Protocol::TCP, 443);
+        second.remote_addr = waiting;
+        enqueue_dns_resolution(&[first, second]);
+        DNS_ACTIVE_LOOKUPS.store(0, Ordering::SeqCst);
+
+        assert!(!dns_cache().try_mark_in_flight(&pending), "still pending");
+        assert!(dns_cache().try_mark_in_flight(&waiting), "free to retry");
+        dns_cache().clear_in_flight(&pending);
+        dns_cache().clear_in_flight(&waiting);
         clear_dns_cache();
     }
 

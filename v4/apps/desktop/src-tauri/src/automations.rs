@@ -232,7 +232,7 @@ fn save_rules(app: &AppHandle, rules: &[AutomationRule]) -> Result<(), String> {
 }
 
 /// Serializes disk persistence of the rule list. Held only around the
-/// snapshot clone + save — never around mutations — so readers
+/// snapshot clone + save, never around mutations, so readers
 /// (`get_automation_rules`) are not blocked behind store I/O and the
 /// write lock is never held during disk writes (#140).
 static RULES_PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -275,7 +275,7 @@ where
     if let Err(err) = persist_current(arc, persist) {
         // Roll back only our own rule; concurrent adds keep theirs. (If a
         // racing save already flushed a state containing this rule, disk
-        // and memory diverge until the next successful persist — the
+        // and memory diverge until the next successful persist: the
         // error surfaced to the caller still reports the failure.)
         let mut rules = write_lock_or_recover(arc);
         rules.retain(|r| r.id != rule_id);
@@ -299,7 +299,7 @@ where
         removed
     };
     if let Err(err) = persist_current(arc, persist) {
-        // Restore the removed rule (at the end — order is not contractual)
+        // Restore the removed rule (at the end: order is not contractual)
         // unless a concurrent add already reinstated the same id.
         if let Some(rule) = removed {
             let mut rules = write_lock_or_recover(arc);
@@ -631,43 +631,38 @@ mod tests {
 
     #[test]
     fn persist_does_not_block_readers() {
-        // #140: disk persistence must not hold the rules write lock. A
-        // persist that sleeps must not delay a concurrent read.
+        // #140: disk persistence must not hold the rules write lock. The
+        // persist waits until the read is done, so a held lock fails here.
         let arc = Arc::new(RwLock::new(Vec::new()));
-        let entered = Arc::new(AtomicBool::new(false));
+        let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+        let (finish, finish_rx) = std::sync::mpsc::channel::<()>();
         let worker_arc = Arc::clone(&arc);
-        let worker_entered = Arc::clone(&entered);
         let worker = std::thread::spawn(move || {
             add_rule_with_persist(
                 &worker_arc,
                 make_rule("reader-block-rule", "proc", "cpu", 90.0),
                 |_| {
-                    worker_entered.store(true, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(80));
-                    Ok(())
+                    entered_tx.send(()).map_err(|e| e.to_string())?;
+                    finish_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .map_err(|e| e.to_string())
                 },
             )
         });
-        // Wait until the worker is inside persist (past the mutation).
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !entered.load(Ordering::SeqCst) {
-            assert!(Instant::now() < deadline, "worker never entered persist");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let started = Instant::now();
-        let rules = read_lock_or_recover(&arc).clone();
-        let elapsed = started.elapsed();
-        assert!(rules.iter().any(|r| r.id == "reader-block-rule"));
-        assert!(
-            elapsed < Duration::from_millis(40),
-            "read blocked behind persist for {elapsed:?}"
-        );
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker never entered persist");
+        let visible = arc
+            .try_read()
+            .map(|rules| rules.iter().any(|r| r.id == "reader-block-rule"));
+        finish.send(()).expect("worker still waiting");
         worker.join().expect("worker panicked").expect("add failed");
+        assert!(matches!(visible, Ok(true)), "read blocked behind persist");
     }
 
     #[test]
     fn concurrent_adds_persist_latest_snapshot_without_deadlock() {
-        // #140: 16 racing adds — no deadlock, memory ends with all rules,
+        // #140: 16 racing adds: no deadlock, memory ends with all rules,
         // and the last persisted snapshot contains all of them.
         let arc = Arc::new(RwLock::new(Vec::new()));
         let last_saved: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));

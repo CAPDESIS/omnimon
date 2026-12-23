@@ -151,9 +151,9 @@ pub const DEFAULT_AI_DAILY_LIMIT: u32 = 200;
 ///
 /// The counter resets when the UTC day index advances. Counters are
 /// persisted to `daily_limits.json` (see [`check_daily_limit`]) so a
-/// restart does not refund today's budget — previously a restart reset
-/// the counter and let a runaway loop bypass the daily cost cap by
-/// relaunching the app (#140). The token bucket still bounds bursts.
+/// restart does not refund today's budget: a runaway loop cannot bypass the
+/// daily cost cap by relaunching the app (#140). The token bucket still bounds
+/// bursts. Days are UTC, so time zones and daylight saving never move the reset.
 #[derive(Debug)]
 pub struct DailyBucket {
     count: u32,
@@ -170,22 +170,6 @@ impl DailyBucket {
         }
     }
 
-    /// Rebuild a bucket from a persisted counter. A stored count from a
-    /// previous UTC day is discarded (the budget renews daily); today's
-    /// count is restored so a restart does not refund spent calls.
-    fn from_stored(stored: Option<StoredDailyCount>, limit: u32) -> Self {
-        let today = Self::current_day_index();
-        let count = match stored {
-            Some(stored) if stored.day_index == today => stored.count,
-            _ => 0,
-        };
-        Self {
-            count,
-            limit,
-            day_index: today,
-        }
-    }
-
     fn current_day_index() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -193,16 +177,39 @@ impl DailyBucket {
             .unwrap_or(0)
     }
 
+    /// Take over a persisted counter when it knows of more spending than this
+    /// bucket (a restart, or another process using the same file).
+    fn merge(&mut self, stored: StoredDailyCount, today: u64) {
+        let ours = self.counter().on_day(today);
+        let theirs = stored.on_day(today);
+        let merged = if (theirs.day_index, theirs.count) > (ours.day_index, ours.count) {
+            theirs
+        } else {
+            ours
+        };
+        self.day_index = merged.day_index;
+        self.count = merged.count;
+    }
+
+    fn counter(&self) -> StoredDailyCount {
+        StoredDailyCount {
+            day_index: self.day_index,
+            count: self.count,
+        }
+    }
+
     /// Try to consume one call. Returns `true` if allowed, `false` if the
     /// daily limit has been reached. The counter resets when the UTC day
     /// index advances (so the first call after midnight UTC always
-    /// succeeds if the limit is >= 1).
+    /// succeeds if the limit is >= 1), never when the clock goes back.
     pub fn try_acquire(&mut self, effective_limit: u32) -> bool {
-        let today = Self::current_day_index();
-        if today != self.day_index {
-            self.day_index = today;
-            self.count = 0;
-        }
+        self.try_acquire_on(effective_limit, Self::current_day_index())
+    }
+
+    fn try_acquire_on(&mut self, effective_limit: u32, today: u64) -> bool {
+        let current = self.counter().on_day(today);
+        self.day_index = current.day_index;
+        self.count = current.count;
         self.limit = effective_limit;
         if self.count < self.limit {
             self.count += 1;
@@ -215,13 +222,8 @@ impl DailyBucket {
     /// Returns `(used_today, configured_limit)`. If the day rolled over,
     /// `used_today` is reported as 0 even before the next `try_acquire`.
     pub fn snapshot(&self) -> (u32, u32) {
-        let today = Self::current_day_index();
-        let used = if today == self.day_index {
-            self.count
-        } else {
-            0
-        };
-        (used, self.limit)
+        let current = self.counter().on_day(Self::current_day_index());
+        (current.count, self.limit)
     }
 }
 
@@ -238,15 +240,35 @@ struct StoredDailyCount {
     count: u32,
 }
 
+impl StoredDailyCount {
+    /// The same counter as seen on `today`. Only a later day renews the budget.
+    /// A counter dated tomorrow (the clock was set back) stays as it is, so
+    /// moving the clock back and forth refunds nothing; one dated further ahead
+    /// comes from a wrong clock and is brought back to today with its count,
+    /// otherwise the budget would not renew until that date.
+    fn on_day(self, today: u64) -> Self {
+        if self.day_index < today {
+            Self {
+                day_index: today,
+                count: 0,
+            }
+        } else if self.day_index > today.saturating_add(1) {
+            Self {
+                day_index: today,
+                count: self.count,
+            }
+        } else {
+            self
+        }
+    }
+}
+
 fn daily_limits_path() -> PathBuf {
-    let mut path = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    path.push("com.omnimon.desktop");
-    path.push("daily_limits.json");
-    path
+    crate::settings::omnimon_data_dir().join("daily_limits.json")
 }
 
 /// Load persisted counters. A missing file yields an empty map; a corrupt
-/// file also yields empty (with a warning) — the next successful consume
+/// file also yields empty (with a warning): the next successful consume
 /// rewrites it atomically. Losing a corrupt counter file degrades to the
 /// pre-persistence behavior instead of wedging the limiter.
 fn load_daily_counts(path: &Path) -> BTreeMap<String, StoredDailyCount> {
@@ -298,38 +320,23 @@ fn check_daily_limit_at(
     let mut guard = daily_limiters()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !guard.contains_key(bucket_name) {
-        // First touch this process: hydrate from disk so a restart does
-        // not refund today's spend (#140). Buckets already in memory are
-        // authoritative and never re-read.
-        let stored = load_daily_counts(path).get(bucket_name).copied();
-        guard.insert(
-            bucket_name,
-            DailyBucket::from_stored(stored, effective_limit),
-        );
-    }
     let bucket = guard
-        .get_mut(bucket_name)
-        .expect("bucket just inserted or already present");
+        .entry(bucket_name)
+        .or_insert_with(|| DailyBucket::new(effective_limit));
+    // Read the file on every consume: it holds today's spend after a restart
+    // (#140), the spend of any other process, and the other buckets.
+    let mut counts = load_daily_counts(path);
+    if let Some(stored) = counts.get(bucket_name) {
+        bucket.merge(*stored, DailyBucket::current_day_index());
+    }
     if bucket.try_acquire(effective_limit) {
         // Persist while still holding the lock, on purpose: the write is a
-        // sub-ms atomic rename (0600 + fsync) of a tiny file, and dropping
+        // short atomic rename (0600 + fsync) of a tiny file, and dropping
         // the lock first would let a concurrent consume persist a stale
         // snapshot over a fresher one, losing an increment. The calls this
         // protects are LLM requests; the lock hold is noise next to them.
-        let snapshot: BTreeMap<String, StoredDailyCount> = guard
-            .iter()
-            .map(|(name, b)| {
-                (
-                    name.to_string(),
-                    StoredDailyCount {
-                        day_index: b.day_index,
-                        count: b.count,
-                    },
-                )
-            })
-            .collect();
-        if let Err(err) = save_daily_counts(path, &snapshot) {
+        counts.insert(bucket_name.to_string(), bucket.counter());
+        if let Err(err) = save_daily_counts(path, &counts) {
             tracing::warn!(
                 path = %path.display(),
                 error = %err,
@@ -345,16 +352,26 @@ fn check_daily_limit_at(
     }
 }
 
-/// Non-destructive read of a daily bucket, useful for UIs that want to
-/// show "X / Y calls today".
+/// Read of a daily bucket that spends nothing, useful for UIs that want to
+/// show "X / Y calls today". The first read of a session comes from disk.
 pub fn daily_usage(bucket_name: &'static str) -> (u32, u32) {
-    let guard = daily_limiters()
+    daily_usage_at(&daily_limits_path(), bucket_name)
+}
+
+fn daily_usage_at(path: &Path, bucket_name: &'static str) -> (u32, u32) {
+    let mut guard = daily_limiters()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard
-        .get(bucket_name)
-        .map(|bucket| bucket.snapshot())
-        .unwrap_or((0, 0))
+        .entry(bucket_name)
+        .or_insert_with(|| {
+            let mut bucket = DailyBucket::new(0);
+            if let Some(stored) = load_daily_counts(path).get(bucket_name) {
+                bucket.merge(*stored, DailyBucket::current_day_index());
+            }
+            bucket
+        })
+        .snapshot()
 }
 
 #[cfg(test)]
@@ -505,6 +522,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove("restart_bucket");
+        // The UI shows the spend before the first call of the new session.
+        assert_eq!(daily_usage_at(&path, "restart_bucket").0, 2);
         // Hydrated from disk: one more call fits, the next is rejected.
         assert!(check_daily_limit_at(&path, "restart_bucket", 3).is_ok());
         let err = check_daily_limit_at(&path, "restart_bucket", 3).unwrap_err();
@@ -526,6 +545,59 @@ mod tests {
         assert!(check_daily_limit_at(&path, "stale_bucket", 10).is_ok());
         let (used, _) = daily_usage("stale_bucket");
         assert_eq!(used, 1);
+    }
+
+    #[test]
+    fn moving_the_clock_back_refunds_nothing() {
+        let mut bucket = DailyBucket::new(2);
+        assert!(bucket.try_acquire_on(2, 100));
+        assert!(bucket.try_acquire_on(2, 100));
+        assert!(!bucket.try_acquire_on(2, 99), "one day back");
+        assert!(!bucket.try_acquire_on(2, 100), "and forward again");
+        assert!(bucket.try_acquire_on(2, 101), "a new day renews it");
+    }
+
+    #[test]
+    fn a_counter_dated_far_ahead_keeps_its_count_and_renews_tomorrow() {
+        let mut bucket = DailyBucket::new(2);
+        bucket.merge(
+            StoredDailyCount {
+                day_index: 5_000,
+                count: 2,
+            },
+            100,
+        );
+        assert!(!bucket.try_acquire_on(2, 100));
+        assert!(bucket.try_acquire_on(2, 101));
+    }
+
+    #[test]
+    fn spend_and_buckets_of_another_process_are_kept() {
+        let path = daily_test_path("shared");
+        assert!(check_daily_limit_at(&path, "shared_bucket", 5).is_ok());
+        let day_index = DailyBucket::current_day_index();
+        let others = BTreeMap::from([
+            (
+                "shared_bucket".to_string(),
+                StoredDailyCount {
+                    day_index,
+                    count: 5,
+                },
+            ),
+            (
+                "foreign_bucket".to_string(),
+                StoredDailyCount {
+                    day_index,
+                    count: 7,
+                },
+            ),
+        ]);
+        save_daily_counts(&path, &others).expect("seed foreign counts");
+        assert!(check_daily_limit_at(&path, "shared_bucket", 5).is_err());
+        assert!(check_daily_limit_at(&path, "shared_bucket", 6).is_ok());
+        let loaded = load_daily_counts(&path);
+        assert_eq!(loaded["shared_bucket"].count, 6);
+        assert_eq!(loaded["foreign_bucket"].count, 7);
     }
 
     #[test]
