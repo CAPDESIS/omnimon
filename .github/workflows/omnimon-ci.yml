@@ -748,11 +748,18 @@ jobs:
           export DATE
           DATE="$(date -u +%Y-%m-%d)"
           python3 - <<'PY'
-          import json, glob, os
+          import json, glob, os, re
 
           version = os.environ["VERSION"]
           date = os.environ["DATE"]
+          # Fail closed on generation (#151): a typo must stop the release
+          # here, not ship as platform/arch "unknown" in the signed manifest.
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"VERSION is not semver: {version!r}")
+          PLATFORMS = {"linux", "macos", "windows"}
+          ARCHES = {"universal", "aarch64", "x86_64"}
           artifacts = []
+          seen = set()
 
           for sig_file in sorted(glob.glob("*.sig.json")):
               with open(sig_file) as f:
@@ -760,6 +767,11 @@ jobs:
               artifact_name = sig.get("artifact", sig_file.replace(".sig.json", ""))
               if artifact_name.endswith(".cdx.json"):
                   continue
+              if artifact_name in seen:
+                  raise SystemExit(f"duplicate artifact in manifest input: {artifact_name}")
+              seen.add(artifact_name)
+              if not os.path.isfile(artifact_name):
+                  raise SystemExit(f"orphan signature {sig_file}: artifact {artifact_name} not in release dir")
               size = os.path.getsize(artifact_name)
               lower = artifact_name.lower()
 
@@ -778,6 +790,11 @@ jobs:
                   arch = "aarch64"
               elif "x86_64" in lower or "amd64" in lower:
                   arch = "x86_64"
+
+              if platform not in PLATFORMS:
+                  raise SystemExit(f"cannot classify platform for {artifact_name} (got {platform!r})")
+              if arch not in ARCHES:
+                  raise SystemExit(f"cannot classify arch for {artifact_name} (got {arch!r})")
 
               artifacts.append({
                   "filename": artifact_name,

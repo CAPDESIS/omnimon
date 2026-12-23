@@ -28,6 +28,12 @@ release_id() {
   [ -n "$REPO" ] || die "REPO or GITHUB_REPOSITORY must be set"
   ids="$(gh api "repos/${REPO}/releases" --paginate --jq ".[] | select(.tag_name == \"${tag}\") | .id")"
   count="$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l | tr -d ' ')"
+  if [ "$count" -gt 1 ]; then
+    # A workflow re-run created a second draft for the same tag (#151).
+    # Recovery stays manual (no auto-delete): confirm which draft holds the
+    # complete asset set, remove the stale one, then re-run the lane.
+    die "expected exactly one release for ${tag}, found ${count} (duplicate drafts, usually a re-run). Runbook: 'gh release list --limit 100' to inspect drafts for ${tag}, keep the complete one, delete the stale draft with 'gh api -X DELETE repos/${REPO}/releases/<id>' (or 'gh release delete ${tag} --cleanup-tag' only when a single draft remains), then re-run."
+  fi
   if [ "$count" -ne 1 ]; then
     die "expected exactly one release for ${tag}, found ${count}"
   fi
@@ -64,6 +70,25 @@ check_names() {
       missing=1
     fi
   done <<< "$names"
+  # Orphan signatures, duplicates (#151): a .sig.json whose binary is not in
+  # the set must never publish, and a repeated name means a re-run mixed two
+  # builds into one draft. SBOM sigs pass: their .cdx.json is in the set.
+  while IFS= read -r name; do
+    case "$name" in
+      *.sig.json)
+        binary="${name%.sig.json}"
+        if ! printf '%s\n' "$names" | grep -qxF "$binary"; then
+          echo "::error::orphan signature ${name}: binary ${binary} is not in the release" >&2
+          missing=1
+        fi
+        ;;
+    esac
+  done <<< "$names"
+  dup="$(printf '%s\n' "$names" | LC_ALL=C sort | uniq -d)"
+  if [ -n "$dup" ]; then
+    echo "::error::duplicate release assets: ${dup}" >&2
+    missing=1
+  fi
   for name in SHA256SUMS.txt releases.json; do
     if ! printf '%s\n' "$names" | grep -qxF "$name"; then
       echo "::error::release is missing ${name}" >&2
@@ -123,6 +148,13 @@ case "$cmd" in
     id="$(release_id "$2")"
     names="$(list_assets "$id" | cut -d'|' -f2)"
     printf '%s\n' "$names" | check_names >/dev/null || die "refusing to publish ${2}: asset set incomplete"
+    # Re-read before flipping (#151): the draft must still be a draft for this
+    # exact tag. Publishing an already-published release must fail loudly
+    # instead of reporting a no-op PATCH as a fresh publish.
+    state="$(gh api "repos/${REPO}/releases/${id}" --jq '"\(.draft)|\(.tag_name)"')"
+    if [ "$state" != "true|${2}" ]; then
+      die "refusing to publish ${2}: release ${id} is not a draft for tag ${2} (state: ${state})"
+    fi
     gh api -X PATCH "repos/${REPO}/releases/${id}" -F draft=false >/dev/null
     echo "Published ${2} (release ${id})."
     ;;

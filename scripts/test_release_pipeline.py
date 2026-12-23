@@ -359,6 +359,31 @@ class SigningScriptTests(unittest.TestCase):
         )
         self.assertEqual(verify.returncode, 0, verify.stderr + verify.stdout)
 
+    def test_resign_same_sha_is_logged_idempotent(self) -> None:
+        env = {**self.env, "ED25519_SIGNING_KEY": self.seed}
+        first = run_sign([str(self.artifact), "6.8.0"], env, self.tmp)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = run_sign([str(self.artifact), "6.8.0"], env, self.tmp)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("Re-sign (idempotent)", second.stdout)
+
+    def test_resign_changed_sha_warns_and_backs_up(self) -> None:
+        env = {**self.env, "ED25519_SIGNING_KEY": self.seed}
+        first = run_sign([str(self.artifact), "6.8.0"], env, self.tmp)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        runner_temp = self.tmp / "runner-temp"
+        self.artifact.write_bytes(b"changed release bytes\n")
+        second = run_sign(
+            [str(self.artifact), "6.8.0"],
+            {**env, "RUNNER_TEMP": str(runner_temp)},
+            self.tmp,
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("Re-sign CHANGED sha256", second.stdout)
+        self.assertIn("::warning::", second.stdout)
+        backup = runner_temp / (self.artifact.name + ".sig.json.bak")
+        self.assertTrue(backup.is_file(), "superseded signature backup missing")
+
     def test_manifest_is_signed_over_the_verifier_payload(self) -> None:
         sign = run_sign(
             [str(self.artifact), "6.8.0"],
@@ -433,6 +458,18 @@ class ChecksumOrderTests(unittest.TestCase):
         self.assertNotIn("sig.json", listed)
         self.assertNotIn("releases.json", listed)
 
+    def test_checksums_sorted_byte_order_regardless_of_locale(self) -> None:
+        # LC_ALL=C order: 10.deb < 2.deb < B.deb < a.deb. Under en_US
+        # collation a.deb would sort before B.deb; the script pins C (#151).
+        self.write_assets({"a.deb": b"a", "B.deb": b"B", "10.deb": b"1", "2.deb": b"2"})
+        env = {**os.environ, "LC_ALL": "en_US.UTF-8"}
+        result = subprocess.run(
+            ["bash", str(CHECKSUMS), str(self.tmp)], capture_output=True, text=True, env=env
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [line.split()[-1] for line in (self.tmp / "SHA256SUMS.txt").read_text().splitlines()]
+        self.assertEqual(names, ["10.deb", "2.deb", "B.deb", "a.deb"])
+
     def test_checksums_refuse_an_empty_directory(self) -> None:
         result = subprocess.run(["bash", str(CHECKSUMS), str(self.tmp)], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
@@ -467,12 +504,93 @@ class AssetCompletenessTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".rpm", result.stderr)
 
+    def test_orphan_signature_blocks_publication(self) -> None:
+        names = self.with_sigs(self.FULL) + ["OmniMon-9.9.9-Linux.deb.sig.json"]
+        result = self.names(names)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("orphan signature", result.stderr)
+        self.assertIn("OmniMon-9.9.9-Linux.deb", result.stderr)
+
+    def test_duplicate_asset_blocks_publication(self) -> None:
+        names = self.with_sigs(self.FULL) + [self.FULL[0]]
+        result = self.names(names)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate", result.stderr)
+
     def test_binary_without_signature_blocks_publication(self) -> None:
         names = self.with_sigs(self.FULL)
         names.remove("OmniMon-6.8.0-Windows.msi.sig.json")
         result = self.names(names)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("OmniMon-6.8.0-Windows.msi has no .sig.json", result.stderr)
+
+
+@unittest.skipIf(yaml is None, "PyYAML is required to extract the manifest generator")
+class ManifestGenerationTests(unittest.TestCase):
+    """Executes the inline manifest generator from omnimon-ci.yml (#151).
+
+    The generator classifies platform/arch by substring and used to emit
+    "unknown" silently; it must now fail closed on unclassifiable names,
+    non-semver VERSION, duplicate artifacts and orphan signatures.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="omnimon-manifest-gen-"))
+        doc = yaml.safe_load(WORKFLOW.read_text())
+        steps = doc["jobs"]["sign-release"]["steps"]
+        run_block = next(
+            s["run"] for s in steps if s.get("name") == "Generate and sign the releases.json manifest"
+        )
+        code = run_block.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+        self.generator = self.tmp / "gen.py"
+        self.generator.write_text(code)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_artifact_with_sig(self, name: str) -> None:
+        (self.tmp / name).write_bytes(b"artifact bytes\n")
+        sig = {
+            "artifact": name,
+            "sha256": "0" * 64,
+            "signature_b64": "AAAA",
+        }
+        (self.tmp / (name + ".sig.json")).write_text(json.dumps(sig))
+
+    def run_generator(self, version: str = "6.8.0") -> subprocess.CompletedProcess:
+        env = {**os.environ, "VERSION": version, "DATE": "2026-12-23"}
+        return subprocess.run(
+            ["python3", str(self.generator)], cwd=self.tmp, env=env,
+            capture_output=True, text=True,
+        )
+
+    def test_valid_artifact_generates_classified_manifest(self) -> None:
+        self.write_artifact_with_sig("OmniMon-6.8.0-macOS-Universal.dmg")
+        result = self.run_generator()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.tmp / "releases.json").read_text())
+        self.assertEqual(manifest["artifacts"][0]["platform"], "macos")
+        self.assertEqual(manifest["artifacts"][0]["arch"], "universal")
+
+    def test_unclassifiable_platform_fails_closed(self) -> None:
+        self.write_artifact_with_sig("Mystery-6.8.0.bin")
+        result = self.run_generator()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot classify platform", result.stderr)
+
+    def test_non_semver_version_fails_closed(self) -> None:
+        self.write_artifact_with_sig("OmniMon-6.8.0-macOS-Universal.dmg")
+        result = self.run_generator(version="6.8")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not semver", result.stderr)
+
+    def test_orphan_signature_fails_closed(self) -> None:
+        sig = {"artifact": "Ghost-6.8.0-Linux.deb", "sha256": "0" * 64, "signature_b64": "AAAA"}
+        (self.tmp / "Ghost-6.8.0-Linux.deb.sig.json").write_text(json.dumps(sig))
+        self.write_artifact_with_sig("OmniMon-6.8.0-macOS-Universal.dmg")
+        result = self.run_generator()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("orphan signature", result.stderr)
 
 
 class ExampleManifestTests(unittest.TestCase):

@@ -12,6 +12,9 @@ DIR="${1:?usage: $0 <dir>}"
 [ -d "$DIR" ] || { echo "ERROR: not a directory: $DIR" >&2; exit 1; }
 
 cd "$DIR"
+# Deterministic byte order regardless of the runner locale (#151): without
+# this, the glob order (and thus the SHA256SUMS.txt diff) varies per host.
+export LC_ALL=C
 rm -f SHA256SUMS.txt
 count=0
 for f in *; do
