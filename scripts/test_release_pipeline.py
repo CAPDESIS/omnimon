@@ -597,11 +597,185 @@ class AssetCompletenessTests(unittest.TestCase):
         self.assertIn("OmniMon-6.8.0-Windows.msi has no .sig.json", result.stderr)
 
 
+class SignatureVerificationTests(unittest.TestCase):
+    FULL = [
+        "OmniMon-6.8.0-macOS-Universal.dmg", "OmniMon-6.8.0-Windows.msi",
+        "OmniMon-6.8.0-Linux.AppImage", "OmniMon-6.8.0-Linux.deb", "OmniMon-6.8.0-Linux.rpm",
+    ]
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="omnimon-verify-test-"))
+        self.release_dir = self.tmp / "release"
+        self.release_dir.mkdir()
+        self.seed, self.public = make_keypair(self.tmp)
+        self.pinned = self.tmp / "release-signing.pub"
+        self.pinned.write_text(self.public + "\n", encoding="utf-8")
+        self.env = {
+            "ED25519_SIGNING_KEY": self.seed,
+            "RELEASE_PINNED_PUBKEY_FILE": str(self.pinned),
+        }
+        self._build_signed_release(self.release_dir, self.seed, self.pinned)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _build_signed_release(self, target: Path, seed: str, pinned: Path) -> None:
+        env = {"ED25519_SIGNING_KEY": seed, "RELEASE_PINNED_PUBKEY_FILE": str(pinned)}
+        for name in self.FULL:
+            (target / name).write_bytes(f"binary-bytes:{name}\n".encode("utf-8"))
+        subprocess.run(["bash", str(CHECKSUMS), str(target)], check=True, capture_output=True)
+        artifacts = []
+        for name in sorted(self.FULL):
+            res = run_sign([name, "6.8.0"], env, target)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            sig = json.loads((target / f"{name}.sig.json").read_text(encoding="utf-8"))
+            artifacts.append({
+                "filename": name,
+                "platform": "linux",
+                "arch": "x86_64",
+                "sha256": sig["sha256"],
+                "signature_b64": sig["signature_b64"],
+                "size_bytes": (target / name).stat().st_size,
+            })
+        manifest = {
+            "schema_version": 2,
+            "version": "6.8.0",
+            "date": "2026-12-23",
+            "artifacts": artifacts,
+            "manifest_signature": "",
+        }
+        (target / "releases.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        res = run_sign(["--manifest", "releases.json"], env, target)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def _run_verify(self, directory: Path | None = None, pinned: Path | None = None) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env["RELEASE_PINNED_PUBKEY_FILE"] = str(pinned or self.pinned)
+        return subprocess.run(
+            ["bash", str(ASSETS), "verify-dir", str(directory or self.release_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_valid_signed_release_passes_verification(self) -> None:
+        res = self._run_verify()
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_signature_from_other_key_is_rejected(self) -> None:
+        other_dir = self.tmp / "other-key"
+        other_dir.mkdir()
+        other_seed, other_pub = make_keypair(other_dir)
+        other_pinned = other_dir / "other.pub"
+        other_pinned.write_text(other_pub + "\n", encoding="utf-8")
+        forged_dir = self.tmp / "forged-release"
+        forged_dir.mkdir()
+        self._build_signed_release(forged_dir, other_seed, other_pinned)
+
+        res = self._run_verify(forged_dir, pinned=self.pinned)
+        self.assertNotEqual(res.returncode, 0, "signature made by another key must fail")
+        self.assertIn("pinned release key", res.stderr)
+
+    def test_one_altered_byte_in_artifact_signature_is_rejected(self) -> None:
+        sig_path = self.release_dir / f"{self.FULL[0]}.sig.json"
+        sig = json.loads(sig_path.read_text(encoding="utf-8"))
+        raw = bytearray(base64.b64decode(sig["signature_b64"]))
+        raw[0] ^= 0x01
+        sig["signature_b64"] = base64.b64encode(bytes(raw)).decode("ascii")
+        sig_path.write_text(json.dumps(sig, indent=2), encoding="utf-8")
+
+        res = self._run_verify()
+        self.assertNotEqual(res.returncode, 0, "altered signature byte must fail")
+        self.assertIn("verification failed", res.stderr)
+
+    def test_one_altered_byte_in_binary_is_rejected_even_with_updated_sha256(self) -> None:
+        import hashlib
+        bin_path = self.release_dir / self.FULL[0]
+        data = bytearray(bin_path.read_bytes())
+        data[0] ^= 0x01
+        bin_path.write_bytes(bytes(data))
+        new_sha = hashlib.sha256(bytes(data)).hexdigest()
+
+        # Tamper with both .sig.json sha256 and SHA256SUMS.txt while keeping signature_b64.
+        sig_path = self.release_dir / f"{self.FULL[0]}.sig.json"
+        sig = json.loads(sig_path.read_text(encoding="utf-8"))
+        sig["sha256"] = new_sha
+        sig_path.write_text(json.dumps(sig, indent=2), encoding="utf-8")
+        subprocess.run(["bash", str(CHECKSUMS), str(self.release_dir)], check=True, capture_output=True)
+
+        res = self._run_verify()
+        self.assertNotEqual(res.returncode, 0, "altered binary byte must fail signature verification")
+        self.assertIn("verification failed", res.stderr)
+
+    def test_one_altered_byte_in_manifest_signature_is_rejected(self) -> None:
+        manifest_path = self.release_dir / "releases.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        raw = bytearray(base64.b64decode(manifest["manifest_signature"]))
+        raw[-1] ^= 0x01
+        manifest["manifest_signature"] = base64.b64encode(bytes(raw)).decode("ascii")
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+        res = self._run_verify()
+        self.assertNotEqual(res.returncode, 0, "altered manifest signature byte must fail")
+        self.assertIn("releases.json", res.stderr)
+
+    def test_publish_refuses_to_flip_draft_on_corrupt_signature(self) -> None:
+        # Corrupt one signature byte and ensure `publish` never calls PATCH draft=false.
+        sig_path = self.release_dir / f"{self.FULL[0]}.sig.json"
+        sig = json.loads(sig_path.read_text(encoding="utf-8"))
+        raw = bytearray(base64.b64decode(sig["signature_b64"]))
+        raw[10] ^= 0x01
+        sig["signature_b64"] = base64.b64encode(bytes(raw)).decode("ascii")
+        sig_path.write_text(json.dumps(sig, indent=2), encoding="utf-8")
+
+        bin_dir = self.tmp / "fake-bin"
+        bin_dir.mkdir()
+        log_file = self.tmp / "gh.log"
+        fake_gh = bin_dir / "gh"
+        assets = sorted(p.name for p in self.release_dir.iterdir() if p.is_file())
+        fake_gh.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, subprocess, sys\n"
+            "from pathlib import Path\n"
+            f"log = Path({str(log_file)!r})\n"
+            f"rdir = Path({str(self.release_dir)!r})\n"
+            f"names = {assets!r}\n"
+            "args = sys.argv[1:]\n"
+            "with log.open('a') as f: f.write(' '.join(args) + '\\n')\n"
+            "if 'PATCH' in args:\n"
+            "    sys.exit(0)\n"
+            "path = next(a for a in args if 'repos/' in a)\n"
+            "if '/assets/' in path:\n"
+            "    idx = int(path.rsplit('/', 1)[-1])\n"
+            "    sys.stdout.buffer.write((rdir / names[idx - 1]).read_bytes())\n"
+            "elif path.endswith('/releases'):\n"
+            "    state = [{'id': 42, 'draft': True, 'tag_name': 'v6.8.0'}]\n"
+            "    sys.exit(subprocess.run(['jq', '-r', args[args.index('--jq') + 1]], input=json.dumps(state), text=True).returncode)\n"
+            "elif path.endswith('/releases/42'):\n"
+            "    body = {'id': 42, 'draft': True, 'tag_name': 'v6.8.0', 'assets': [{'id': i, 'name': n, 'created_at': '2026-12-23T00:00:00Z'} for i, n in enumerate(names, 1)]}\n"
+            "    sys.exit(subprocess.run(['jq', '-r', args[args.index('--jq') + 1]], input=json.dumps(body), text=True).returncode)\n"
+            "else:\n"
+            "    sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        fake_gh.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["REPO"] = "CAPDESIS/omnimon"
+        env["RELEASE_PINNED_PUBKEY_FILE"] = str(self.pinned)
+
+        res = subprocess.run(["bash", str(ASSETS), "publish", "v6.8.0"], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0, "publish must refuse corrupt signature")
+        self.assertNotIn("PATCH", log_file.read_text(encoding="utf-8"))
+        self.assertIn("verification failed", res.stderr)
+
+
 class PublishedReleaseSafetyTests(unittest.TestCase):
     """Runs release-assets.sh against a fake `gh` that logs every write (#151)."""
 
     FAKE_GH = """#!/usr/bin/env python3
 import json, os, subprocess, sys
+from pathlib import Path
 args = sys.argv[1:]
 state = json.load(open(os.environ["FAKE_GH_STATE"]))
 method = "GET"
@@ -612,6 +786,11 @@ path = next(a for a in args if "repos/" in a)
 if method != "GET":
     with open(os.environ["FAKE_GH_LOG"], "a") as f:
         f.write(method + " " + path + "\\n")
+    sys.exit(0)
+if "/assets/" in path:
+    aid = int(path.rsplit("/", 1)[-1])
+    name = next(a["name"] for r in state for a in r["assets"] if a["id"] == aid)
+    sys.stdout.buffer.write((Path(os.environ["FAKE_GH_ASSETS_DIR"]) / name).read_bytes())
     sys.exit(0)
 tail = path.split("/releases", 1)[1].strip("/")
 body = state if not tail else next(r for r in state if str(r["id"]) == tail)
@@ -638,7 +817,7 @@ sys.exit(subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.d
         ]
         return {"id": rid, "draft": draft, "tag_name": "v6.8.0", "assets": assets}
 
-    def run_assets(self, state: list[dict], *args: str) -> tuple[subprocess.CompletedProcess, str]:
+    def run_assets(self, state: list[dict], *args: str, extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess, str]:
         (self.tmp / "state.json").write_text(json.dumps(state))
         self.log.write_text("")
         env = {
@@ -648,11 +827,51 @@ sys.exit(subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.d
             "FAKE_GH_STATE": str(self.tmp / "state.json"),
             "FAKE_GH_LOG": str(self.log),
         }
+        if extra_env:
+            env.update(extra_env)
         result = subprocess.run(["bash", str(ASSETS), *args], capture_output=True, text=True, env=env)
         return result, self.log.read_text()
 
     def test_complete_draft_is_published(self) -> None:
-        result, writes = self.run_assets([self.release(1, True)], "publish", "v6.8.0")
+        rdir = self.tmp / "signed-release"
+        rdir.mkdir()
+        seed, pub = make_keypair(self.tmp)
+        pinned = self.tmp / "pinned.pub"
+        pinned.write_text(pub + "\n", encoding="utf-8")
+        senv = {"ED25519_SIGNING_KEY": seed, "RELEASE_PINNED_PUBKEY_FILE": str(pinned)}
+        for name in AssetCompletenessTests.FULL:
+            (rdir / name).write_bytes(f"bytes:{name}\n".encode("utf-8"))
+        subprocess.run(["bash", str(CHECKSUMS), str(rdir)], check=True, capture_output=True)
+        artifacts = []
+        for name in sorted(AssetCompletenessTests.FULL):
+            res = run_sign([name, "6.8.0"], senv, rdir)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            sig = json.loads((rdir / f"{name}.sig.json").read_text(encoding="utf-8"))
+            artifacts.append({
+                "filename": name,
+                "platform": "linux",
+                "arch": "x86_64",
+                "sha256": sig["sha256"],
+                "signature_b64": sig["signature_b64"],
+                "size_bytes": (rdir / name).stat().st_size,
+            })
+        manifest = {
+            "schema_version": 2,
+            "version": "6.8.0",
+            "date": "2026-12-23",
+            "artifacts": artifacts,
+            "manifest_signature": "",
+        }
+        (rdir / "releases.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        res = run_sign(["--manifest", "releases.json"], senv, rdir)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+        result, writes = self.run_assets(
+            [self.release(1, True)],
+            "publish",
+            "v6.8.0",
+            extra_env={"FAKE_GH_ASSETS_DIR": str(rdir), "RELEASE_PINNED_PUBKEY_FILE": str(pinned)},
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(writes, "PATCH repos/o/r/releases/1\n")
 
