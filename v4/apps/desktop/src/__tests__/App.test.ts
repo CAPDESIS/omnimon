@@ -413,7 +413,7 @@ describe("App AI Command Bar", () => {
         el.textContent?.trim(),
       );
       expect(names).toEqual(
-        expect.arrayContaining(["Energía", "Red", "Tiempo", "Detalle", "Nombre", "Grupo"]),
+        expect.arrayContaining(["Energía", "Red", "Tiempo", "Detalle", "Nombre", "Grupo", "Estado"]),
       );
       expect(screen.getByLabelText("Subir columna Energía")).toBeInTheDocument();
     } finally {

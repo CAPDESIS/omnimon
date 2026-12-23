@@ -401,7 +401,7 @@
     network: "table.network",
     uptime: "table.time",
     pid: "table.pid",
-    state: "table.st",
+    state: "process.state",
   };
 
   function columnLabel(key: string): string {
