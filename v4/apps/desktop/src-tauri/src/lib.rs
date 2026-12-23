@@ -754,13 +754,6 @@ fn apply_ai_rules(payload: String) -> Result<usize, String> {
     )
 }
 
-/// IPC: Return JSON schema contract for AI rules payload.
-#[tauri::command]
-#[tracing::instrument(skip_all)]
-fn get_ai_rules_schema() -> String {
-    macmon_core::rules_engine::ai_rules_schema_json()
-}
-
 /// Effective per-UTC-day AI call ceiling for the current user.
 ///
 /// All remote AI commands (`ai_chat`, `analyze_processes`, `analyze_context`,
@@ -1657,7 +1650,6 @@ pub fn run() {
             save_ai_config,
             check_api_key,
             apply_ai_rules,
-            get_ai_rules_schema,
             validate_api_key,
             analyze_processes,
             analyze_context,
@@ -2215,12 +2207,6 @@ mod tests {
             metrics.stats.total_processes,
             metrics.processes.len() as u32
         );
-    }
-
-    #[test]
-    fn get_ai_rules_schema_contains_schema_version() {
-        let schema = get_ai_rules_schema();
-        assert!(schema.contains("schema_version"));
     }
 
     #[test]
