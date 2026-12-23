@@ -185,6 +185,12 @@ function validateSystemStats(raw: unknown): SystemStats {
 
 /** Fetches system metrics (process list + stats) from the Rust backend via IPC. */
 export async function ipcGetMetrics(idleThreshold?: number): Promise<Metrics> {
+  // NaN/Infinity would silently corrupt every idle classification in the
+  // backend (NaN comparisons are always false); finite out-of-range
+  // values are clamped by the backend to the settings bounds (#134).
+  if (idleThreshold !== undefined) {
+    assertFiniteNumber("get_metrics args.idleThreshold", idleThreshold);
+  }
   const data: unknown = await loggedInvoke("get_metrics", { idleThreshold: idleThreshold ?? 1.0 });
 
   if (data == null || typeof data !== "object") {
@@ -215,8 +221,10 @@ export type KillTarget = { pid: number; startTime: number };
 
 /** Kills multiple processes by (pid, startTime). Returns killed PIDs and failures. */
 export async function ipcKillProcesses(targets: KillTarget[]): Promise<KillProcessesResult> {
-  if (!Array.isArray(targets) || targets.length === 0 || targets.length > 50) {
-    throw new IPCValidationError("kill_processes args.targets", targets, "Expected 1-50 kill targets");
+  // Empty batch is aligned with the backend: it returns an empty
+  // result instead of erroring (#134). The 50 cap mirrors MAX_KILL_BATCH.
+  if (!Array.isArray(targets) || targets.length > 50) {
+    throw new IPCValidationError("kill_processes args.targets", targets, "Expected 0-50 kill targets");
   }
   for (let i = 0; i < targets.length; i++) {
     const target = targets[i];

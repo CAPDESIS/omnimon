@@ -930,7 +930,10 @@
     "syncing": "Sincronizando...",
     "syncSuccess": "Sincronización completada ({bytes} bytes subidos).",
     "saved": "¡Clave guardada correctamente!",
-    "error": "Error: {error}"
+    "error": "Error: {error}",
+    "consent": "Permitir sincronización en la nube (desactivado por defecto)",
+    "fields": "Al sincronizar, OmniMon sube una captura de telemetría a CrabNebula: versión de la app, totales de CPU, memoria y swap, tasas de red y número total de procesos. De hasta 50 procesos envía además el PID, el nombre, la memoria, el % de CPU, las tasas de red y si es un proceso del sistema. Nunca se envían rutas ni iconos de procesos. Los datos se cifran con una clave derivada de tu clave API. CrabNebula recibe esa misma clave API, así que puede descifrarlos: el cifrado no los oculta a CrabNebula.",
+    "consentRequired": "La sincronización en la nube ahora necesita tu permiso. Tu clave sigue guardada, pero no se sube nada hasta que marques esta casilla."
   },
   "themeSelector": {
     "selectTheme": "Seleccionar tema",
@@ -963,6 +966,8 @@
     "processNotFound": "No se encontró el proceso.",
     "invalidPid": "PID inválido.",
     "protectedProcess": "No se pueden terminar procesos protegidos.",
+    "killFailed": "No se pudo terminar el proceso. Puede requerir permisos de administrador.",
+    "identityMismatch": "No se terminó el proceso porque su PID podría pertenecer ahora a otro. Actualiza la lista e inténtalo de nuevo.",
     "unknownAiProvider": "Proveedor de IA desconocido.",
     "unknownBrowser": "Navegador no soportado.",
     "invalidTabId": "Identificador de pestaña inválido.",

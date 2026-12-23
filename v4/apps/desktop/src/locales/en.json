@@ -930,7 +930,10 @@
     "syncing": "Syncing...",
     "syncSuccess": "Sync completed ({bytes} bytes uploaded).",
     "saved": "Key saved successfully!",
-    "error": "Error: {error}"
+    "error": "Error: {error}",
+    "consent": "Allow cloud sync (off by default)",
+    "fields": "When you sync, OmniMon uploads a telemetry snapshot to CrabNebula: app version, CPU, memory and swap totals, network rates and total process count. For up to 50 processes it also sends the PID, name, memory, CPU %, network rates and whether it is a system process. Process paths and icons are never sent. The data is encrypted with a key derived from your API key. CrabNebula receives that same API key, so it can decrypt the data: encryption does not hide it from CrabNebula.",
+    "consentRequired": "Cloud sync now needs your permission. Your key is still saved, but nothing is uploaded until you check this box."
   },
   "themeSelector": {
     "selectTheme": "Select theme",
@@ -963,6 +966,8 @@
     "processNotFound": "The process was not found.",
     "invalidPid": "Invalid PID.",
     "protectedProcess": "Protected processes cannot be terminated.",
+    "killFailed": "The process could not be terminated. It may need administrator permissions.",
+    "identityMismatch": "The process was not terminated because its PID may now belong to another process. Refresh the list and try again.",
     "unknownAiProvider": "Unknown AI provider.",
     "unknownBrowser": "Unsupported browser.",
     "invalidTabId": "Invalid tab identifier.",

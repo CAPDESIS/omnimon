@@ -115,6 +115,14 @@ describe("localizeBackendError", () => {
     );
   });
 
+  it("maps the stable kill codes sent by the backend (#134)", () => {
+    expect(localizeBackendError("error_process_not_found:42")).toBe("The process was not found.");
+    expect(localizeBackendError("error_invalid_pid:1")).toBe("Invalid PID.");
+    expect(localizeBackendError("error_blocked:7:rate limited")).toBe("Protected processes cannot be terminated.");
+    expect(localizeBackendError("error_kill_failed:42")).toMatch(/could not be terminated/);
+    expect(localizeBackendError("error_identity_mismatch:42")).toMatch(/may now belong to another process/);
+  });
+
   it("trims and passes unknown messages through untouched", () => {
     expect(localizeBackendError("  something odd happened  ")).toBe(
       "something odd happened",

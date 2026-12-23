@@ -123,6 +123,13 @@ describe("ipcGetMetrics", () => {
     expect(result.stats.ram_total_gb).toBe(16);
   });
 
+  it("rejects non-finite idleThreshold before invoking", async () => {
+    mockInvoke.mockClear();
+    await expect(ipcGetMetrics(Number.NaN)).rejects.toThrow(IPCValidationError);
+    await expect(ipcGetMetrics(Number.POSITIVE_INFINITY)).rejects.toThrow(IPCValidationError);
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
   it("rejects null response", async () => {
     mockInvoke.mockResolvedValue(null);
     await expect(ipcGetMetrics()).rejects.toThrow(IPCValidationError);
@@ -218,6 +225,13 @@ describe("ipcKillProcesses", () => {
     const result = await ipcKillProcesses([t1, t2]);
     expect(result.killed).toEqual([1]);
     expect(result.failed).toEqual([[2, "permission denied"]]);
+  });
+
+  it("accepts an empty batch (aligned with backend Ok empty)", async () => {
+    mockInvoke.mockResolvedValue({ killed: [], failed: [] });
+    const result = await ipcKillProcesses([]);
+    expect(result).toEqual({ killed: [], failed: [] });
+    expect(mockInvoke).toHaveBeenCalledWith("kill_processes", { targets: [] });
   });
 
   it("rejects PID-only arrays (old format)", async () => {
