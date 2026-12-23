@@ -1,3 +1,10 @@
+import {
+  AI_DEFAULT_MODEL,
+  AI_DEFAULT_MODEL_ANTHROPIC,
+  AI_DEFAULT_MODEL_GEMINI,
+  AI_DEFAULT_MODEL_OLLAMA,
+} from "./constants";
+
 export interface ProcessEntry {
   pid: number;
   name: string;
@@ -333,14 +340,14 @@ export const AI_PROVIDERS: AiProviderDef[] = [
     id: "ollama",
     label: "settings.providers.ollama",
     requiresApiKey: false,
-    models: ["llama3.2", "llama3.1", "mistral", "gemma2", "qwen2.5"],
+    models: [AI_DEFAULT_MODEL_OLLAMA, "llama3.1", "mistral", "gemma2", "qwen2.5"],
   },
   {
     id: "openrouter",
     label: "settings.providers.openrouter",
     requiresApiKey: true,
     models: [
-      "meta-llama/llama-3.2-3b-instruct:free",
+      AI_DEFAULT_MODEL,
       "google/gemini-2.0-flash-001",
       "meta-llama/llama-3.1-8b-instruct",
       "anthropic/claude-sonnet-4",
@@ -353,7 +360,7 @@ export const AI_PROVIDERS: AiProviderDef[] = [
     label: "settings.providers.gemini",
     requiresApiKey: true,
     models: [
-      "gemini-2.0-flash",
+      AI_DEFAULT_MODEL_GEMINI,
       "gemini-1.5-flash-8b",
       "gemini-2.5-flash-preview-05-20",
     ],
@@ -362,7 +369,7 @@ export const AI_PROVIDERS: AiProviderDef[] = [
     id: "anthropic",
     label: "settings.providers.anthropic",
     requiresApiKey: true,
-    models: ["claude-sonnet-4-20250514", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022"],
+    models: ["claude-sonnet-4-20250514", AI_DEFAULT_MODEL_ANTHROPIC, "claude-3-5-haiku-20241022"],
   },
 ];
 

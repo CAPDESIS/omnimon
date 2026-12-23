@@ -55,6 +55,15 @@ export const AI_DEFAULT_PROVIDER = "openrouter";
 /** Default AI model used when the user has not configured one yet. */
 export const AI_DEFAULT_MODEL = "meta-llama/llama-3.2-3b-instruct:free";
 
+/** Default Ollama model. Mirrors `AiProvider::default_model()` in crates/core/src/ai.rs. */
+export const AI_DEFAULT_MODEL_OLLAMA = "llama3.2";
+
+/** Default Gemini model. Mirrors `AiProvider::default_model()` in crates/core/src/ai.rs. */
+export const AI_DEFAULT_MODEL_GEMINI = "gemini-2.0-flash";
+
+/** Default Anthropic model. Mirrors `AiProvider::default_model()` in crates/core/src/ai.rs. */
+export const AI_DEFAULT_MODEL_ANTHROPIC = "claude-haiku-4-5-20251001";
+
 /** Timeout (ms) for a single AI chat request before we abort. */
 export const AI_CHAT_TIMEOUT_MS = 120_000;
 

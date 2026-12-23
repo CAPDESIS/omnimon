@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProcessEntry } from "../../lib/types";
+import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../../lib/constants";
 import {
   processes,
   stats,
@@ -585,6 +586,10 @@ describe("analyzeWithAi", () => {
 
     await analyzeWithAi();
 
+    expect(mockInvoke).toHaveBeenCalledWith("analyze_processes", expect.objectContaining({
+      provider: AI_DEFAULT_PROVIDER,
+      model: AI_DEFAULT_MODEL,
+    }));
     expect(get(aiError)).toBe("No API key configured. Go to Settings to add your API key.");
     expect(get(aiLoading)).toBe(false);
   });
