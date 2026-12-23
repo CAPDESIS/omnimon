@@ -1474,12 +1474,16 @@ fn toggle_main_window(app: &tauri::AppHandle) {
 /// The webview store always resolves to Tauri's `app_data_dir`. Honoring
 /// `OMNIMON_DATA_DIR` only in the core would read other preferences than the
 /// ones the user saves here, privacy mode included.
-fn drop_data_dir_override() {
+///
+/// `main` calls it before opening the log file, so it reports whether there was
+/// an override instead of logging it.
+pub fn drop_data_dir_override() -> bool {
     let key = macmon_core::settings::DATA_DIR_ENV;
-    if std::env::var_os(key).is_some() {
-        tracing::warn!("{key} only applies to the CLI and the TUI; ignoring it");
+    let present = std::env::var_os(key).is_some();
+    if present {
         std::env::remove_var(key);
     }
+    present
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

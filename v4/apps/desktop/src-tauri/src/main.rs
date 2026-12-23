@@ -16,7 +16,15 @@ fn default_directive() -> &'static str {
 fn main() {
     // Shared initializer (#142): RUST_LOG EnvFilter + rotating file layer;
     // the profile default directive below is unchanged.
+    // The override goes first: the log lives in the app's own data directory.
+    let dropped_override = macmon_desktop_lib::drop_data_dir_override();
     macmon_core::logging::init_tracing(default_directive());
+    if dropped_override {
+        tracing::warn!(
+            "{} only applies to the CLI and the TUI; ignoring it",
+            macmon_core::settings::DATA_DIR_ENV
+        );
+    }
 
     macmon_desktop_lib::run()
 }

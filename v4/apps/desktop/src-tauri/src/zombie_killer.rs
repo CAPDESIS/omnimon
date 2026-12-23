@@ -307,7 +307,7 @@ pub fn start_engine(app: AppHandle) {
                 run_tick(&app, &mut first_seen, &mut notified);
             }));
             if tick.is_err() {
-                tracing::error!("[zombie_killer] panic in engine tick — skipping this cycle");
+                tracing::error!("[zombie_killer] panic in engine tick; skipping this cycle");
             }
         }
     });

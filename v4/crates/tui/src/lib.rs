@@ -15,24 +15,11 @@ use crossterm::{
 };
 use ratatui::prelude::*;
 use std::io;
-use tracing_subscriber::EnvFilter;
-
-fn build_filter(rust_log: Option<&str>) -> EnvFilter {
-    match rust_log {
-        Some(spec) if !spec.trim().is_empty() => {
-            EnvFilter::try_new(spec).unwrap_or_else(|_| EnvFilter::new("warn"))
-        }
-        _ => EnvFilter::new("warn"),
-    }
-}
 
 /// Installs the global tracing subscriber for the TUI if none is registered yet.
+/// File only: stderr is the same terminal the interface is drawn on.
 pub fn init_tracing() {
-    let rust_log = std::env::var("RUST_LOG").ok();
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(build_filter(rust_log.as_deref()))
-        .try_init();
+    core::logging::init_file_tracing("warn");
 }
 
 /// RAII guard that restores terminal raw mode, alternate screen, mouse capture,
@@ -111,13 +98,6 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rust_log_filter_honors_override_and_defaults_to_warn() {
-        assert_eq!(build_filter(Some("debug")).to_string(), "debug");
-        assert_eq!(build_filter(None).to_string(), "warn");
-        assert_eq!(build_filter(Some("  ")).to_string(), "warn");
-    }
 
     #[test]
     fn init_tracing_is_idempotent() {

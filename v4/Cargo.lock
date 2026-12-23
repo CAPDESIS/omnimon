@@ -842,7 +842,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "zeroize",
 ]
 
@@ -3720,7 +3719,6 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-store",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -3733,7 +3731,6 @@ dependencies = [
  "ratatui",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "unicode-width",
 ]
 

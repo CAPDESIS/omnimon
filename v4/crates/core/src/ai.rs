@@ -224,7 +224,7 @@ fn resolve_api_url(provider: AiProvider) -> String {
     };
     match validate_key_bearing_url(&raw) {
         Ok(()) => {
-            tracing::warn!("[env-url] override activo: {env_key}={}", raw.trim());
+            tracing::warn!("[env-url] override activo: {env_key}");
             raw
         }
         Err(reason) => {
@@ -565,6 +565,8 @@ async fn send_with_retry(
                 }
             }
             Err(e) => {
+                // The URL of a custom endpoint may carry a token.
+                let e = e.without_url();
                 tracing::warn!("[ai-retry] attempt {attempt}/{MAX_RETRIES} network error: {e}");
                 if attempt == MAX_RETRIES {
                     return Err(Box::new(e));
@@ -1864,7 +1866,10 @@ pub async fn chat_with_tools(
                 .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             // The body can quote the prompt or part of the key: it goes to the
             // caller, never to the log file.
-            tracing::error!("[ai-chat] request rejected, error body {} bytes", body_text.len());
+            tracing::error!(
+                "[ai-chat] request rejected, error body {} bytes",
+                body_text.len()
+            );
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1901,7 +1906,7 @@ pub async fn chat_with_tools(
         })
         .await?;
         let status = resp.status();
-        tracing::warn!(
+        tracing::debug!(
             "[ai-chat] openai-compat response status={}",
             status.as_u16()
         );
@@ -1912,7 +1917,10 @@ pub async fn chat_with_tools(
                 .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             // The body can quote the prompt or part of the key: it goes to the
             // caller, never to the log file.
-            tracing::error!("[ai-chat] request rejected, error body {} bytes", body_text.len());
+            tracing::error!(
+                "[ai-chat] request rejected, error body {} bytes",
+                body_text.len()
+            );
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1976,7 +1984,7 @@ where
 
     let system_len = system_prompt.len();
     let history_len: usize = messages.iter().map(|(r, c)| r.len() + c.len()).sum();
-    tracing::warn!(
+    tracing::debug!(
         "[ai-stream] provider={provider:?} model={model} system_prompt_len={system_len} history_msgs={} history_bytes={history_len}",
         messages.len()
     );

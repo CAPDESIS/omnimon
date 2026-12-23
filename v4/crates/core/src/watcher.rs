@@ -520,7 +520,7 @@ pub fn start_watcher() {
                         }
                         Err(_) => {
                             tracing::error!(
-                                "[watcher] panic in monitoring tick — skipping this cycle"
+                                "[watcher] panic in monitoring tick; skipping this cycle"
                             );
                         }
                     }

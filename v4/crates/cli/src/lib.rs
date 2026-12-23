@@ -755,8 +755,12 @@ fn build_runtime() -> tokio::runtime::Runtime {
 }
 
 pub fn run() -> Result<(), i32> {
-    init_tracing();
-    run_cli(Cli::parse())
+    let cli = Cli::parse();
+    // The TUI owns the terminal and installs its own file-only subscriber.
+    if !matches!(cli.command, Commands::Tui) {
+        init_tracing();
+    }
+    run_cli(cli)
 }
 
 pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {

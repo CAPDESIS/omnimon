@@ -1362,13 +1362,6 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                 error = %err,
                 "[automations] failed to kill process"
             );
-            tracing::warn!(
-                "[automations] failed to kill {} (PID {}) for rule {}: {}",
-                proc_name,
-                pid,
-                rule.id,
-                err
-            );
             if let Err(e) = app.emit(
                 "automation-kill-failed",
                 serde_json::json!({
