@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
-  import { trapFocus } from "../lib/focusTrap";
+  import { onMount, type Snippet } from "svelte";
+  import { focusFirstFocusable, rememberActiveElement, restoreFocus, trapFocus } from "../lib/focusTrap";
 
   interface Props {
     titleId: string;
@@ -13,6 +13,7 @@
     panelClass?: string;
     closeOnBackdrop?: boolean;
     closeOnEscape?: boolean;
+    manageFocus?: boolean;
     children?: Snippet;
   }
 
@@ -27,11 +28,24 @@
     panelClass = "",
     closeOnBackdrop = true,
     closeOnEscape = true,
+    manageFocus = true,
     children,
   }: Props = $props();
 
   let panelEl = $state<HTMLDivElement | undefined>();
   let hasClosed = false;
+
+  // Move focus into the dialog on open and return it to the trigger on
+  // close (#344), matching ProcessDetailsModal's use of the same helpers.
+  // Consumers that manage focus themselves (ConfirmDialog focuses "No"
+  // and restores its own trigger) opt out with manageFocus={false} so the
+  // two captures do not fight over document.activeElement.
+  onMount(() => {
+    if (!manageFocus) return;
+    const previouslyFocused = rememberActiveElement();
+    focusFirstFocusable(panelEl);
+    return () => restoreFocus(previouslyFocused);
+  });
 
   function triggerClose() {
     if (hasClosed) return;

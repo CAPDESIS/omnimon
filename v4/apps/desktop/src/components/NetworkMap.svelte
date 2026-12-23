@@ -833,7 +833,17 @@
                   </thead>
                   <tbody>
                     {#each visibleConnections as conn (conn.pid + conn.remote_addr + conn.remote_port + conn.direction)}
-                      <tr class="clickable-row" onclick={() => selectedNodeId = conn.remote_addr}>
+                      <tr
+                        class="clickable-row"
+                        tabindex="0"
+                        onclick={() => selectedNodeId = conn.remote_addr}
+                        onkeydown={(event: KeyboardEvent) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            selectedNodeId = conn.remote_addr;
+                          }
+                        }}
+                      >
                         <td class="col-process">{conn.process_name}</td>
                         <td class="col-addr mono">{conn.remote_addr}</td>
                         <td class="col-port mono">{conn.remote_port}</td>

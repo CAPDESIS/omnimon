@@ -398,4 +398,23 @@ describe("Plugins", () => {
       expect(screen.getByRole("button", { name: "Enable" })).not.toBeDisabled();
     });
   });
+
+  it("cierra con Escape desde el interior y restaura el foco al disparador (#344)", async () => {
+    const onclose = vi.fn();
+    const trigger = document.createElement("button");
+    trigger.textContent = "Abrir plugins";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    try {
+      const { unmount } = render(Plugins, { props: { onclose } });
+      await screen.findByRole("dialog", { name: "Plugins" });
+      const focused = document.activeElement as HTMLElement;
+      await fireEvent.keyDown(focused, { key: "Escape" });
+      expect(onclose).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
 });

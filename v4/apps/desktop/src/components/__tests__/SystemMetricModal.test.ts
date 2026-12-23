@@ -21,6 +21,8 @@ const {
   mockSwapSeries,
   mockFocusFirstFocusable,
   mockTrapFocus,
+  mockRememberActiveElement,
+  mockRestoreFocus,
   mockLoadNetworkMap,
 } = vi.hoisted(() => {
   const { writable } = require("svelte/store") as typeof import("svelte/store");
@@ -53,6 +55,8 @@ const {
     ]),
     mockFocusFirstFocusable: vi.fn(),
     mockTrapFocus: vi.fn(),
+    mockRememberActiveElement: vi.fn(() => null),
+    mockRestoreFocus: vi.fn(),
     mockLoadNetworkMap: vi.fn(async () => ({ default: function NetworkMapStub() {} })),
   };
 });
@@ -82,6 +86,8 @@ vi.mock("../../stores/processes", () => ({
 vi.mock("../../lib/focusTrap", () => ({
   focusFirstFocusable: mockFocusFirstFocusable,
   trapFocus: mockTrapFocus,
+  rememberActiveElement: mockRememberActiveElement,
+  restoreFocus: mockRestoreFocus,
 }));
 
 function makeProc(overrides: Partial<ProcessEntry> = {}): ProcessEntry {
@@ -428,5 +434,20 @@ describe("SystemMetricModal", () => {
     });
 
     expect(mockFocusFirstFocusable).toHaveBeenCalled();
+  });
+
+  it("inspecciona un proceso con Enter en su fila (#344)", async () => {
+    const oninspect = vi.fn();
+    render(SystemMetricModal, {
+      props: { metric: "cpu", onclose: vi.fn(), oninspect },
+    });
+
+    const row = screen.getAllByText("Chrome")[0].closest("tr") as HTMLElement;
+    expect(row.getAttribute("tabindex")).toBe("0");
+
+    await fireEvent.keyDown(row, { key: "Enter" });
+
+    expect(oninspect).toHaveBeenCalledTimes(1);
+    expect(oninspect.mock.calls[0][0].name).toBe("Chrome");
   });
 });

@@ -5,6 +5,7 @@
   import { networkAlertRules } from "../stores/preferences";
   import { closeModalsEpoch } from "../stores/uiActions";
   import type { NetworkAlertCondition, NetworkAlertDirection, NetworkAlertRule, NetworkAlertSeverity } from "../lib/types";
+  import { focusFirstFocusable, rememberActiveElement, restoreFocus, trapFocus } from "../lib/focusTrap";
 
   type ConditionKind = NetworkAlertCondition["kind"];
 
@@ -22,6 +23,20 @@
 
   let showModal = $state(false);
   let editId = $state<string | null>(null);
+
+  // Focus management (#344): focus the form on open, restore the trigger
+  // on close. The dialog is mounted conditionally, so track transitions.
+  let cardEl = $state<HTMLDivElement | undefined>();
+  let modalReturnFocus: HTMLElement | null = null;
+  $effect(() => {
+    if (showModal) {
+      modalReturnFocus = rememberActiveElement();
+      focusFirstFocusable(cardEl);
+    } else if (modalReturnFocus) {
+      restoreFocus(modalReturnFocus);
+      modalReturnFocus = null;
+    }
+  });
 
   onMount(() => {
     let initialized = false;
@@ -270,6 +285,10 @@
       if (event.target === event.currentTarget) showModal = false;
     }}
     onkeydown={(event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        trapFocus(event, cardEl);
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         showModal = false;
@@ -280,11 +299,12 @@
       class="modal-card"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="network-alert-rule-title"
       tabindex="-1"
+      bind:this={cardEl}
       onclick={(event: MouseEvent) => event.stopPropagation()}
-      onkeydown={(event: KeyboardEvent) => event.stopPropagation()}
     >
-      <h3>{editId ? t("networkAlerts.editRule") : t("networkAlerts.newRule")}</h3>
+      <h3 id="network-alert-rule-title">{editId ? t("networkAlerts.editRule") : t("networkAlerts.newRule")}</h3>
 
       <label>
         <span>{t("networkAlerts.name")}</span>
