@@ -951,6 +951,8 @@
     "connectionsDetail": "{count} connections"
   },
   "errors": {
+    "unexpectedTitle": "Unexpected error",
+    "unexpectedBody": "Something went wrong. The error was logged; if it keeps happening, restart the app.",
     "aiRulesPayloadTooLarge": "The AI rules payload is too large.",
     "networkRulesPayloadTooLarge": "The network alert rules payload is too large.",
     "invalidNetworkRulesJson": "The network alert rules payload is invalid.",

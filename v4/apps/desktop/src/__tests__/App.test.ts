@@ -309,6 +309,25 @@ describe("App AI Command Bar", () => {
     }
   });
 
+  it("opens the TradingView license link through the shell plugin on desktop (#164)", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockClear();
+    try {
+      render(HelpCenterModal, { props: { onclose: vi.fn() } });
+      const link = screen.getByRole("link", { name: /TradingView/i });
+      // Sin href en desktop: el webview no debe intentar navegar el anchor.
+      expect(link.getAttribute("href")).toBeNull();
+      await fireEvent.click(link);
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith("plugin:shell|open", {
+          path: "https://www.tradingview.com/",
+        });
+      });
+    } finally {
+      vi.mocked(isTauri).mockReturnValue(false);
+    }
+  });
+
   it("permits only the app's external destinations through the shell plugin", () => {
     const scope = new RegExp(`^${tauriConfig.plugins.shell.open}$`);
     for (const url of [

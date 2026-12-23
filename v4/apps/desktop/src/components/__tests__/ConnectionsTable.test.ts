@@ -91,6 +91,13 @@ describe("ConnectionsTable", () => {
     expect(mockState.filter.hideLocalhost).toBe(true);
   });
 
+  it("wraps the table in a horizontal scroll container (#164)", () => {
+    const { container } = render(ConnectionsTable);
+    const scroller = container.querySelector(".table-scroll");
+    expect(scroller).not.toBeNull();
+    expect(scroller?.querySelector("table.connections-table")).not.toBeNull();
+  });
+
   it("shows expanded row details when clicking a connection", async () => {
     render(ConnectionsTable);
 

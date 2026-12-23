@@ -94,6 +94,7 @@
     <input type="number" placeholder={t("networkConnections.minSpeed")} value={networkState.filter.minSpeed} oninput={updateMinSpeed} />
   </div>
 
+  <div class="table-scroll">
   <table class="connections-table">
     <thead>
       <tr>
@@ -132,6 +133,7 @@
       {/each}
     </tbody>
   </table>
+  </div>
 </div>
 
 <style>
@@ -152,8 +154,16 @@
     border-radius: 4px;
   }
 
+  .table-scroll {
+    overflow-x: auto;
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+  }
+
   .connections-table {
     width: 100%;
+    min-width: 640px;
     border-collapse: collapse;
     text-align: left;
   }

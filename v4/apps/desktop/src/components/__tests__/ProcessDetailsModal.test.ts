@@ -89,6 +89,25 @@ describe("rendering", () => {
     expect(screen.getByText("No")).toBeInTheDocument(); // is_system
   });
 
+  it("cancela el RAF de foco al desmontar y el callback tardío no enfoca (#164)", () => {
+    let pendingCb: FrameRequestCallback | null = null;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      pendingCb = cb;
+      return 7;
+    });
+    const cancelSpy = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const { unmount } = render(ProcessDetailsModal, {
+      props: { process: makeProc(), onclose: vi.fn() },
+    });
+    expect(pendingCb).not.toBeNull();
+    unmount();
+    expect(cancelSpy).toHaveBeenCalledWith(7);
+    // Si el callback igual se dispara tras desmontar, el guard lo detiene.
+    expect(() => pendingCb?.(0)).not.toThrow();
+    vi.unstubAllGlobals();
+  });
+
   it("renders dialog with correct role", () => {
     render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn() } });
     expect(screen.getByRole("dialog")).toBeInTheDocument();

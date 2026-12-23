@@ -258,7 +258,8 @@
   }
 
   onMount(() => {
-    requestAnimationFrame(() => {
+    const rafId = requestAnimationFrame(() => {
+      if (!modalEl?.isConnected) return;
       const focusables = modalEl ? Array.from(modalEl.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')) : [];
       const preferredCloseButton = focusables.find((element) => element.getAttribute("aria-label") === t("common.close"));
       if (preferredCloseButton) {
@@ -267,6 +268,7 @@
       }
       focusFirstFocusable(modalEl);
     });
+    return () => cancelAnimationFrame(rafId);
   });
 
   function handleWindowKeydown(e: KeyboardEvent) {

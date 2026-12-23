@@ -116,4 +116,10 @@
     font-weight: 600;
     color: var(--accent);
   }
+
+  @media (pointer: coarse) {
+    .tab {
+      min-height: 44px;
+    }
+  }
 </style>

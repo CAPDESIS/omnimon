@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
   import { theme } from "../stores/preferences";
   import { t } from "../lib/i18n";
+  import { logger } from "../lib/logger";
   import type { MetricPoint } from "../stores/metricsHistory";
   import {
     createChart,
@@ -49,6 +50,7 @@
   /** Last applied maxY — used to detect dynamic scale changes */
   let lastMaxY: number | undefined;
   let alive = false;
+  let rafId: number | null = null;
   let knownTheme: string | undefined;
 
   function getVar(name: string): string {
@@ -204,7 +206,7 @@
 
       chart.timeScale().fitContent();
       chartError = false;
-      console.debug("[TvChart] Created OK. Series:", seriesApis.length, "Size:", container.clientWidth, "x", container.clientHeight);
+      logger.debug("[TvChart] Created OK. Series:", seriesApis.length, "Size:", container.clientWidth, "x", container.clientHeight);
     } catch (err) {
       console.error("[TvChart] Init failed:", err);
       chartError = true;
@@ -303,11 +305,12 @@
     alive = true;
     knownTheme = untrack(() => $theme);
     // RAF ensures the container has been laid out with real dimensions
-    requestAnimationFrame(() => {
+    rafId = requestAnimationFrame(() => {
       if (alive && containerEl) initChart(containerEl);
     });
     return () => {
       alive = false;
+      if (rafId !== null) cancelAnimationFrame(rafId);
       destroyChart();
     };
   });
@@ -320,7 +323,8 @@
       if (currentTheme === knownTheme) return;
       knownTheme = currentTheme;
       destroyChart();
-      requestAnimationFrame(() => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
         if (alive && containerEl) initChart(containerEl);
       });
     });

@@ -89,6 +89,7 @@
   import { resolveConfirmDialog } from "./lib/confirm";
   import { listen } from "@tauri-apps/api/event";
   import { t, locale, initI18n, resolvedLocale } from "./lib/i18n";
+  import { logger } from "./lib/logger";
   import { focusNetworkRequest, inspectProcessRequest, askAiRequest, closeModalsEpoch } from "./stores/uiActions";
   import type { LocaleCode } from "./lib/i18n";
   import { focusFirstFocusable, trapFocus, rememberActiveElement, restoreFocus } from "./lib/focusTrap";
@@ -449,7 +450,7 @@
   }
 
   onMount(() => {
-    console.debug("[APP] onMount started");
+    logger.debug("[APP] onMount started");
     let disposed = false;
     const unlistenFns: Array<() => void> = [];
     const registerUnlistener = (promise: Promise<() => void>) => {
@@ -468,12 +469,12 @@
 
     document.addEventListener("click", handleMarkdownLinkClick, true);
     platform = detectPlatform();
-    console.debug(`[APP] Platform detected: ${platform}`);
+    logger.debug(`[APP] Platform detected: ${platform}`);
     document.documentElement.setAttribute("data-platform", platform);
 
     loadPreferences().then(() => {
       if (disposed) return;
-      console.debug("[APP] Preferences loaded, initializing i18n and polling.");
+      logger.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
       startPolling($refreshInterval);
     });
@@ -526,9 +527,9 @@
 
     // AI Chat loads on-click (no observer needed since host is inside {#if collapsed})
 
-    console.debug("[APP] onMount finished");
+    logger.debug("[APP] onMount finished");
     return () => {
-      console.debug("[APP] onMount cleanup (disposed)");
+      logger.debug("[APP] onMount cleanup (disposed)");
       disposed = true;
       document.removeEventListener("click", handleMarkdownLinkClick, true);
       stopPolling();

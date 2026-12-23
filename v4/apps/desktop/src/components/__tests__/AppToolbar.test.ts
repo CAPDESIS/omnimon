@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import AppToolbar from "../AppToolbar.svelte";
 
 vi.mock("../AlertPanel.svelte", () => ({
@@ -39,6 +40,24 @@ describe("AppToolbar", () => {
       },
     });
   }
+
+  it("opens the sponsor link through the shell plugin on desktop (#164)", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockClear();
+    try {
+      renderToolbar();
+      // En desktop no hay anchor navegable: es un botón que delega en Tauri.
+      expect(screen.queryByRole("link", { name: /Sponsor/i })).not.toBeInTheDocument();
+      await fireEvent.click(screen.getByRole("button", { name: /Sponsor/i }));
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith("plugin:shell|open", {
+          path: "https://github.com/sponsors/chochy2001",
+        });
+      });
+    } finally {
+      vi.mocked(isTauri).mockReturnValue(false);
+    }
+  });
 
   it("renders sponsor, grouping and profile controls", () => {
     renderToolbar();

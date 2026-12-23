@@ -18,6 +18,7 @@
   const isDesktop = isTauri();
   const repositoryUrl = "https://github.com/CAPDESIS/omnimon";
   const reportUrl = `${repositoryUrl}/issues/new?template=bug_report.yml`;
+  const tradingViewUrl = "https://www.tradingview.com/";
 
   async function openExternalLink(url: string) {
     failedLink = null;
@@ -167,7 +168,28 @@
         <p>{t("helpCenter.licensesBody")}</p>
         <div class="license-list">
           <div class="license-item">
-            <a class="license-name" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">{t("helpCenter.licenseTv")}</a>
+            <a
+              class="license-name"
+              href={isDesktop ? undefined : tradingViewUrl}
+              target={isDesktop ? undefined : "_blank"}
+              rel={isDesktop ? undefined : "noopener noreferrer"}
+              role={isDesktop ? "link" : undefined}
+              tabindex={isDesktop ? 0 : undefined}
+              onclick={isDesktop
+                ? (e: MouseEvent) => {
+                    e.preventDefault();
+                    void openExternalLink(tradingViewUrl);
+                  }
+                : undefined}
+              onkeydown={isDesktop
+                ? (e: KeyboardEvent) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void openExternalLink(tradingViewUrl);
+                    }
+                  }
+                : undefined}
+            >{t("helpCenter.licenseTv")}</a>
             <span class="license-desc">{t("helpCenter.licenseTvDesc")}</span>
           </div>
           <div class="license-item">
