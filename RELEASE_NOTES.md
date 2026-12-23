@@ -1,4 +1,4 @@
-> [!NOTE] Corte historico fechado (2026-10-26) - notas hasta v6.8.0; consulta README.md / CHANGELOG.md / GitHub Releases para el estado vigente (v6.8.1 publicado 2026-11-05).
+> [!NOTE] Corte historico fechado (2026-10-26) - notas hasta v6.8.0; consulta README.md / CHANGELOG.md / GitHub Releases para el estado vigente (v6.8.2 publicado 2026-11-30, @ a06daa08; v6.8.1 el 2026-11-05).
 
 # OmniMon v6.8.0 Release Notes
 

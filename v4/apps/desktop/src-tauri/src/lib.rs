@@ -1528,7 +1528,7 @@ pub fn run() {
                             // Emit to frontend for UI handling
                             let _ = app_for_alerts.emit("security-alert", alert);
 
-                            // TODO: Add notification actions when user clicks
+                            // TODO(#143): Add notification actions when user clicks
                             // tauri-plugin-notification supports actions on Windows/macOS
                             // but requires frontend to handle the response via event listeners
                         }
@@ -1541,7 +1541,7 @@ pub fn run() {
                             // Emit to frontend for UI handling
                             let _ = app_for_alerts.emit("network-alert", alert);
 
-                            // TODO: Add notification actions when user clicks
+                            // TODO(#143): Add notification actions when user clicks
                             // Example: Show "Terminate Process" and "Ignore" buttons
                             // The frontend should register event listeners for these actions
                         }
