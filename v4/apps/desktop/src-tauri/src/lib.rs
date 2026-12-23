@@ -677,7 +677,20 @@ fn get_api_key_with_fallback(app: &AppHandle, provider: &str) -> Result<String, 
     // the worst case is that the user must re-enter the key — the secret is
     // never left on disk after this function has observed it.
     store.delete(service);
-    if let Err(e) = store.save() {
+    // Retry the deletion persist a few times (#140): a transient store
+    // error must not be the reason a plain-text secret survives on disk.
+    // The key itself is already in memory; only the wipe is retried.
+    let mut wipe_error: Option<String> = None;
+    for _attempt in 0..3 {
+        match store.save() {
+            Ok(()) => {
+                wipe_error = None;
+                break;
+            }
+            Err(e) => wipe_error = Some(e.to_string()),
+        }
+    }
+    if let Some(e) = wipe_error {
         tracing::error!(
             "Failed to persist legacy-store deletion for {} ({}). Continuing with in-memory key; \
              the disk copy may survive and must be removed manually if this error repeats.",

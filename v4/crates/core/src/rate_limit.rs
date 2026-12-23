@@ -3,7 +3,9 @@
 //! Prevents internal DDoS from rapid frontend invocations by throttling
 //! critical commands (kill_process, AI calls, browser control).
 
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -145,11 +147,11 @@ pub const DEFAULT_AI_DAILY_LIMIT: u32 = 200;
 /// prevents *bursts* (e.g. a loop hitting the API 100x in one second), and
 /// the daily bucket caps *total cost per day*. Both fire independently.
 ///
-/// The counter resets when the UTC day index advances. Persisting the
-/// counter across app restarts is deliberately not done — a restart-evasion
-/// attack would require the user to actively restart the app many times in
-/// a day, which is both unlikely and already rate-limited by the token
-/// bucket.
+/// The counter resets when the UTC day index advances. Counters are
+/// persisted to `daily_limits.json` (see [`check_daily_limit`]) so a
+/// restart does not refund today's budget — previously a restart reset
+/// the counter and let a runaway loop bypass the daily cost cap by
+/// relaunching the app (#140). The token bucket still bounds bursts.
 #[derive(Debug)]
 pub struct DailyBucket {
     count: u32,
@@ -163,6 +165,22 @@ impl DailyBucket {
             count: 0,
             limit,
             day_index: 0,
+        }
+    }
+
+    /// Rebuild a bucket from a persisted counter. A stored count from a
+    /// previous UTC day is discarded (the budget renews daily); today's
+    /// count is restored so a restart does not refund spent calls.
+    fn from_stored(stored: Option<StoredDailyCount>, limit: u32) -> Self {
+        let today = Self::current_day_index();
+        let count = match stored {
+            Some(stored) if stored.day_index == today => stored.count,
+            _ => 0,
+        };
+        Self {
+            count,
+            limit,
+            day_index: today,
         }
     }
 
@@ -211,6 +229,52 @@ fn daily_limiters() -> &'static Mutex<HashMap<&'static str, DailyBucket>> {
     DAILY_LIMITERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// On-disk shape of one persisted daily counter.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct StoredDailyCount {
+    day_index: u64,
+    count: u32,
+}
+
+fn daily_limits_path() -> PathBuf {
+    let mut path = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    path.push("com.omnimon.desktop");
+    path.push("daily_limits.json");
+    path
+}
+
+/// Load persisted counters. A missing file yields an empty map; a corrupt
+/// file also yields empty (with a warning) — the next successful consume
+/// rewrites it atomically. Losing a corrupt counter file degrades to the
+/// pre-persistence behavior instead of wedging the limiter.
+fn load_daily_counts(path: &Path) -> BTreeMap<String, StoredDailyCount> {
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "daily rate-limit counters file is corrupt; starting from zero"
+                );
+                BTreeMap::new()
+            }
+        },
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+fn save_daily_counts(
+    path: &Path,
+    counts: &BTreeMap<String, StoredDailyCount>,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec(counts).map_err(|e| e.to_string())?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::secure_fs::create_private_dir(parent).map_err(|e| e.to_string())?;
+    }
+    crate::secure_fs::write_atomic(path, &bytes).map_err(|e| e.to_string())
+}
+
 /// Check whether a command is within its daily budget.
 ///
 /// `effective_limit` is the per-call cap from user settings (e.g. 200).
@@ -218,16 +282,58 @@ fn daily_limiters() -> &'static Mutex<HashMap<&'static str, DailyBucket>> {
 /// unenforceable and every call is allowed), which lets the UI offer an
 /// explicit "unlimited" mode for offline providers like Ollama.
 pub fn check_daily_limit(bucket_name: &'static str, effective_limit: u32) -> Result<(), String> {
+    check_daily_limit_at(&daily_limits_path(), bucket_name, effective_limit)
+}
+
+fn check_daily_limit_at(
+    path: &Path,
+    bucket_name: &'static str,
+    effective_limit: u32,
+) -> Result<(), String> {
     if effective_limit == 0 {
         return Ok(());
     }
     let mut guard = daily_limiters()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !guard.contains_key(bucket_name) {
+        // First touch this process: hydrate from disk so a restart does
+        // not refund today's spend (#140). Buckets already in memory are
+        // authoritative and never re-read.
+        let stored = load_daily_counts(path).get(bucket_name).copied();
+        guard.insert(
+            bucket_name,
+            DailyBucket::from_stored(stored, effective_limit),
+        );
+    }
     let bucket = guard
-        .entry(bucket_name)
-        .or_insert_with(|| DailyBucket::new(effective_limit));
+        .get_mut(bucket_name)
+        .expect("bucket just inserted or already present");
     if bucket.try_acquire(effective_limit) {
+        // Persist while still holding the lock, on purpose: the write is a
+        // sub-ms atomic rename (0600 + fsync) of a tiny file, and dropping
+        // the lock first would let a concurrent consume persist a stale
+        // snapshot over a fresher one, losing an increment. The calls this
+        // protects are LLM requests; the lock hold is noise next to them.
+        let snapshot: BTreeMap<String, StoredDailyCount> = guard
+            .iter()
+            .map(|(name, b)| {
+                (
+                    name.to_string(),
+                    StoredDailyCount {
+                        day_index: b.day_index,
+                        count: b.count,
+                    },
+                )
+            })
+            .collect();
+        if let Err(err) = save_daily_counts(path, &snapshot) {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to persist daily rate-limit counters; in-memory counters remain authoritative this session"
+            );
+        }
         Ok(())
     } else {
         let (used, limit) = bucket.snapshot();
@@ -344,13 +450,23 @@ mod tests {
     // which provides the same isolation without racing against peer tests
     // that also wipe the global map.
 
+    /// Unique temp path per daily test so persistence never touches the
+    /// real `daily_limits.json` and parallel tests stay isolated.
+    fn daily_test_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("omnimon-daily-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create daily test temp dir");
+        dir.join("daily_limits.json")
+    }
+
     #[test]
     fn daily_bucket_allows_up_to_limit() {
-        assert!(check_daily_limit("daily_allows_up_to_limit", 3).is_ok());
-        assert!(check_daily_limit("daily_allows_up_to_limit", 3).is_ok());
-        assert!(check_daily_limit("daily_allows_up_to_limit", 3).is_ok());
+        let path = daily_test_path("allows");
+        assert!(check_daily_limit_at(&path, "daily_allows_up_to_limit", 3).is_ok());
+        assert!(check_daily_limit_at(&path, "daily_allows_up_to_limit", 3).is_ok());
+        assert!(check_daily_limit_at(&path, "daily_allows_up_to_limit", 3).is_ok());
         // 4th call in the same UTC day must be rejected.
-        let err = check_daily_limit("daily_allows_up_to_limit", 3).unwrap_err();
+        let err = check_daily_limit_at(&path, "daily_allows_up_to_limit", 3).unwrap_err();
         assert!(err.contains("Daily AI call limit reached"));
         assert!(err.contains("3/3"));
     }
@@ -359,18 +475,65 @@ mod tests {
     fn daily_bucket_zero_limit_means_unlimited() {
         // Useful for Ollama users: the daily cap is off because there is no
         // per-call cost. Burst bucket still protects against runaway loops.
+        let path = daily_test_path("zero");
         for _ in 0..100 {
-            assert!(check_daily_limit("daily_zero_limit_unlimited", 0).is_ok());
+            assert!(check_daily_limit_at(&path, "daily_zero_limit_unlimited", 0).is_ok());
         }
     }
 
     #[test]
     fn daily_usage_reports_counter_and_limit() {
-        let _ = check_daily_limit("daily_usage_reports", 10);
-        let _ = check_daily_limit("daily_usage_reports", 10);
+        let path = daily_test_path("usage");
+        let _ = check_daily_limit_at(&path, "daily_usage_reports", 10);
+        let _ = check_daily_limit_at(&path, "daily_usage_reports", 10);
         let (used, limit) = daily_usage("daily_usage_reports");
         assert_eq!(used, 2);
         assert_eq!(limit, 10);
+    }
+
+    #[test]
+    fn daily_counts_survive_simulated_restart() {
+        // #140: a restart must not refund today's budget. Simulate it by
+        // dropping the in-memory bucket and re-checking against the same
+        // persisted file.
+        let path = daily_test_path("restart");
+        assert!(check_daily_limit_at(&path, "restart_bucket", 3).is_ok());
+        assert!(check_daily_limit_at(&path, "restart_bucket", 3).is_ok());
+        daily_limiters()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove("restart_bucket");
+        // Hydrated from disk: one more call fits, the next is rejected.
+        assert!(check_daily_limit_at(&path, "restart_bucket", 3).is_ok());
+        let err = check_daily_limit_at(&path, "restart_bucket", 3).unwrap_err();
+        assert!(err.contains("3/3"), "expected persisted count, got: {err}");
+    }
+
+    #[test]
+    fn daily_counts_stale_day_is_ignored() {
+        let path = daily_test_path("stale");
+        let stale = BTreeMap::from([(
+            "stale_bucket".to_string(),
+            StoredDailyCount {
+                day_index: DailyBucket::current_day_index().saturating_sub(1),
+                count: 10,
+            },
+        )]);
+        save_daily_counts(&path, &stale).expect("seed stale counts");
+        // Yesterday's exhausted budget must not block today.
+        assert!(check_daily_limit_at(&path, "stale_bucket", 10).is_ok());
+        let (used, _) = daily_usage("stale_bucket");
+        assert_eq!(used, 1);
+    }
+
+    #[test]
+    fn daily_counts_corrupt_file_starts_empty() {
+        let path = daily_test_path("corrupt");
+        std::fs::write(&path, b"this is not json").expect("seed corrupt file");
+        assert!(check_daily_limit_at(&path, "corrupt_bucket", 2).is_ok());
+        // The next successful consume rewrites valid JSON.
+        let loaded = load_daily_counts(&path);
+        assert_eq!(loaded.get("corrupt_bucket").map(|s| s.count), Some(1));
     }
 
     #[test]

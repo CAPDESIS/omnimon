@@ -210,9 +210,7 @@ pub fn upsert_rules_from_ai_json(payload_json: &str) -> Result<usize, String> {
         ));
     }
 
-    let mut guard = state()
-        .write()
-        .map_err(|_| "rules lock poisoned".to_string())?;
+    let mut guard = write_or_recover(state());
     guard.rules = payload.rules;
     Ok(guard.rules.len())
 }
@@ -226,11 +224,19 @@ pub fn replace_geoip_db_from_json(payload_json: &str) -> Result<usize, String> {
         .filter_map(ParsedGeoCidr::parse)
         .collect::<Vec<_>>();
 
-    let mut guard = state()
-        .write()
-        .map_err(|_| "rules lock poisoned".to_string())?;
+    let mut guard = write_or_recover(state());
     guard.geo_db = parsed;
     Ok(guard.geo_db.len())
+}
+
+/// Toma el write lock recuperando de poison, mismo idioma que el path de
+/// evaluación: un panic previo de otro hilo no debe denegar escrituras
+/// para siempre vía `Err("rules lock poisoned")` (#140).
+fn write_or_recover(lock: &RwLock<RulesState>) -> std::sync::RwLockWriteGuard<'_, RulesState> {
+    lock.write().unwrap_or_else(|poisoned| {
+        tracing::error!("[rules-engine] state lock poisoned on write; recovering");
+        poisoned.into_inner()
+    })
 }
 
 /// Clona las reglas recuperando el guard si el lock está envenenado
@@ -251,9 +257,7 @@ pub fn active_rules() -> Vec<AlertRule> {
 }
 
 pub fn remove_rule_by_id(id: &str) -> Result<bool, String> {
-    let mut guard = state()
-        .write()
-        .map_err(|_| "rules lock poisoned".to_string())?;
+    let mut guard = write_or_recover(state());
     let before = guard.rules.len();
     guard.rules.retain(|r| r.id != id);
     Ok(guard.rules.len() < before)
@@ -539,6 +543,35 @@ mod tests {
         let rules = read_rules_cloned(&lock);
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].id, "poison-watch");
+    }
+
+    #[test]
+    fn write_or_recover_yields_usable_guard_after_poison() {
+        // #140: the write-side helper used by upsert/replace_geoip/remove
+        // must recover like the evaluation path instead of denying writes.
+        // Local lock on purpose: poisoning the global RULES_STATE would
+        // leak into peer tests that unwrap() it.
+        let lock = RwLock::new(RulesState {
+            rules: Vec::new(),
+            geo_db: Vec::new(),
+            last_matched: HashMap::new(),
+        });
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                let _guard = lock.write().unwrap();
+                panic!("poison the rules lock");
+            });
+            let _ = handle.join();
+        });
+        assert!(lock.write().is_err(), "precondición: lock envenenado");
+
+        let mut guard = write_or_recover(&lock);
+        guard
+            .last_matched
+            .insert("probe".to_string(), Instant::now());
+        drop(guard);
+        let guard = write_or_recover(&lock);
+        assert!(guard.last_matched.contains_key("probe"));
     }
 
     #[test]
