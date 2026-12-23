@@ -6,7 +6,7 @@
 
 | Herramienta | Windows | macOS | Linux |
 |-------------|---------|-------|-------|
-| Node.js v18+ | Requerido | Requerido | Requerido |
+| Node.js v24 | Requerido | Requerido | Requerido |
 | Rust (cargo + rustc) | **CRÍTICO** | **CRÍTICO** | **CRÍTICO** |
 | Bun | Recomendado | Recomendado | Recomendado |
 | Visual Studio Build Tools | **CRÍTICO** | — | — |

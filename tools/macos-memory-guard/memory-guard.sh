@@ -14,6 +14,11 @@ STATE_DIR="${MEMORY_GUARD_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omnim
 LOG_FILE="${MEMORY_GUARD_LOG:-$STATE_DIR/memory-guard.log}"
 STATUS_FILE="${MEMORY_GUARD_STATUS:-$STATE_DIR/status.env}"
 METRICS_FILE="${MEMORY_GUARD_METRICS:-$STATE_DIR/metrics.csv}"
+METRICS_HEADER='ts,free_pct,swap_mb,compressor_mb,chrome_mb,top_rss_mb,level,action'
+# Size caps for the daemon's own log/metrics (#152): past the cap the file
+# rotates to "<file>.1" (single backup) instead of growing without bound.
+LOG_MAX_BYTES="${MEMORY_GUARD_LOG_MAX_BYTES:-1048576}"
+METRICS_MAX_BYTES="${MEMORY_GUARD_METRICS_MAX_BYTES:-1048576}"
 CONFIG_FILE="${MEMORY_GUARD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/omnimon/memory-guard.conf}"
 PID_FILE="${MEMORY_GUARD_PID:-$STATE_DIR/memory-guard.pid}"
 LAST_ACTION_FILE="${MEMORY_GUARD_LAST_ACTION:-$STATE_DIR/last_action.txt}"
@@ -89,12 +94,25 @@ ensure_dirs() {
   mkdir -p "$STATE_DIR" "$(dirname "$CONFIG_FILE")" 2>/dev/null || true
   touch "$LOG_FILE" "$METRICS_FILE" 2>/dev/null || true
   if [[ ! -s "$METRICS_FILE" ]]; then
-    printf 'ts,free_pct,swap_mb,compressor_mb,chrome_mb,top_rss_mb,level,action\n' >"$METRICS_FILE" 2>/dev/null || true
+    printf '%s\n' "$METRICS_HEADER" >"$METRICS_FILE" 2>/dev/null || true
+  fi
+}
+
+# Move $1 to $1.1 (single backup) when it exceeds $2 bytes. No-op when the
+# file is missing or under the cap; never fails the daemon (#152).
+rotate_capped() {
+  local file="$1" max_bytes="$2" size
+  [[ -f "$file" ]] || return 0
+  size=$(wc -c <"$file" 2>/dev/null | tr -d ' \t')
+  [[ "$size" =~ ^[0-9]+$ ]] || return 0
+  if (( size > max_bytes )); then
+    mv -f "$file" "$file.1" 2>/dev/null || return 0
   fi
 }
 
 log() {
   local msg="$*"
+  rotate_capped "$LOG_FILE" "$LOG_MAX_BYTES"
   printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$msg" >>"$LOG_FILE" 2>/dev/null || true
 }
 
@@ -622,6 +640,10 @@ last_action=$action
 version=$VERSION
 pid=$dpid
 EOF
+  rotate_capped "$METRICS_FILE" "$METRICS_MAX_BYTES"
+  if [[ ! -s "$METRICS_FILE" ]]; then
+    printf '%s\n' "$METRICS_HEADER" >"$METRICS_FILE" 2>/dev/null || true
+  fi
   printf '%s,%s,%s,%s,%s,%s,%s,%s\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     "$free_pct" "$swap_mb" "$compressor_mb" "$chrome_mb" "$top_rss_mb" "$level" "$action" \
@@ -1505,6 +1527,20 @@ cmd_selftest() {
   [[ "$got" == "32" ]] || { echo "FAIL session_days got=$got"; fail=1; }
   got="$(session_days "10-00:00:00")"
   [[ "$got" == "10" ]] || { echo "FAIL session_days_10 got=$got"; fail=1; }
+
+  # rotate_capped (#152): under-cap and missing files are untouched, an
+  # over-cap file moves to "<file>.1".
+  local rotate_tmp
+  rotate_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mg-selftest.XXXXXX")
+  printf 'small\n' >"$rotate_tmp/small.log"
+  rotate_capped "$rotate_tmp/small.log" 1024
+  [[ -f "$rotate_tmp/small.log" && ! -e "$rotate_tmp/small.log.1" ]] || { echo "FAIL rotate_under_cap"; fail=1; }
+  rotate_capped "$rotate_tmp/missing.log" 1024
+  [[ ! -e "$rotate_tmp/missing.log" ]] || { echo "FAIL rotate_missing"; fail=1; }
+  printf '0123456789abcdef0123456789abcdef\n' >"$rotate_tmp/big.log"
+  rotate_capped "$rotate_tmp/big.log" 16
+  [[ ! -e "$rotate_tmp/big.log" && -f "$rotate_tmp/big.log.1" ]] || { echo "FAIL rotate_over_cap"; fail=1; }
+  rm -rf "$rotate_tmp"
 
   if ! prove_classifier; then
     fail=1

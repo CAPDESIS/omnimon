@@ -64,3 +64,7 @@ tokio = { version = "1", features = ["rt", "time", "macros"] }
 [[bench]]
 name = "watcher_cache"
 harness = false
+
+[[bench]]
+name = "ipc_hotpaths"
+harness = false

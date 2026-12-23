@@ -143,8 +143,10 @@ omnimon auth login "cn_live_..."
 Sync encrypted security reports to CrabNebula Cloud.
 
 ```bash
-omnimon cloud sync --report-path <PATH>
+omnimon cloud sync --report-path <PATH> [--delete-report]
 ```
+
+The local report stays on disk unless you pass `--delete-report`, which removes it after a successful upload.
 
 **Examples:**
 ```bash
@@ -280,8 +282,8 @@ omnimon release generate-keypair
 Sign a release artifact.
 
 ```bash
-omnimon release sign --version 6.3.0 ./target/release/omnimon
-omnimon release sign --version 6.3.0 --key-file ./signing.key ./omnimon.dmg
+omnimon release sign --version 6.8.2 ./target/release/omnimon
+omnimon release sign --version 6.8.2 --key-file ./signing.key ./omnimon.dmg
 ```
 
 Produces a `.sig.json` file alongside the artifact.
@@ -306,8 +308,8 @@ omnimon release checksum ./omnimon
 Generate a release manifest (`releases.json`) for all artifacts in a directory. Auto-detects platform and architecture, signs each artifact, and creates a comprehensive manifest.
 
 ```bash
-omnimon release manifest --version 6.3.0 --dir ./dist
-omnimon release manifest --version 6.3.0 --dir ./dist --output ./releases.json
+omnimon release manifest --version 6.8.2 --dir ./dist
+omnimon release manifest --version 6.8.2 --dir ./dist --output ./releases.json
 ```
 
 #### `verify-manifest [--pubkey <KEY>] <FILE>`

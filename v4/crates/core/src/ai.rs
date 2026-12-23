@@ -304,6 +304,38 @@ pub fn get_api_key(provider: AiProvider) -> Result<String, Box<dyn Error + Send 
     Ok(entry.get_password()?)
 }
 
+/// Presence classification for a provider API key (#150): distinguishes
+/// "nothing saved" from "keyring broken/locked" so callers never have to
+/// treat a denied keyring as a missing key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyStatus {
+    Present,
+    Missing,
+    Unavailable,
+}
+
+/// Classify a keyring read result. Pure: no keyring access, no network.
+pub fn classify_api_key_result(result: &Result<String, keyring::Error>) -> ApiKeyStatus {
+    match result {
+        Ok(_) => ApiKeyStatus::Present,
+        Err(keyring::Error::NoEntry) => ApiKeyStatus::Missing,
+        Err(_) => ApiKeyStatus::Unavailable,
+    }
+}
+
+/// Probe the OS keyring for a provider key status (local only, no network).
+/// Providers that need no key (Ollama) report `Present` via
+/// `requires_api_key` so status stays aligned with `check_api_key`.
+pub fn api_key_status(provider: AiProvider) -> ApiKeyStatus {
+    if !provider.requires_api_key() {
+        return ApiKeyStatus::Present;
+    }
+    match Entry::new(provider.keyring_service(), KEYRING_USER) {
+        Ok(entry) => classify_api_key_result(&entry.get_password()),
+        Err(_) => ApiKeyStatus::Unavailable,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Header helpers
 // ---------------------------------------------------------------------------
@@ -797,7 +829,7 @@ pub struct ChatResponse {
 /// Produce a stable 24-bit pseudonymous token for `input`. Shared by every
 /// privacy-mode helper so identical strings map to the same token across all
 /// redaction surfaces (name, path, URL, etc.).
-fn pseudonym(input: &str) -> u32 {
+pub(crate) fn pseudonym(input: &str) -> u32 {
     let mut hasher = DefaultHasher::new();
     input.hash(&mut hasher);
     (hasher.finish() & 0x00FF_FFFF) as u32
@@ -1075,7 +1107,7 @@ fn redact_string_for_key(s: &str, key: Option<&str>, names: &[&str]) -> String {
     }
 }
 
-fn redact_host_value(value: &str) -> String {
+pub(crate) fn redact_host_value(value: &str) -> String {
     // "203.0.113.7:443" keeps its port; only the host part is tokenized.
     if let Some((host, port)) = value.rsplit_once(':') {
         if !port.is_empty()
@@ -1088,7 +1120,7 @@ fn redact_host_value(value: &str) -> String {
     redact_hostname_or_ip(value, true)
 }
 
-fn scrub_free_text(s: &str, names: &[&str]) -> String {
+pub(crate) fn scrub_free_text(s: &str, names: &[&str]) -> String {
     let mut out = s.to_string();
     for name in names {
         if out.contains(name) {
@@ -2564,6 +2596,26 @@ fn validate_safe_pattern(value: &str, field: &str) -> Result<(), String> {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_api_key_result_distinguishes_missing_from_unavailable() {
+        assert_eq!(
+            classify_api_key_result(&Ok("sk-test".to_string())),
+            ApiKeyStatus::Present
+        );
+        assert_eq!(
+            classify_api_key_result(&Err(keyring::Error::NoEntry)),
+            ApiKeyStatus::Missing
+        );
+        let failure =
+            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+        assert_eq!(
+            classify_api_key_result(&Err(failure)),
+            ApiKeyStatus::Unavailable
+        );
+        // Local providers need no key: status is Present without a probe.
+        assert_eq!(api_key_status(AiProvider::Ollama), ApiKeyStatus::Present);
+    }
     use std::str::FromStr;
     use std::sync::{Arc, Mutex};
 
@@ -2655,6 +2707,31 @@ mod tests {
                     run_sse(handler, &[&bytes[..cut], &bytes[cut..]]).expect("stream");
                 assert_eq!(text, SSE_TEXT, "cut at byte {cut}");
                 assert_eq!(tokens, [SSE_TEXT], "cut at byte {cut}");
+            }
+        }
+    }
+
+    /// RAII env guard (#163 H4): restores the previous value on drop,
+    /// including during unwinding, so a panicking assert mid-test cannot
+    /// leak an `OMNIMON_*_API_URL` override into the next test.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
             }
         }
     }
@@ -4271,12 +4348,11 @@ mod tests {
             .with_body("bad model")
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_GEMINI_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
-        std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(result.is_ok());
     }
 
@@ -4321,12 +4397,11 @@ mod tests {
             .with_status(401)
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_GEMINI_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-bad").await;
-        std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(result.is_err());
     }
 
@@ -4342,16 +4417,87 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_OLLAMA_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Ollama, "llama3", "").await;
-        std::env::remove_var("OMNIMON_OLLAMA_API_URL");
         assert!(
             result.is_ok(),
             "Ollama validation must derive /api/tags from OMNIMON_OLLAMA_API_URL: {result:?}"
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_ollama_rejects_server_error_status() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        let _m = server
+            .mock("GET", "/api/tags")
+            .with_status(500)
+            .with_body("boom")
+            .create_async()
+            .await;
+        let _env = EnvGuard::set(
+            "OMNIMON_OLLAMA_API_URL",
+            &format!("{}/v1/chat/completions", server.url()),
+        );
+        let err = validate_api_key(AiProvider::Ollama, "llama3", "")
+            .await
+            .expect_err("500 from /api/tags must reject validation");
+        assert!(
+            err.to_string().contains("Ollama server returned an error"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_ollama_reports_not_running_when_unreachable() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Bind then release a loopback port so nothing is listening there.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        let _env = EnvGuard::set(
+            "OMNIMON_OLLAMA_API_URL",
+            &format!("http://127.0.0.1:{port}/v1/chat/completions"),
+        );
+        let err = validate_api_key(AiProvider::Ollama, "llama3", "")
+            .await
+            .expect_err("unreachable Ollama must reject validation");
+        assert!(
+            err.to_string().contains("Ollama is not running"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn env_guard_restores_previous_value_on_drop_and_on_panic() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        {
+            let _env = EnvGuard::set("OMNIMON_GEMINI_API_URL", "http://guard.test/");
+            assert_eq!(
+                std::env::var("OMNIMON_GEMINI_API_URL").as_deref(),
+                Ok("http://guard.test/")
+            );
+        }
+        assert!(std::env::var("OMNIMON_GEMINI_API_URL").is_err());
+
+        std::env::set_var("OMNIMON_GEMINI_API_URL", "http://previous.test/");
+        let panicked = std::panic::catch_unwind(|| {
+            let _env = EnvGuard::set("OMNIMON_GEMINI_API_URL", "http://guard.test/");
+            panic!("simulated assert failure mid-test");
+        })
+        .is_err();
+        assert!(panicked);
+        assert_eq!(
+            std::env::var("OMNIMON_GEMINI_API_URL").as_deref(),
+            Ok("http://previous.test/")
+        );
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
     }
 
     #[test]
@@ -4474,12 +4620,11 @@ mod tests {
                 .with_body("service mishap")
                 .create_async()
                 .await;
-            std::env::set_var(
+            let _env = EnvGuard::set(
                 "OMNIMON_GEMINI_API_URL",
-                format!("{}/v1/chat/completions", server.url()),
+                &format!("{}/v1/chat/completions", server.url()),
             );
             let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
-            std::env::remove_var("OMNIMON_GEMINI_API_URL");
             assert!(
                 result.is_err(),
                 "status {status} debe rechazarse: ni la clave ni el servicio quedaron probados"
@@ -4498,12 +4643,11 @@ mod tests {
             .with_body(r#"{"error":{"code":"API_KEY_INVALID","message":"bad key"}}"#)
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_GEMINI_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-bad").await;
-        std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(result.is_err());
     }
 

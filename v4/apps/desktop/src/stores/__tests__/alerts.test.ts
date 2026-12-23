@@ -28,6 +28,7 @@ import {
 import type { ProcessEntry, SystemStats } from "../../lib/types";
 import { _resetToasts, toasts } from "../toasts";
 import { notificationLevel } from "../preferences";
+import { processes } from "../processes";
 import * as ipcModule from "../../lib/ipc";
 import { askAiRequest, focusNetworkRequest } from "../uiActions";
 import { listen } from "@tauri-apps/api/event";
@@ -235,6 +236,12 @@ describe("alerts store", () => {
     investigateNetworkAlert(alert);
     askAiAboutNetworkAlert(alert);
     expect(get(focusNetworkRequest)).toBe("Chrome");
+
+    // Privacy mode: the alert carries a pseudonym, the view needs the name.
+    processes.set([makeProc({ pid: 4321, name: "Safari" })]);
+    investigateNetworkAlert({ ...alert, process_name: "process_0a1b2c", pid: 4321 });
+    expect(get(focusNetworkRequest)).toBe("Safari");
+    processes.set([]);
     expect(get(askAiRequest)).toContain("Bandwidth");
 
     clearNetworkAlerts();

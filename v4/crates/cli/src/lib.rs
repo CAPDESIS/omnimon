@@ -160,6 +160,10 @@ enum CloudCommands {
         /// Path to the encrypted report to upload
         #[arg(long)]
         report_path: String,
+        /// Delete the local report file after a successful upload
+        /// (default: keep it, #160)
+        #[arg(long)]
+        delete_report: bool,
     },
 }
 
@@ -399,6 +403,23 @@ where
         eprintln!("Error: failed to store encryption key in OS keyring: {}", e);
         EXIT_CRYPTO
     })
+}
+
+/// After a successful cloud sync, delete the local report only if the user
+/// asked for it (#160): the path is theirs and the upload cannot be downloaded
+/// again. A failed delete only warns: the upload already succeeded, so it must
+/// not flip the exit code.
+fn delete_report_after_successful_upload(report_path: &str, delete_report: bool) {
+    if !delete_report {
+        return;
+    }
+    match std::fs::remove_file(report_path) {
+        Ok(()) => println!("Local report {} deleted.", report_path),
+        Err(e) => eprintln!(
+            "Warning: uploaded, but could not delete local report {}: {}",
+            report_path, e
+        ),
+    }
 }
 
 fn classify_auth_or_io_error<E: std::fmt::Display>(err: &E) -> i32 {
@@ -1416,7 +1437,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             }
         },
         Commands::Cloud { command } => match command {
-            CloudCommands::Sync { report_path } => {
+            CloudCommands::Sync {
+                report_path,
+                delete_report,
+            } => {
                 println!(
                     "Syncing security report {} to CrabNebula Cloud...",
                     report_path
@@ -1444,6 +1468,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             "Report uploaded to CrabNebula Cloud ({} bytes, sha256: {}).",
                             result.uploaded_bytes, result.sha256
                         );
+                        delete_report_after_successful_upload(report_path, *delete_report);
                     }
                     Err(e) => {
                         eprintln!("Error: failed to sync report to CrabNebula Cloud: {}", e);
@@ -2017,6 +2042,12 @@ where
     println!("Operating System: {}", os);
     println!("Architecture:   {}", std::env::consts::ARCH);
     println!("CLI Version:    {}", env!("CARGO_PKG_VERSION"));
+    // Resolved data dir (#150): OMNIMON_DATA_DIR override > XDG/dirs, so
+    // support reports show which settings this command reads.
+    println!(
+        "Data directory: {}",
+        core::settings::omnimon_data_dir().display()
+    );
 
     println!("\n[Drivers & Network Capture]");
     match os {
@@ -2994,6 +3025,105 @@ mod tests {
             matches!(res, Err(EXIT_CRYPTO) | Err(EXIT_IO)),
             "unexpected exit code: {res:?}"
         );
+    }
+
+    #[test]
+    fn cloud_sync_keeps_report_unless_delete_report() {
+        // The hermetic keyring mock does not share state between Entry
+        // instances, so a full successful sync cannot be driven through
+        // run_cli in-process; the delete decision is exercised via the
+        // parsed flag plus the helper the Ok branch calls.
+        let deleted_path = std::env::temp_dir().join(format!(
+            "omnimon-cloud-sync-delete-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&deleted_path, r#"{"ok":true}"#).unwrap();
+        let cli = Cli::parse_from([
+            "omnimon",
+            "cloud",
+            "sync",
+            "--report-path",
+            deleted_path.to_str().unwrap(),
+            "--delete-report",
+        ]);
+        let Commands::Cloud {
+            command:
+                CloudCommands::Sync {
+                    report_path,
+                    delete_report,
+                },
+        } = cli.command
+        else {
+            panic!("expected cloud sync command");
+        };
+        assert!(delete_report);
+        delete_report_after_successful_upload(&report_path, delete_report);
+        assert!(
+            !deleted_path.exists(),
+            "--delete-report must delete the uploaded report (#160)"
+        );
+
+        let kept_path = std::env::temp_dir().join(format!(
+            "omnimon-cloud-sync-keep-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&kept_path, r#"{"ok":true}"#).unwrap();
+        let cli = Cli::parse_from([
+            "omnimon",
+            "cloud",
+            "sync",
+            "--report-path",
+            kept_path.to_str().unwrap(),
+        ]);
+        let Commands::Cloud {
+            command:
+                CloudCommands::Sync {
+                    report_path,
+                    delete_report,
+                },
+        } = cli.command
+        else {
+            panic!("expected cloud sync command");
+        };
+        assert!(!delete_report);
+        delete_report_after_successful_upload(&report_path, delete_report);
+        assert!(
+            kept_path.exists(),
+            "a report the user did not ask to delete must stay (#160)"
+        );
+        let _ = std::fs::remove_file(&kept_path);
+    }
+
+    #[test]
+    fn cloud_sync_failure_keeps_local_report() {
+        hermetic_keychain();
+        let report_path = std::env::temp_dir().join(format!(
+            "omnimon-cloud-sync-fail-keeps-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&report_path, r#"{"ok":true}"#).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        std::env::set_var(
+            "OMNIMON_CN_API_BASE",
+            format!("http://127.0.0.1:{closed_port}"),
+        );
+        let cli = Cli::parse_from([
+            "omnimon",
+            "cloud",
+            "sync",
+            "--report-path",
+            report_path.to_str().unwrap(),
+        ]);
+        let res = run_cli(cli);
+        std::env::remove_var("OMNIMON_CN_API_BASE");
+        assert!(res.is_err(), "sync to a closed endpoint must fail");
+        assert!(
+            report_path.exists(),
+            "a failed sync must never delete the local report (#160)"
+        );
+        let _ = std::fs::remove_file(&report_path);
     }
 
     #[test]

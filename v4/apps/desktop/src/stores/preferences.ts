@@ -1,5 +1,6 @@
 import { writable, get } from "svelte/store";
 import { t, type LocaleCode } from "../lib/i18n";
+import { logger } from "../lib/logger";
 import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../lib/constants";
 import type { CustomThemeOverrides } from "../lib/theme";
 import type { NetworkAlertRule, ProfilePreset } from "../lib/types";
@@ -219,9 +220,16 @@ export const DEFAULT_REFRESH_INTERVAL_MS = DEFAULT_POLL_INTERVAL_MS;
 /**
  * Same store as `pollIntervalMs` (#240): the interval shown in Settings, the
  * presets and the Rust watcher share one knob, persisted as `pollIntervalMs`.
+ * Its load path already bounds persisted values to
+ * [MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS] with preset fallback (#160).
  */
 export const refreshInterval = pollIntervalMs;
 
+/** Bounds applied on load; Settings enforces the same ones on input, so
+ * nothing the user could type is dropped at the next start (#160). */
+export const MAX_DISPLAY_NAME_LENGTH = 64;
+export const MAX_FAVORITE_PROCESSES = 200;
+export const MAX_FAVORITE_NAME_LENGTH = 128;
 export const favoriteProcesses = writable<string[]>([]);
 export const notificationLevel = writable<"off" | "critical" | "all">("all");
 
@@ -496,7 +504,7 @@ async function getStore() {
     const { load } = await import("@tauri-apps/plugin-store");
     storeInstance = await load("preferences.json", { autoSave: false, defaults: {} });
     storeLoadFailureReported = false;
-    console.debug("[PREFERENCES] Loaded Tauri store instance.");
+    logger.debug("[PREFERENCES] Loaded Tauri store instance.");
     return storeInstance;
   } catch (err) {
     console.warn("[PREFERENCES] Failed to load Tauri store instance:", err);
@@ -512,7 +520,7 @@ async function getStore() {
 export async function loadPreferences(): Promise<void> {
   const store = await getStore();
   if (!store) {
-    console.debug("[PREFERENCES] Store unavailable. Using default preferences.");
+    logger.debug("[PREFERENCES] Store unavailable. Using default preferences.");
     return;
   }
 
@@ -666,7 +674,7 @@ export async function loadPreferences(): Promise<void> {
 
     const savedDisplayName = await store.get("displayName");
     if (typeof savedDisplayName === "string") {
-      displayName.set(savedDisplayName.trim() === "User" ? "" : savedDisplayName);
+      displayName.set(savedDisplayName.trim() === "User" ? "" : savedDisplayName.slice(0, MAX_DISPLAY_NAME_LENGTH));
     }
 
     const savedProfilePreset = await store.get("profilePreset");
@@ -679,7 +687,14 @@ export async function loadPreferences(): Promise<void> {
     if (savedLayoutMode === "tabs" || savedLayoutMode === "split") layoutModeStore.set(savedLayoutMode);
 
     const savedFavoriteProcesses = await store.get("favoriteProcesses");
-    if (Array.isArray(savedFavoriteProcesses)) favoriteProcesses.set(savedFavoriteProcesses.filter(s => typeof s === "string"));
+    if (Array.isArray(savedFavoriteProcesses)) {
+      favoriteProcesses.set(
+        savedFavoriteProcesses
+          .filter(s => typeof s === "string")
+          .slice(0, MAX_FAVORITE_PROCESSES)
+          .map(s => (s as string).slice(0, MAX_FAVORITE_NAME_LENGTH)),
+      );
+    }
 
     const savedNotificationLevel = await store.get("notificationLevel");
     if (savedNotificationLevel === "off" || savedNotificationLevel === "critical" || savedNotificationLevel === "all") notificationLevel.set(savedNotificationLevel);
@@ -773,7 +788,7 @@ function debouncedSave() {
 
 /** Subscribes to all preference stores and auto-saves on changes (debounced). Returns an unsubscribe function. */
 export function initPreferenceSubscriptions(): () => void {
-  console.debug("[PREFERENCES] Initializing preference subscriptions for auto-save.");
+  logger.debug("[PREFERENCES] Initializing preference subscriptions for auto-save.");
   const unsubs = [
     fontSize.subscribe(() => debouncedSave()),
     columns.subscribe(() => debouncedSave()),

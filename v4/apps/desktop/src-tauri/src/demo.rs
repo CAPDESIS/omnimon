@@ -15,6 +15,7 @@ fn response(command: &str) -> Result<Value, String> {
         "get_browser_tabs" | "list_plugins" => Ok(json!([])),
         "get_window_visible" => Ok(json!(true)),
         "check_api_key" | "has_cloud_key" => Ok(json!(false)),
+        "get_api_key_status" => Ok(json!("missing")),
         "set_network_alert_rules" => Ok(json!(0)),
         _ => Err("Unavailable in screenshot demo".into()),
     }

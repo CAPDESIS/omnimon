@@ -37,7 +37,7 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `omnimon settings presets` | List all available profile presets | `omnimon settings presets` |
 | `omnimon settings use <id>` | Apply a shared profile preset by ID | `omnimon settings use battery` |
 | `omnimon auth login <key>` | Save CrabNebula auth key | `omnimon auth login "cn_live_..."` |
-| `omnimon cloud sync --report-path <path>` | Upload an encrypted report | `omnimon cloud sync --report-path /tmp/omnimon_scan_report.enc` |
+| `omnimon cloud sync --report-path <path> [--delete-report]` | Upload an encrypted report; the local file stays unless `--delete-report` | `omnimon cloud sync --report-path /tmp/omnimon_scan_report.enc` |
 | `omnimon security-scan [--cve-db <path>]` | Run a local security scan | `omnimon security-scan --cve-db ./cves.json` |
 | `omnimon doctor` | Check platform, drivers, and keyring health | `omnimon doctor` |
 | `omnimon tui` | Launch the terminal UI | `omnimon tui` |
@@ -71,6 +71,7 @@ Global CLI flag: `--sync-keychain` (sync/check AI provider keys from the OS keyr
 | `kill_processes` | `pids: number[]` (max 50) | `{ killed: number[], failed: [number, string][] }` |
 | `save_ai_config` | `provider: string`, `model: string`, `key: string` | `void` |
 | `check_api_key` | `provider: string` | `boolean` |
+| `get_api_key_status` | `provider: string` | `"present" \| "missing" \| "unavailable"` |
 | `apply_ai_rules` | `payload: string` (max 64KB) | `number` of rules applied |
 | `set_network_alert_rules` | `payload_json: string` (max 128KB) | `number` of rules configured |
 | `validate_api_key` | `provider: string`, `key: string` | `boolean` |
@@ -109,4 +110,4 @@ Global CLI flag: `--sync-keychain` (sync/check AI provider keys from the OS keyr
 
 ## Environment Variable Overrides (`OMNIMON_*`)
 
-See [`SECURITY.md` (Section 10)](SECURITY.md#10-environment-variable-overrides-omnimon_) for the full table of runtime `OMNIMON_*` overrides (`OMNIMON_OPENROUTER_API_URL`, `OMNIMON_GEMINI_API_URL`, `OMNIMON_ANTHROPIC_API_URL`, `OMNIMON_OLLAMA_API_URL`, `OMNIMON_CN_API_BASE`, `OMNIMON_EBPF_OBJECT`, `OMNIMON_CLI_STARTUP_WAIT_MS`, `OMNIMON_DEMO`, `OMNIMON_E2E_PORT`, `OMNIMON_E2E_REUSE`).
+See [`SECURITY.md` (Section 10)](SECURITY.md#10-environment-variable-overrides-omnimon_) for the full table of runtime `OMNIMON_*` overrides (`OMNIMON_OPENROUTER_API_URL`, `OMNIMON_GEMINI_API_URL`, `OMNIMON_ANTHROPIC_API_URL`, `OMNIMON_OLLAMA_API_URL`, `OMNIMON_CN_API_BASE`, `OMNIMON_EBPF_OBJECT`, `OMNIMON_CLI_STARTUP_WAIT_MS`, `OMNIMON_DATA_DIR`, `OMNIMON_DEMO`, `OMNIMON_E2E_PORT`, `OMNIMON_E2E_REUSE`).

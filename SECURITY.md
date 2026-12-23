@@ -78,6 +78,7 @@ The following runtime overrides are read by the native binaries and test harness
 | `OMNIMON_CN_API_BASE` | `https://api.crabnebula.dev/v1` | Overrides CrabNebula Cloud API base URL (permits local `http://` mock servers) | `v4/crates/core/src/cloud.rs` |
 | `OMNIMON_EBPF_OBJECT` | `/opt/omnimon/tcp_udp_sendmsg.bpf.o` | Overrides Linux eBPF object path loaded by `LinuxEbpfCollector`. The resolved file must be a `.bpf.o` under `/opt/omnimon`; anything else is rejected | `v4/crates/core/src/network.rs` |
 | `OMNIMON_CLI_STARTUP_WAIT_MS` | `2500` | Maximum time the CLI waits for the first complete watcher sample (ms); `0` skips the wait | `v4/crates/cli/src/lib.rs` |
+| `OMNIMON_DATA_DIR` | OS data directory + `com.omnimon.desktop` | Directory the CLI and the TUI read `preferences.json` from (`omnimon doctor` prints it). The desktop app ignores it | `v4/crates/core/src/settings.rs` |
 | `OMNIMON_DEMO` | unset (disabled) | Enables synthetic desktop demo telemetry fixture when truthy | `v4/apps/desktop/src-tauri/src/lib.rs` |
 | `OMNIMON_E2E_PORT` / `OMNIMON_E2E_REUSE` | `1420` / unset (`0`) | Playwright test-server port and opt-in server reuse | `v4/apps/desktop/playwright.config.ts` |
 

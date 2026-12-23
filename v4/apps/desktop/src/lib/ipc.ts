@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { MAX_KILL_TARGETS } from "./constants";
 import type {
   ProcessEntry,
   SystemStats,
@@ -227,7 +228,7 @@ export type KillTarget = { pid: number; startTime: number };
 export async function ipcKillProcesses(targets: KillTarget[]): Promise<KillProcessesResult> {
   // Empty batch is aligned with the backend: it returns an empty
   // result instead of erroring (#134). The 50 cap mirrors MAX_KILL_BATCH.
-  if (!Array.isArray(targets) || targets.length > 50) {
+  if (!Array.isArray(targets) || targets.length > MAX_KILL_TARGETS) {
     throw new IPCValidationError("kill_processes args.targets", targets, "Expected 0-50 kill targets");
   }
   for (let i = 0; i < targets.length; i++) {
@@ -426,6 +427,19 @@ export async function ipcSaveAiConfig(provider: string, model: string, key: stri
 export async function ipcCheckApiKey(provider: string): Promise<boolean> {
   const result: unknown = await loggedInvoke("check_api_key", { provider });
   assertBoolean("check_api_key result", result);
+  return result;
+}
+
+/** API-key presence vocabulary (#150): distinguishes a missing key from an
+ * unavailable/locked OS keyring so the UI can explain the right remedy. */
+export type ApiKeyStatus = "present" | "missing" | "unavailable";
+
+/** Returns whether an API key is present, missing, or the keyring is unavailable. */
+export async function ipcGetApiKeyStatus(provider: string): Promise<ApiKeyStatus> {
+  const result: unknown = await loggedInvoke("get_api_key_status", { provider });
+  if (result !== "present" && result !== "missing" && result !== "unavailable") {
+    throw new IPCValidationError("get_api_key_status result", result);
+  }
   return result;
 }
 
@@ -740,9 +754,15 @@ export async function ipcKillAllZombies(
 }
 
 export async function ipcSetNetworkAlertRules(rules: NetworkAlertRule[]): Promise<number> {
-  const result: unknown = await loggedInvoke("set_network_alert_rules", {
-    payloadJson: JSON.stringify(rules),
-  });
+  const payloadJson = JSON.stringify(rules);
+  // Mirror of MAX_NETWORK_ALERT_RULES_PAYLOAD_BYTES (128KB) in the Tauri
+  // host: fail here with a typed error instead of a wasted round-trip (#160).
+  // The host counts UTF-8 bytes, not UTF-16 units.
+  const payloadBytes = new TextEncoder().encode(payloadJson).length;
+  if (payloadBytes > 128 * 1024) {
+    throw new IPCValidationError("set_network_alert_rules args.payloadJson", payloadBytes, "Payload too large (max 128KB)");
+  }
+  const result: unknown = await loggedInvoke("set_network_alert_rules", { payloadJson });
   assertFiniteNumber("set_network_alert_rules result", result);
   return result as number;
 }

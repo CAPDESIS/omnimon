@@ -102,20 +102,62 @@ pub fn save_cloud_key(key: &str) -> Result<(), String> {
     }
     // Same format rules as validation, so a malformed key never reaches the keyring.
     validate_key_format(trimmed)?;
-    let entry =
-        Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))?;
-    entry
-        .set_password(trimmed)
-        .map_err(|e| format!("keyring set: {e}"))
+    let entry = Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| {
+        tracing::warn!(error = %e, "cloud keyring entry unavailable");
+        "OS keyring unavailable".to_string()
+    })?;
+    entry.set_password(trimmed).map_err(|e| {
+        tracing::warn!(error = %e, "cloud keyring set failed");
+        "OS keyring unavailable".to_string()
+    })
 }
 
 /// Retrieve the CrabNebula API key from the OS keyring.
+///
+/// Error strings crossing to callers/frontends are classified, never raw
+/// (#150): `NoEntry` becomes the stable "no cloud API key saved"; any other
+/// keyring failure becomes "OS keyring unavailable" with the OS detail kept
+/// in the local log only. Use [`cloud_key_status`] when the distinction
+/// itself is the answer.
 pub fn get_cloud_key() -> Result<String, String> {
-    let entry =
-        Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))?;
-    entry
-        .get_password()
-        .map_err(|e| format!("keyring get: {e}"))
+    let entry = Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| {
+        tracing::warn!(error = %e, "cloud keyring entry unavailable");
+        "OS keyring unavailable".to_string()
+    })?;
+    entry.get_password().map_err(|e| match e {
+        keyring::Error::NoEntry => "no cloud API key saved".to_string(),
+        other => {
+            tracing::warn!(error = %other, "cloud keyring get failed");
+            "OS keyring unavailable".to_string()
+        }
+    })
+}
+
+/// Presence classification for the stored cloud key (#150): distinguishes
+/// "nothing saved" from "keyring broken/locked" so UI can say the right
+/// thing instead of treating denied as missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudKeyStatus {
+    Present,
+    Missing,
+    Unavailable,
+}
+
+/// Classify a keyring read result. Pure: no keyring access, no network.
+pub fn classify_cloud_key_result(result: &Result<String, keyring::Error>) -> CloudKeyStatus {
+    match result {
+        Ok(_) => CloudKeyStatus::Present,
+        Err(keyring::Error::NoEntry) => CloudKeyStatus::Missing,
+        Err(_) => CloudKeyStatus::Unavailable,
+    }
+}
+
+/// Probe the OS keyring for the cloud key status (local only, no network).
+pub fn cloud_key_status() -> CloudKeyStatus {
+    match Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT) {
+        Ok(entry) => classify_cloud_key_result(&entry.get_password()),
+        Err(_) => CloudKeyStatus::Unavailable,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +538,24 @@ mod tests {
     }
 
     #[test]
+    fn classify_cloud_key_result_distinguishes_missing_from_unavailable() {
+        assert_eq!(
+            super::classify_cloud_key_result(&Ok("cn_live_key".to_string())),
+            super::CloudKeyStatus::Present
+        );
+        assert_eq!(
+            super::classify_cloud_key_result(&Err(keyring::Error::NoEntry)),
+            super::CloudKeyStatus::Missing
+        );
+        let failure =
+            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+        assert_eq!(
+            super::classify_cloud_key_result(&Err(failure)),
+            super::CloudKeyStatus::Unavailable
+        );
+    }
+
+    #[test]
     fn save_cloud_key_rejects_malformed_keys_before_keyring() {
         let too_long = "a".repeat(513);
         for bad in [
@@ -518,12 +578,36 @@ mod tests {
     /// so the suite passes under `cargo test`'s default parallel execution.
     static CN_API_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// RAII env guard (#163 H4): restores the previous value on drop,
+    /// including during unwinding, so a panicking assert mid-test cannot
+    /// leak an `OMNIMON_CN_API_BASE` override into the next test.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn cloud_api_base_rejects_non_loopback_http_override() {
         let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("OMNIMON_CN_API_BASE", "http://192.0.2.10/v1");
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", "http://192.0.2.10/v1");
         let base = cloud_api_base();
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         assert_eq!(base, CN_API_BASE);
     }
 
@@ -642,6 +726,43 @@ mod tests {
         assert!(json.contains("\"Free\""));
     }
 
+    /// Manual OS-keyring roundtrip (#163 H3). Ignored by default because
+    /// it touches the real login keychain (may prompt/unlock); run with
+    /// `cargo test -p core keyring_roundtrip_real -- --ignored --nocapture`.
+    /// Restores any pre-existing key and deletes the entry it created.
+    #[test]
+    #[ignore = "manual: touches the real OS keyring"]
+    fn keyring_roundtrip_real() {
+        /// Puts the user's key back on drop, so a failing assert cannot
+        /// leave the probe in its place.
+        struct RestoreKey(Option<String>);
+        impl Drop for RestoreKey {
+            fn drop(&mut self) {
+                let restored = match &self.0 {
+                    Some(key) => save_cloud_key(key),
+                    None => Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT)
+                        .and_then(|entry| entry.delete_credential())
+                        .map_err(|e| e.to_string()),
+                };
+                if let Err(e) = restored {
+                    eprintln!("could not restore the previous cloud key: {e}");
+                }
+            }
+        }
+
+        // A locked keyring is not an empty one: overwriting it would lose
+        // the key that could not be read.
+        let previous = match cloud_key_status() {
+            CloudKeyStatus::Present => Some(get_cloud_key().expect("read existing key")),
+            CloudKeyStatus::Missing => None,
+            CloudKeyStatus::Unavailable => panic!("OS keyring unavailable; nothing was changed"),
+        };
+        let _restore = RestoreKey(previous);
+        let probe = "cn_live_roundtrip_probe_key_163";
+        save_cloud_key(probe).expect("save to OS keyring");
+        assert!(get_cloud_key().expect("get from OS keyring") == probe);
+    }
+
     #[tokio::test]
     async fn validate_cloud_key_rejects_empty() {
         let result = validate_cloud_key("").await;
@@ -706,9 +827,8 @@ mod tests {
             .await;
 
         // Env override is serialized via CN_API_ENV_LOCK (see mod tests).
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = validate_cloud_key("cn_live_test_key_ok").await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
 
         assert!(result.valid);
         assert_eq!(result.tier, CloudTier::Premium);
@@ -726,9 +846,8 @@ mod tests {
             .create_async()
             .await;
 
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = validate_cloud_key("cn_live_bad_key").await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
 
         assert!(!result.valid);
         assert!(result.error.unwrap().contains("invalid or expired"));
@@ -864,10 +983,9 @@ mod tests {
             .with_body(r#"{"ok":true}"#)
             .create_async()
             .await;
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let payload = serde_json::json!({"kind": "telemetry_snapshot"});
         let result = sync_payload_to_cloud("cn_live_test_key_ok", &payload).await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         let result = result.expect("sync");
         // Decoded ciphertext bytes: JSON plaintext + 16-byte GCM tag,
         // not the inflated base64 length.
@@ -886,14 +1004,13 @@ mod tests {
             .with_status(401)
             .create_async()
             .await;
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let err = sync_payload_to_cloud(
             "cn_live_bad_key",
             &serde_json::json!({"kind": "telemetry_snapshot"}),
         )
         .await
         .unwrap_err();
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         assert!(err.contains("invalid or expired"));
     }
 
@@ -983,9 +1100,8 @@ mod tests {
             .create_async()
             .await;
 
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = validate_cloud_key("cn_live_server_error").await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
 
         assert!(!result.valid);
         assert!(result.error.unwrap().contains("API returned status"));

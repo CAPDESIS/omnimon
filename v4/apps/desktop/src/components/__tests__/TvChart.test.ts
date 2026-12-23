@@ -29,6 +29,17 @@ describe("TvChart", () => {
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(180);
   });
 
+  it("cancels the pending RAF on unmount (#164)", async () => {
+    const cancelSpy = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+    const { unmount } = render(TvChart, {
+      props: {
+        series: [{ data: [{ time: 1, value: 10 }], color: "#3b82f6" }],
+      },
+    });
+    unmount();
+    expect(cancelSpy).toHaveBeenCalled();
+  });
+
   it("shows visible alert when chart initialization throws", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockCreateChart.mockImplementation(() => {

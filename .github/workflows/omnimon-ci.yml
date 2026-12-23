@@ -28,6 +28,8 @@ on:
     # Local-first policy: PR/push validation runs on the developer machine.
     # Remote CI is manual or staggered daily to avoid runner bottlenecks.
     # Release/sign jobs stay gated to tags and workflow_dispatch (no daily deploys).
+    # GitHub cron always runs in UTC: Sundays 12:29 UTC, 16 min after
+    # release-policy (13 12) so the two weekly lanes never collide (#152).
     - cron: '29 12 * * 0'
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
@@ -195,6 +197,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: ./v4
 
+      # Serial on purpose (#152): core cloud/keychain-adjacent tests share
+      # process env and the login keychain mutex, and parallel runs flaked
+      # (2026-10-14). The hermetic fix kept --test-threads=1 global; scope it
+      # per-crate only with a plan to prove the shared-state tests isolated.
       - name: Run Backend Tests
         run: cargo test --workspace -- --test-threads=1
         working-directory: ./v4
@@ -331,6 +337,8 @@ jobs:
           # reported ~91.75% while honest RAW was ~82.84% on ci-runner-node (2026-07-31).
           # Ratcheted to 85 after T16 tests lifted honest workspace total to ~86.4% (2026-07-31).
           MIN_RAW=85
+          # --test-threads=1: same shared-state flake as the Backend Tests
+          # job above; keep coverage numbers comparable run-to-run (#152).
           cargo llvm-cov --workspace --fail-under-lines "${MIN_RAW}" -- --test-threads=1
           echo "Rust gate: RAW workspace lines >= ${MIN_RAW}%"
           echo "--- Legacy regex-filtered view (informational only, NOT the gate) ---"
@@ -536,6 +544,14 @@ jobs:
           ED25519_SIGNING_KEY: ${{ secrets.ED25519_SIGNING_KEY }}
         run: bash scripts/sign-release.sh --check-key
 
+      # A re-run on a published tag would build a second draft next to it.
+      - name: Refuse a tag that is already published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash scripts/release-assets.sh assert-unpublished "$TAG"
+
   release:
     name: Release Builder (${{ matrix.platform }})
     needs: [lint, test, signing-key-preflight]
@@ -651,6 +667,7 @@ jobs:
         run: |
           set -euo pipefail
           sleep 30
+          bash scripts/release-assets.sh assert-draft "$TAG"
           # Collect all assets grouped by extension/type. Keep only the newest per type.
           ASSETS="$(bash scripts/release-assets.sh list "$TAG")"
           declare -A SEEN
@@ -791,11 +808,24 @@ jobs:
           export DATE
           DATE="$(date -u +%Y-%m-%d)"
           python3 - <<'PY'
-          import json, glob, os
+          import json, glob, os, re
 
           version = os.environ["VERSION"]
           date = os.environ["DATE"]
+          # Fail closed on generation (#151): a typo must stop the release
+          # here, not ship as platform/arch "unknown" in the signed manifest.
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"VERSION is not semver: {version!r}")
+          PLATFORMS = {"linux", "macos", "windows"}
+          ARCHES = {"universal", "aarch64", "x86_64"}
+          # rename-assets publishes these without an arch in the name; the
+          # release matrix builds them on x86_64 runners only.
+          X86_64_NAMES = {
+              f"OmniMon-{version}-{suffix}"
+              for suffix in ("Linux.AppImage", "Linux.deb", "Linux.rpm", "Windows.msi")
+          }
           artifacts = []
+          seen = set()
 
           for sig_file in sorted(glob.glob("*.sig.json")):
               with open(sig_file) as f:
@@ -803,6 +833,11 @@ jobs:
               artifact_name = sig.get("artifact", sig_file.replace(".sig.json", ""))
               if artifact_name.endswith(".cdx.json"):
                   continue
+              if artifact_name in seen:
+                  raise SystemExit(f"duplicate artifact in manifest input: {artifact_name}")
+              seen.add(artifact_name)
+              if not os.path.isfile(artifact_name):
+                  raise SystemExit(f"orphan signature {sig_file}: artifact {artifact_name} not in release dir")
               size = os.path.getsize(artifact_name)
               lower = artifact_name.lower()
 
@@ -817,10 +852,17 @@ jobs:
               arch = "unknown"
               if "universal" in lower:
                   arch = "universal"
-              elif "aarch64" in lower or "arm64" in lower:
+              elif "aarch64" in lower or "arm64" in lower or "apple-silicon" in lower:
                   arch = "aarch64"
               elif "x86_64" in lower or "amd64" in lower:
                   arch = "x86_64"
+              elif artifact_name in X86_64_NAMES:
+                  arch = "x86_64"
+
+              if platform not in PLATFORMS:
+                  raise SystemExit(f"cannot classify platform for {artifact_name} (got {platform!r})")
+              if arch not in ARCHES:
+                  raise SystemExit(f"cannot classify arch for {artifact_name} (got {arch!r})")
 
               artifacts.append({
                   "filename": artifact_name,

@@ -64,6 +64,9 @@ export const AI_DEFAULT_MODEL_GEMINI = "gemini-2.0-flash";
 /** Default Anthropic model. Mirrors `AiProvider::default_model()` in crates/core/src/ai.rs. */
 export const AI_DEFAULT_MODEL_ANTHROPIC = "claude-haiku-4-5-20251001";
 
+/** Most processes one batch kill accepts; the backend enforces the same limit. */
+export const MAX_KILL_TARGETS = 50;
+
 /** Timeout (ms) for a single AI chat request before we abort. */
 export const AI_CHAT_TIMEOUT_MS = 120_000;
 

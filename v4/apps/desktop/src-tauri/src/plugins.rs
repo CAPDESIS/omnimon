@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 const MAX_PLUGINS: usize = 32;
 const MAX_SCRIPT_BYTES: usize = 256 * 1024;
@@ -202,12 +202,10 @@ fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_,
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn plugin_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let root = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("plugin data dir unavailable: {err}"))?
-        .join("plugins");
+fn plugin_root() -> Result<PathBuf, String> {
+    // Centralized resolver (#150): same directory as Tauri's app_data_dir on
+    // every OS, instead of a second independent resolution.
+    let root = macmon_core::settings::omnimon_data_dir().join("plugins");
     fs::create_dir_all(root.join("scripts")).map_err(|err| err.to_string())?;
     Ok(root)
 }
@@ -732,8 +730,8 @@ fn descriptor_from(plugin: &StoredPlugin, runtime: Option<&PluginRunState>) -> P
 }
 
 impl PluginEngine {
-    fn new(app: &AppHandle) -> Result<Self, String> {
-        let root_dir = plugin_root(app)?;
+    fn new() -> Result<Self, String> {
+        let root_dir = plugin_root()?;
         Self::from_root(root_dir)
     }
 
@@ -813,12 +811,27 @@ impl PluginEngine {
             version: validation.version,
         };
 
-        if let Some(existing) = state.plugins.iter_mut().find(|existing| existing.id == id) {
+        let mut plugins = state.plugins.clone();
+        if let Some(existing) = plugins.iter_mut().find(|existing| existing.id == id) {
             *existing = plugin.clone();
         } else {
-            state.plugins.push(plugin.clone());
+            plugins.push(plugin.clone());
         }
 
+        // The registry only changes once the manifest is on disk: a plugin
+        // whose install failed must not stay listed and running until restart.
+        if let Err(err) = self.persist(&plugins) {
+            // Without a manifest entry a brand-new plugin would leave an orphan
+            // `.lua` behind (#160). On reinstall the new script already
+            // replaced the old one, so it stays.
+            if !exists {
+                if let Err(cleanup) = fs::remove_file(&script_path) {
+                    tracing::warn!(error = %cleanup, "could not remove the script of a failed plugin install");
+                }
+            }
+            return Err(err);
+        }
+        state.plugins = plugins;
         state.runtime.insert(
             id.clone(),
             PluginRunState {
@@ -830,7 +843,6 @@ impl PluginEngine {
             },
         );
 
-        self.persist(&state.plugins)?;
         Ok(descriptor_from(&plugin, state.runtime.get(&id)))
     }
 
@@ -980,12 +992,12 @@ fn init_once_arc<T: Clone>(cell: &OnceLock<T>, init: impl FnOnce() -> T) -> T {
     }
 }
 
-fn engine(app: &AppHandle) -> Result<Arc<PluginEngine>, String> {
+fn engine(_app: &AppHandle) -> Result<Arc<PluginEngine>, String> {
     if let Some(engine) = ENGINE.get() {
         return Ok(Arc::clone(engine));
     }
 
-    let engine = Arc::new(PluginEngine::new(app)?);
+    let engine = Arc::new(PluginEngine::new()?);
     Ok(init_once_arc(&ENGINE, || engine))
 }
 
@@ -1427,6 +1439,24 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(!names.iter().any(|n| n.contains(".corrupt-")), "{names:?}");
+        assert!(!root.join("scripts").join("beta.lua").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_install_leaves_no_plugin_and_no_script() {
+        let root =
+            std::env::temp_dir().join(format!("omnimon_failed_install_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        let engine = PluginEngine::from_root(root.clone()).unwrap();
+        // A directory in the manifest's place makes the atomic rename fail.
+        fs::create_dir_all(root.join(MANIFEST_FILENAME).join("blocker")).unwrap();
+
+        assert!(engine
+            .install_plugin("beta.lua".into(), OK_SCRIPT.into())
+            .is_err());
+        assert!(engine.list_plugins().is_empty());
         assert!(!root.join("scripts").join("beta.lua").exists());
         let _ = fs::remove_dir_all(&root);
     }

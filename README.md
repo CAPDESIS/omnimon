@@ -58,7 +58,7 @@ omnimon/
 ├── scripts/                        # CI, OpenRouter guard, CVE report, release signing scripts
 ├── distribution/homebrew/          # Homebrew cask definition (omnimon.rb, currently 6.8.2)
 ├── docs/                           # Architecture, CLI manual, roadmap, fleet status, audits
-├── .github/workflows/              # omnimon-ci.yml and release-policy.yml
+├── .github/workflows/              # omnimon-ci.yml, release-policy.yml and brew-audit.yml
 └── omnimon_landing/                # Gitignored nested checkout (chochy2001/omnimon_landing)
 ```
 
@@ -177,6 +177,7 @@ bash tools/macos-memory-guard/memory-guard.sh selftest
 
 - [`.github/workflows/omnimon-ci.yml`](.github/workflows/omnimon-ci.yml): Public-repo GitHub-hosted workflow (`ubuntu-latest`, plus `macos-latest` and `windows-latest` on `workflow_dispatch` / releases). Enforces `rustfmt`, `clippy --all-targets -D warnings`, `cargo test --workspace`, `bun run typecheck`, `bun run test`, `bun run build`, Vitest coverage (`>= 85%` lines/functions/statements, `>= 70%` branches), RAW Rust workspace `cargo llvm-cov` (`>= 85%` lines), `openrouter-only-validate.py`, `memory-guard.sh selftest`, `test_release_pipeline.py`, `cargo audit`, `bun audit`, Playwright E2E, Ed25519 signing preflight, and multi-OS release builds.
 - [`.github/workflows/release-policy.yml`](.github/workflows/release-policy.yml): Validates release workflow hygiene and runner isolation (`ubuntu-latest` for public repo) on a weekly Sunday schedule (`13 12 * * 0`) and `workflow_dispatch`.
+- [`.github/workflows/brew-audit.yml`](.github/workflows/brew-audit.yml): Runs `brew audit --cask --strict` on the Homebrew cask when it changes, weekly (`57 12 * * 1`), and on `workflow_dispatch`.
 - [`.github/dependabot.yml`](.github/dependabot.yml): Weekly automated dependency updates for Cargo (`/v4`), Bun (`/v4/apps/desktop`), and GitHub Actions (`/`). Security advisories are triaged against `cargo audit` / `bun audit --prod` and exact lockfile pins (`CVE_REPORT.md`).
 
 ### Environment Overrides
@@ -353,7 +354,7 @@ Guarda claves de forma segura: `omnimon apikey --ai <proveedor> <clave>` (almace
 - **Rust (`v4/`)**: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --test-threads=1`
 - **Frontend (`v4/apps/desktop/`)**: `bun install --frozen-lockfile`, `bun run typecheck`, `bun run test`, `bun run test:coverage`, `bun run build`, `bun run test:e2e`
 - **Contratos y seguridad (raiz)**: `python3 scripts/openrouter-only-validate.py --root . --app omnimon`, `python3 scripts/test_docs_contract.py`, `python3 scripts/test_cve_report.py`, `python3 scripts/test_release_pipeline.py -v`
-- **Workflows CI/CD**: ver [CI/CD Workflows](#cicd-workflows) arriba (`.github/workflows/omnimon-ci.yml`, `release-policy.yml`, `.github/dependabot.yml`).
+- **Workflows CI/CD**: ver [CI/CD Workflows](#cicd-workflows) arriba (`.github/workflows/omnimon-ci.yml`, `release-policy.yml`, `brew-audit.yml`, `.github/dependabot.yml`).
 
 ## Documentacion
 

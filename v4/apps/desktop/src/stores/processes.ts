@@ -5,7 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { confirmAction } from "../lib/confirm";
 import { t } from "../lib/i18n";
 import { idleThreshold, refreshInterval, activeProfilePreset, profilePresets } from "./preferences";
-import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../lib/constants";
+import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER, MAX_KILL_TARGETS } from "../lib/constants";
 import { pushMetrics } from "./metricsHistory";
 import { evaluateAlerts } from "./alerts";
 import { refreshSecurityAnalysis, refreshNetworkConnections } from "./security";
@@ -55,8 +55,15 @@ const IDLE_KEYWORDS = ["inact", "idle", "inactivo", "inactive", "inactivos"];
 let lastFilterQuery = "";
 let lastFilterMeta: Array<{ pid: number; name: string; group: string; idle: boolean }> = [];
 let lastFilterMatches: number[] = [];
+/** Search normalization (#155): NFKC + trim + lowercase, mirroring
+ * `normalizeTextInput` in lib/ipc.ts so accented/compatibility input
+ * ("café" composed vs decomposed) matches the same way everywhere. */
+function normalizeSearchText(value: string): string {
+  return value.normalize("NFKC").trim().toLowerCase();
+}
+
 export const filtered = derived([processes, search], ([$processes, $search]) => {
-  const q = $search.trim().toLowerCase();
+  const q = normalizeSearchText($search).slice(0, 256);
   if (!q) {
     lastFilterQuery = "";
     lastFilterMeta = [];
@@ -84,9 +91,9 @@ export const filtered = derived([processes, search], ([$processes, $search]) => 
   const next = $processes.filter((proc, index) => {
     const included = isIdleFilter
       ? proc.idle
-      : proc.name.toLowerCase().includes(q) ||
+      : normalizeSearchText(proc.name).includes(q) ||
         String(proc.pid).includes(q) ||
-        proc.group.toLowerCase().includes(q);
+        normalizeSearchText(proc.group).includes(q);
     if (included) matches.push(index);
     return included;
   });
@@ -365,8 +372,23 @@ export function toggleSelect(pid: number): void {
 
 /** Selects all non-system processes currently visible in the filtered list. */
 export function selectAllVisible(): void {
-  const visible = get(filtered);
-  selectedPids.set(new Set(visible.filter((p) => !p.is_system).map((p) => p.pid)));
+  const pids = get(filtered).filter((p) => !p.is_system).map((p) => p.pid);
+  if (pids.length <= MAX_KILL_TARGETS) {
+    selectedPids.set(new Set(pids));
+    return;
+  }
+  // A bigger batch would be rejected whole (#155). Fill up to the limit, but
+  // never drop a visible process the user had already marked.
+  const current = get(selectedPids);
+  const marked = pids.filter((pid) => current.has(pid));
+  const rest = pids.filter((pid) => !current.has(pid));
+  const room = Math.max(0, MAX_KILL_TARGETS - marked.length);
+  const next = new Set([...marked, ...rest.slice(0, room)]);
+  selectedPids.set(next);
+  toast.info(
+    t("processes.selectionCappedTitle"),
+    t("processes.selectionCappedMessage", { count: next.size, total: pids.length }),
+  );
 }
 
 /** Clears all process selections. */
