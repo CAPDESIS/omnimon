@@ -42,7 +42,9 @@ import {
   MAX_IDLE_THRESHOLD,
   MIN_FONT_SIZE,
   MAX_FONT_SIZE,
+  displayName,
   refreshInterval,
+  favoriteProcesses,
 } from "../preferences";
 import { load } from "@tauri-apps/plugin-store";
 import { getCustomThemeOverrides } from "../../lib/theme";
@@ -118,6 +120,33 @@ describe("loadPreferences", () => {
     });
     await loadPreferences();
     expect(get(fontSize)).toBe(16);
+  });
+
+  it("bounds persisted displayName, refreshInterval and favoriteProcesses on load (#160)", async () => {
+    // refreshInterval is the pollIntervalMs store since #240: an
+    // out-of-range persisted value falls back to the active preset
+    // instead of reaching the watcher unbounded (poll storm / freeze).
+    const manyFavorites = Array.from({ length: 300 }, (_, i) => `proc-${i}-${"x".repeat(200)}`);
+    mockStore.get.mockImplementation((key: string) => {
+      if (key === "displayName") return "n".repeat(200);
+      if (key === "pollIntervalMs") return 1;
+      if (key === "favoriteProcesses") return manyFavorites;
+      return undefined;
+    });
+    await loadPreferences();
+    expect(get(displayName)).toHaveLength(64);
+    expect(get(refreshInterval)).toBe(get(pollIntervalMs));
+    expect(get(refreshInterval)).toBe(DEFAULT_PROFILE_PRESETS[0].pollIntervalMs);
+    const favorites = get(favoriteProcesses);
+    expect(favorites).toHaveLength(200);
+    expect(favorites.every((name) => name.length <= 128)).toBe(true);
+
+    mockStore.get.mockImplementation((key: string) => {
+      if (key === "pollIntervalMs") return 999_999_999;
+      return undefined;
+    });
+    await loadPreferences();
+    expect(get(refreshInterval)).toBe(DEFAULT_PROFILE_PRESETS[0].pollIntervalMs);
   });
 
   it("ignores font size outside valid range", async () => {

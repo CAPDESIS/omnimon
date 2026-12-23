@@ -543,9 +543,13 @@ export async function ipcGetNetworkData(): Promise<NetworkData> {
 }
 
 export async function ipcSetNetworkAlertRules(rules: NetworkAlertRule[]): Promise<number> {
-  const result: unknown = await loggedInvoke("set_network_alert_rules", {
-    payloadJson: JSON.stringify(rules),
-  });
+  const payloadJson = JSON.stringify(rules);
+  // Mirror of MAX_NETWORK_ALERT_RULES_PAYLOAD_BYTES (128KB) in the Tauri
+  // host: fail here with a typed error instead of a wasted round-trip (#160).
+  if (payloadJson.length > 128 * 1024) {
+    throw new IPCValidationError("set_network_alert_rules args.payloadJson", payloadJson.length, "Payload too large (max 128KB)");
+  }
+  const result: unknown = await loggedInvoke("set_network_alert_rules", { payloadJson });
   assertFiniteNumber("set_network_alert_rules result", result);
   return result as number;
 }

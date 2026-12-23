@@ -621,6 +621,20 @@ describe("other IPC helpers", () => {
     ).resolves.toBe(4);
   });
 
+  it("rejects network alert rules payloads over the 128KB host cap without invoking", async () => {
+    const oversized = {
+      id: "r-big",
+      name: "x".repeat(128 * 1024),
+      enabled: true,
+      condition: { kind: "high_bandwidth", threshold_mbps: 10, direction: "upload", process: null } as const,
+      severity: "warning" as const,
+      cooldown_seconds: 30,
+      notify_ai: false,
+    };
+    await expect(ipcSetNetworkAlertRules([oversized])).rejects.toThrow(IPCValidationError);
+    expect(mockInvoke).not.toHaveBeenCalledWith("set_network_alert_rules", expect.anything());
+  });
+
   it("validates plugin payload helpers", async () => {
     mockInvoke.mockResolvedValue([validPlugin(), validPlugin({ id: "plugin-2", enabled: false })]);
     await expect(ipcListPlugins()).resolves.toHaveLength(2);

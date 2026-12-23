@@ -303,6 +303,10 @@ pub fn start_watcher() {
         return;
     }
 
+    // Reap stale on-disk icon cache files once per process (#160). Runs
+    // before the watcher thread spawns; a single temp-dir scan.
+    crate::app_icons::cleanup_orphan_icons();
+
     let cache = state_handle();
 
     let spawned = std::thread::Builder::new()
