@@ -204,11 +204,17 @@ async function evaluateSmartHealth(stats: SystemStats, processes: ProcessEntry[]
   const sortedDisk = [...processes].sort((a,b) => (b.disk_read_mb + b.disk_write_mb) - (a.disk_read_mb + a.disk_write_mb));
   const topDisk = sortedDisk[0];
 
-  // Evaluar picos sostenidos de CPU
+  // Evaluar picos sostenidos de CPU. La racha se indexa por PID, no por
+  // nombre (#321): dos procesos homónimos no deben compartir contador, y
+  // las entradas de procesos que ya no están en el snapshot se podan para
+  // que un PID reutilizado no herede la racha anterior ni crezca el mapa.
   let topSustainedCpu: ProcessEntry | undefined;
+  const alivePids = new Set<number>();
   for (const proc of processes) {
+    alivePids.add(proc.pid);
+    const key = String(proc.pid);
     if (proc.cpu_pct > 80) {
-      let entry = sustainedHighCpu.get(proc.name);
+      let entry = sustainedHighCpu.get(key);
       if (!entry || now - entry.lastSeen > SUSTAINED_WINDOW_MS) {
         entry = { count: 1, lastSeen: now, peakValue: proc.cpu_pct };
       } else {
@@ -216,7 +222,7 @@ async function evaluateSmartHealth(stats: SystemStats, processes: ProcessEntry[]
         entry.lastSeen = now;
         entry.peakValue = Math.max(entry.peakValue, proc.cpu_pct);
       }
-      sustainedHighCpu.set(proc.name, entry);
+      sustainedHighCpu.set(key, entry);
 
       if (entry.count >= SUSTAINED_THRESHOLD) {
         if (!topSustainedCpu || proc.cpu_pct > topSustainedCpu.cpu_pct) {
@@ -224,7 +230,12 @@ async function evaluateSmartHealth(stats: SystemStats, processes: ProcessEntry[]
         }
       }
     } else {
-      sustainedHighCpu.delete(proc.name);
+      sustainedHighCpu.delete(key);
+    }
+  }
+  for (const key of [...sustainedHighCpu.keys()]) {
+    if (!alivePids.has(Number(key))) {
+      sustainedHighCpu.delete(key);
     }
   }
 
