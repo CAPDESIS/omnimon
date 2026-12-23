@@ -494,6 +494,7 @@
       <span class="command-prefix">&gt;</span>
       <textarea
         class="command-input"
+        aria-label={t("aiConfig.placeholder")}
         placeholder={t("aiConfig.placeholder")}
         bind:value={input}
         bind:this={inputRef}

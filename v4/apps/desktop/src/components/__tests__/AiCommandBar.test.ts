@@ -88,6 +88,13 @@ describe("AiCommandBar", () => {
     expect(screen.getByPlaceholderText(/Alert me if Chrome/i)).toBeInTheDocument();
   });
 
+  it("gives the command textarea an accessible label (#366)", () => {
+    const { container } = render(AiCommandBar);
+    const textarea = container.querySelector("textarea.command-input");
+    expect(textarea).not.toBeNull();
+    expect(textarea!.getAttribute("aria-label")).toBeTruthy();
+  });
+
   it("renders the > prefix", () => {
     render(AiCommandBar);
     expect(screen.getByText(">")).toBeInTheDocument();

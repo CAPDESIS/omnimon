@@ -897,6 +897,7 @@
     {/if}
     <textarea
       class="chat-input"
+      aria-label={t("aiChat.placeholder")}
       placeholder={t("aiChat.placeholder")}
       bind:value={input}
       bind:this={inputRef}
