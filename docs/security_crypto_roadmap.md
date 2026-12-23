@@ -44,10 +44,10 @@
 | Function | Category | OmniMon Control |
 |----------|----------|-----------------|
 | **Identify** | Asset Management | Process inventory, network connection tracking |
-| **Protect** | Data Security | AES-256-GCM encrypted audit trails, OS keychain |
+| **Protect** | Data Security | AES-256-GCM encrypted security heartbeat; encrypted audit trail primitive (production writer pending), OS keychain |
 | **Detect** | Anomalies & Events | Real-time behavioral analysis, MITRE mapping |
 | **Respond** | Analysis | Threat labeling with confidence scores |
-| **Recover** | Recovery Planning | Encrypted audit trail for forensics |
+| **Recover** | Recovery Planning | Audit-trail forensics (pending production writer) |
 
 ### 4. CI/CD Hardening
 

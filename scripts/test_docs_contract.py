@@ -41,6 +41,19 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_audit_trail_claims_match_production_reality(self):
+        nist = read("NIST_COMPLIANCE.md")
+        self.assertIn("not yet written in production", nist)
+        self.assertIn("Encrypted security heartbeat persistence", nist)
+        architecture = read("docs/ARCHITECTURE.md")
+        self.assertNotIn(
+            "Encryption for security reports and audit trails", architecture
+        )
+        self.assertIn("no production writer yet", architecture)
+        roadmap = read("docs/security_crypto_roadmap.md")
+        self.assertNotIn("AES-256-GCM encrypted audit trails, OS keychain", roadmap)
+        self.assertIn("production writer pending", roadmap)
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)

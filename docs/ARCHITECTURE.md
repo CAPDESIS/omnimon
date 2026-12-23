@@ -279,7 +279,7 @@ Immutable blocklists prevent killing critical OS processes (`launchd`, `csrss.ex
 Strict CSP in `tauri.conf.json`: only `self` plus explicitly allowed LLM API domains.
 
 ### Cryptographic Operations
-- **AES-256-GCM:** Encryption for security reports and audit trails
+- **AES-256-GCM:** Encryption for security reports and the audit-trail primitive (tested library; no production writer yet — see `NIST_COMPLIANCE.md` AU-9)
 - **Ed25519:** Digital signatures for release binaries
 - **SHA-256:** Integrity checksums
 - **HKDF:** Key derivation
