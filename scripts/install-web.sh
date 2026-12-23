@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # install-web.sh - Smart Multiplatform Web Installer for OmniMon v5
-# Usage: curl -fsSL https://raw.githubusercontent.com/chochy2001/omnimon/main/scripts/install-web.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/CAPDESIS/omnimon/main/scripts/install-web.sh | bash
 set -euo pipefail
 
-REPO="chochy2001/omnimon"
+REPO="CAPDESIS/omnimon"
 DRY_RUN=0
 for arg in "$@"; do
     case "$arg" in
@@ -19,7 +19,6 @@ done
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 
 # --- Colors ---
-G='\033[0;32m'
 C='\033[0;36m'
 Y='\033[1;33m'
 RED='\033[0;31m'
@@ -42,8 +41,19 @@ info "Fetching latest v5 release info from GitHub API..."
 
 release_json=$(curl -fsSL "$API_URL" 2>/dev/null) || error "Failed to fetch release info from GitHub API"
 
+# Prefer jq (correct JSON parsing regardless of field order or escapes);
+# fall back to grep when jq is absent or broken.
+have_jq() { command -v jq >/dev/null 2>&1 && jq --version >/dev/null 2>&1; }
+
 # Extract version tag
-tag_name=$(printf '%s' "$release_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"//;s/"//')
+extract_tag_name() {
+    if have_jq; then
+        printf '%s' "$release_json" | jq -r '.tag_name // empty'
+    else
+        printf '%s' "$release_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"//;s/"//'
+    fi
+}
+tag_name=$(extract_tag_name)
 if [[ -z "$tag_name" ]]; then
     error "Could not parse release tag from GitHub API"
 fi
@@ -61,7 +71,13 @@ fi
 
 get_asset_url() {
     local ext="$1"
-    printf '%s' "$release_json" | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*'"${ext}"'"' | head -1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"//;s/"//'
+    if have_jq; then
+        # `|| true`: no match must yield empty (callers error with context),
+        # not a pipefail abort without a message.
+        printf '%s' "$release_json" | jq -r '.assets[]?.browser_download_url' | grep -E "$ext" | head -1 || true
+        return 0
+    fi
+    printf '%s' "$release_json" | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*'"${ext}"'"' | head -1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"//;s/"//' || true
 }
 
 # Picks the macOS DMG for this machine: the Universal build runs on both
@@ -96,7 +112,9 @@ verify_artifact() {
     curl -fsSL -o "$sums_file" "$sums_url" || error "Failed to download SHA256SUMS.txt. Refusing to install an unverified artifact."
 
     line=$(awk -v n="$asset_name" '{f=$NF; sub(/^\*/, "", f); if (f == n) print}' "$sums_file")
-    count=$(printf '%s\n' "$line" | grep -c .)
+    # `|| true`: grep -c exits 1 on zero matches (pipefail would abort before
+    # the explanatory error below); the count still prints "0".
+    count=$(printf '%s\n' "$line" | grep -c . || true)
     if [[ "$count" -ne 1 ]]; then
         error "Expected exactly one SHA256 entry for ${asset_name} in SHA256SUMS.txt (found ${count}). Refusing to install."
     fi
@@ -164,7 +182,13 @@ elif [[ "$OS" == "Linux" ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${deb_path##*/}; not installing."; exit 0; fi
     
     info "Installing deb package (requires sudo)..."
-    sudo dpkg -i "$deb_path" || sudo apt-get install -f -y
+    if ! sudo dpkg -i "$deb_path"; then
+        # Missing dependencies: let apt resolve ONLY the broken ones
+        # (--no-upgrade keeps installed packages untouched), then retry the
+        # local .deb — `apt-get -f` alone never installs it.
+        sudo apt-get install -f -y --no-upgrade
+        sudo dpkg -i "$deb_path"
+    fi
     info "OmniMon installed successfully."
 
 elif [[ "$OS" == *"MINGW"* ]] || [[ "$OS" == *"CYGWIN"* ]] || [[ "$OS" == *"MSYS"* ]]; then
@@ -182,7 +206,13 @@ elif [[ "$OS" == *"MINGW"* ]] || [[ "$OS" == *"CYGWIN"* ]] || [[ "$OS" == *"MSYS
     if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${exe_path##*/}; not installing."; exit 0; fi
     
     info "Launching installer..."
-    start msiexec /i "$exe_path"
+    # A bare `start` only exists in Git Bash; cmd.exe is the system shell on
+    # every Windows install (the "" is start's window-title argument).
+    if command -v cmd.exe >/dev/null 2>&1; then
+        cmd.exe /c start "" msiexec /i "$exe_path"
+    else
+        msiexec /i "$exe_path"
+    fi
 
 else
     error "Operating System '$OS' is not automatically supported by this script. Download binaries from: https://github.com/$REPO/releases"

@@ -90,7 +90,7 @@ New Rust lints (`unnecessary_sort_by` and `collapsible_match`) promoted to hard 
 brew tap chochy2001/omnimon && brew install --cask omnimon
 
 # Linux
-curl -fsSL https://raw.githubusercontent.com/chochy2001/omnimon/main/scripts/install-web.sh | bash
+curl -fsSL https://raw.githubusercontent.com/CAPDESIS/omnimon/main/scripts/install-web.sh | bash
 
 # Windows — download .msi from GitHub Releases
 ```

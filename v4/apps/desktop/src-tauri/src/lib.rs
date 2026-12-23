@@ -1377,7 +1377,7 @@ pub fn run() {
                 version: Some(env!("CARGO_PKG_VERSION").into()),
                 authors: Some(vec!["Jorge Salgado Miranda".into()]),
                 copyright: Some("© 2024-2026 Jorge Salgado Miranda".into()),
-                website: Some("https://github.com/chochy2001/omnimon".into()),
+                website: Some("https://github.com/CAPDESIS/omnimon".into()),
                 website_label: Some(tr(locale, "about.more_info").into()),
                 comments: Some(tr(locale, "about.comments").into()),
                 ..Default::default()
