@@ -35,6 +35,8 @@
     selectedRamMB,
     focusedPid,
     grouping,
+    metricsError,
+    fetchMetrics,
     startPolling,
     stopPolling,
     setPollingTarget,
@@ -829,6 +831,12 @@
     />
     
     <div class="main-content-area">
+      {#if $metricsError}
+        <div class="metrics-error-banner" role="alert">
+          <span>{t("processes.metricsUnavailable", { error: $metricsError })}</span>
+          <Button variant="ghost" onclick={() => void fetchMetrics()}>{t("common.retry")}</Button>
+        </div>
+      {/if}
       {#if activeTab === "processes"}
         <div class="tab-pane">
           {#if $loading}
@@ -849,6 +857,11 @@
                   {/each}
                 </div>
               </div>
+            </div>
+          {:else if $metricsError && $processes.length === 0}
+            <div class="metrics-error-panel" role="alert">
+              <span>{t("processes.metricsUnavailable", { error: $metricsError })}</span>
+              <Button variant="primary" onclick={() => void fetchMetrics()}>{t("common.retry")}</Button>
             </div>
           {:else}
             <ProcessTable processes={$filtered} grouping={$grouping} columns={visibleColumns} columnOrder={$columnOrder} oninspect={inspectProcess} />
@@ -1522,6 +1535,29 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .metrics-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 12px 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 12%, var(--bg-secondary));
+    font-size: calc(var(--base-font-size) * 0.9);
+  }
+
+  .metrics-error-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 32px 16px;
+    color: var(--danger);
+    text-align: center;
   }
 
   .settings-error {

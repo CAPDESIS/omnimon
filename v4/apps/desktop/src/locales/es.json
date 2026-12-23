@@ -314,6 +314,7 @@
     "aiKillQuestion": "¿Es seguro terminar estos procesos? {processes}. Analiza si alguno es crítico para el sistema o si cerrarlos podría causar pérdida de datos.",
     "metricsFetchFailedTitle": "Falló la carga de métricas",
     "metricsFetchFailedMessage": "Errores repetidos ({count}x): {error}",
+    "metricsUnavailable": "Métricas no disponibles: {error}",
     "partialKillTitle": "No se pudieron terminar algunos procesos",
     "killErrorTitle": "Falló la terminación",
     "killMissingIdentity": "No se puede terminar: falta la hora de inicio, y un PID reciclado podría recibir la señal."

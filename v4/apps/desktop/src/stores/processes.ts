@@ -31,6 +31,12 @@ export const browserTabs = writable<BrowserTab[]>([]);
 /** Last browser-tab listing failure (e.g. macOS Automation permission denied), or null. */
 export const browserTabsError = writable<string | null>(null);
 
+/**
+ * Last metrics fetch/listen failure (#130), or null when healthy. Drives
+ * the persistent error banner in App instead of a one-shot toast.
+ */
+export const metricsError = writable<string | null>(null);
+
 /** Whether the initial metrics fetch is still in progress. */
 export const loading = writable(true);
 
@@ -179,6 +185,7 @@ export function applyDiff(current: ProcessEntry[], incoming: ProcessEntry[]): Pr
 export function handleMetricsUpdate(data: Metrics): void {
   try {
     consecutiveErrors = 0; // Reset on success
+    metricsError.set(null);
     const current = get(processes);
     const updated = applyDiff(current, data.processes);
     // Only trigger subscribers if the list actually changed (different length or different entries)
@@ -230,8 +237,9 @@ export async function fetchMetrics(): Promise<void> {
   } catch (e) {
     consecutiveErrors++;
     console.error("Failed to fetch metrics:", e);
+    const msg = localizeBackendError(e instanceof Error ? e.message : String(e));
+    metricsError.set(msg);
     if (consecutiveErrors === ERROR_TOAST_THRESHOLD) {
-      const msg = localizeBackendError(e instanceof Error ? e.message : String(e));
       toast.error(t("processes.metricsFetchFailedTitle"), t("processes.metricsFetchFailedMessage", { count: consecutiveErrors, error: msg }));
     }
     loading.set(false);
@@ -459,6 +467,7 @@ const ERROR_TOAST_THRESHOLD = 3;
 
 // --- Polling lifecycle ---
 let metricsUnlisten: UnlistenFn | null = null;
+let metricsFallbackIntervalId: ReturnType<typeof setInterval> | null = null;
 let isPollingActive = false;
 let listenGeneration = 0;
 let tabIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -515,6 +524,14 @@ export function startPolling(intervalMs = 3000): void {
     metricsUnlisten = unlisten;
   }).catch((e) => {
     console.warn("[processes] Failed to listen for metrics-update:", e);
+    // Event channel dead (#130): surface the failure and keep the UI fed
+    // via direct fetches instead of freezing silently. The generation
+    // guard prevents a late rejection from resurrecting a stopped cycle.
+    if (!isPollingActive || generation !== listenGeneration) return;
+    metricsError.set(localizeBackendError(e instanceof Error ? e.message : String(e)));
+    if (metricsFallbackIntervalId === null) {
+      metricsFallbackIntervalId = setInterval(fetchMetrics, pollingIntervalMs);
+    }
   });
   syncBrowserTabsPolling();
   syncNetworkPolling();
@@ -527,6 +544,10 @@ export function stopPolling(): void {
   if (metricsUnlisten !== null) {
     metricsUnlisten();
     metricsUnlisten = null;
+  }
+  if (metricsFallbackIntervalId !== null) {
+    clearInterval(metricsFallbackIntervalId);
+    metricsFallbackIntervalId = null;
   }
   if (tabIntervalId !== null) {
     clearInterval(tabIntervalId);

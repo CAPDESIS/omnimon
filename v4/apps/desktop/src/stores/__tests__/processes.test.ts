@@ -15,6 +15,7 @@ import {
   selectedCount,
   selectedRamMB,
   fetchMetrics,
+  metricsError,
   handleMetricsUpdate,
   killSelected,
   killSingle,
@@ -185,6 +186,19 @@ describe("fetchMetrics", () => {
     mockInvoke.mockRejectedValue(new Error("fail"));
     await fetchMetrics();
     expect(get(loading)).toBe(false);
+  });
+
+  it("surfaces metricsError on failure and clears it on success (#130)", async () => {
+    mockInvoke.mockRejectedValue(new Error("backend down"));
+    await fetchMetrics();
+    expect(get(metricsError)).toContain("backend down");
+
+    mockInvoke.mockResolvedValue({
+      processes: [],
+      stats: { cpu_usage_pct: 1, ram_total_gb: 16, ram_used_pct: 0, swap_used_mb: 0, total_processes: 0, net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0 },
+    });
+    await fetchMetrics();
+    expect(get(metricsError)).toBeNull();
   });
 
   it("handles null metrics response via IPC validation failure", async () => {
@@ -750,6 +764,41 @@ describe("polling", () => {
     setPollingTarget("network", false);
     await vi.advanceTimersByTimeAsync(1500);
     expect(mockInvoke.mock.calls.length).toBe(callsBefore);
+  });
+
+  it("falls back to interval fetch when metrics listen rejects (#130)", async () => {
+    vi.mocked(listen).mockRejectedValueOnce(new Error("listen boom"));
+    const emptyStats = { cpu_usage_pct: 25, ram_total_gb: 16, ram_used_pct: 0, swap_used_mb: 0, total_processes: 0, net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0 };
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_metrics") return Promise.reject(new Error("backend down"));
+      if (cmd === "get_browser_tabs") return Promise.resolve([]);
+      if (cmd === "get_network_data") return Promise.resolve({ top_processes: [], recent_connections: [], net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0, capture_backend: "test", dpi_active: false });
+      return Promise.resolve({ processes: [], stats: emptyStats });
+    });
+    const metricsCallCount = () =>
+      mockInvoke.mock.calls.filter((c) => c[0] === "get_metrics").length;
+
+    startPolling(1000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get(metricsError)).not.toBeNull();
+
+    const before = metricsCallCount();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(metricsCallCount()).toBeGreaterThan(before);
+
+    // Backend recovers: the fallback fetch succeeds and clears the banner.
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_browser_tabs") return Promise.resolve([]);
+      if (cmd === "get_network_data") return Promise.resolve({ top_processes: [], recent_connections: [], net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0, capture_backend: "test", dpi_active: false });
+      return Promise.resolve({ processes: [], stats: emptyStats });
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(get(metricsError)).toBeNull();
+
+    stopPolling();
+    const stopped = metricsCallCount();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(metricsCallCount()).toBe(stopped);
   });
 
   it("stopPolling is safe before startPolling", () => {

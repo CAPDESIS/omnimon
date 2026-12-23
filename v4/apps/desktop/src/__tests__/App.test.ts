@@ -1,11 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { writable, derived } from "svelte/store";
+import { writable, derived, get } from "svelte/store";
 import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext, ipcGetWindowVisible } from "../lib/ipc";
-import { startPolling, stopPolling } from "../stores/processes";
+import { startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
 import { loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
@@ -86,6 +86,9 @@ vi.mock("../stores/processes", () => {
     focusedPid,
     grouping,
     startPolling: vi.fn(),
+    // #130: persistent metrics error banner/panel state + retry action.
+    metricsError: writable<string | null>(null),
+    fetchMetrics: vi.fn(async () => {}),
     stopPolling: vi.fn(),
     setPollingTarget: vi.fn(),
     killSelected: vi.fn(async () => []),
@@ -490,6 +493,31 @@ describe("App AI Command Bar", () => {
     // Once the window is back in front, polling starts.
     window.dispatchEvent(new Event("focus"));
     expect(startPolling).toHaveBeenCalled();
+  });
+
+  it("shows metrics error banner with retry when metricsError is set (#130)", async () => {
+    vi.mocked(fetchMetrics).mockClear();
+    metricsError.set("backend down");
+
+    render(App);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Metrics unavailable: backend down/);
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(fetchMetrics).toHaveBeenCalledTimes(1);
+    metricsError.set(null);
+  });
+
+  it("prioritizes metrics error panel over generic empty state (#130)", async () => {
+    const saved = get(processes);
+    processes.set([]);
+    metricsError.set("backend down");
+
+    render(App);
+
+    expect((await screen.findAllByText(/Metrics unavailable: backend down/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText("No processes to show")).not.toBeInTheDocument();
+    processes.set(saved);
+    metricsError.set(null);
   });
 
   it("closes active ConfirmDialog when opening settings via closeAllModals", async () => {
