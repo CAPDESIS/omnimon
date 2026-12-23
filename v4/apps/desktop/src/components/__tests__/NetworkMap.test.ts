@@ -354,6 +354,30 @@ describe("NetworkMap traffic chart sync (#308)", () => {
     expect(chart.fitContent).toHaveBeenCalledTimes(1);
   });
 
+  it("reloads the series when the wall clock steps backwards", async () => {
+    mockMetricsHistory.set([snap(1000), snap(1001), snap(1002)]);
+    await renderTrafficTab();
+
+    const [rx, tx] = mockChartRecords[0].series;
+    await waitFor(() => expect(rx.setData).toHaveBeenCalledTimes(1));
+    rx.update.mockClear();
+    tx.update.mockClear();
+
+    // update() rejects points older than the last one: reload instead.
+    mockMetricsHistory.update((h) => [...h, snap(990)]);
+    await waitFor(() => expect(rx.setData).toHaveBeenCalledTimes(2));
+    expect(tx.setData).toHaveBeenCalledTimes(2);
+    expect(rx.setData.mock.lastCall?.[0]).toEqual([{ time: 990, value: 0 }]);
+    expect(rx.update).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+
+    // The next tick is incremental again and never resends the old times.
+    mockMetricsHistory.update((h) => [...h, snap(991)]);
+    await waitFor(() => expect(rx.update).toHaveBeenCalledTimes(1));
+    expect(rx.update).toHaveBeenCalledWith({ time: 991, value: 1 });
+    expect(rx.setData).toHaveBeenCalledTimes(2);
+  });
+
   it("removes window drag listeners on unmount during resize", async () => {
     const addSpy = vi.spyOn(window, "addEventListener");
     const removeSpy = vi.spyOn(window, "removeEventListener");

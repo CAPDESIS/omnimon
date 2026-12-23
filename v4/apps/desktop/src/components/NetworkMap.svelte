@@ -327,6 +327,15 @@
     };
   }
 
+  // Snapshots carry wall-clock seconds, so a clock correction can leave
+  // newer entries with older times. The chart needs ascending times: keep
+  // only the latest non-decreasing run.
+  function latestAscendingRun(history: MetricsSnapshot[]): MetricsSnapshot[] {
+    let start = history.length - 1;
+    while (start > 0 && history[start - 1].time <= history[start].time) start--;
+    return start > 0 ? history.slice(start) : history;
+  }
+
   function resetTrafficSeries(history: MetricsSnapshot[]) {
     if (!rxSeriesInstance || !txSeriesInstance) return;
     const rxData = history.map((entry) => toTrafficPoint(entry, "rx"));
@@ -386,7 +395,7 @@
       chartInstance = chart as TrafficChartApi;
       chartLoadFailed = false;
 
-      untrack(() => resetTrafficSeries($metricsHistory));
+      untrack(() => resetTrafficSeries(latestAscendingRun($metricsHistory)));
       chart.timeScale().fitContent();
     } catch (err) {
       console.warn("[NetworkMap] Chart init failed:", err);
@@ -425,7 +434,7 @@
 
   // Push traffic updates in real time
   $effect(() => {
-    const history = $metricsHistory;
+    const history = latestAscendingRun($metricsHistory);
     const chart = untrack(() => chartInstance);
     const rxSeries = untrack(() => rxSeriesInstance);
     const txSeries = untrack(() => txSeriesInstance);
@@ -446,13 +455,16 @@
 
     // Genuine buffer-reset detection (same heuristic as TvChart): history
     // is a rolling buffer capped at 300, so once full every tick splices
-    // the oldest point out — index-based continuity then reports a reset
+    // the oldest point out; index-based continuity then reports a reset
     // on EVERY tick forever, forcing setData(300) + fitContent() and
     // destroying the user's zoom/pan. A real reset shrinks the buffer by
     // more than one splice, or its oldest point is newer than everything
-    // synced so far.
+    // synced so far. A wall clock stepping backwards also needs a reload:
+    // update() throws for points older than the last one in the series.
     const bufferReset =
-      history.length < lastTrafficLen - 1 || history[0].time > prevTime;
+      history.length < lastTrafficLen - 1 ||
+      history[0].time > prevTime ||
+      last.time < prevTime;
 
     if (bufferReset) {
       resetTrafficSeries(history);
@@ -466,7 +478,7 @@
     }
 
     // Incremental sync only: push points newer than the last synced one.
-    // In steady state — including at the 300-point cap — that is just the
+    // In steady state (including at the 300-point cap) that is just the
     // newest snapshot. No setData, no fitContent on periodic updates.
     for (const point of history) {
       if (point.time <= prevTime) continue;
