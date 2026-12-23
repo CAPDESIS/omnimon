@@ -1928,6 +1928,12 @@ where
     println!("Operating System: {}", os);
     println!("Architecture:   {}", std::env::consts::ARCH);
     println!("CLI Version:    {}", env!("CARGO_PKG_VERSION"));
+    // Resolved data dir (#150): OMNIMON_DATA_DIR override > XDG/dirs, so
+    // support reports match where settings/plugins actually live.
+    println!(
+        "Data directory: {}",
+        core::settings::omnimon_data_dir().display()
+    );
 
     println!("\n[Drivers & Network Capture]");
     match os {

@@ -196,11 +196,26 @@ pub fn sanitize_settings(settings: &mut Settings) {
     }
 }
 
-pub fn get_settings_path() -> PathBuf {
-    let mut path = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+/// Single resolver for the app data directory (#150).
+///
+/// Order: `OMNIMON_DATA_DIR` env override (support/portable runs) >
+/// `dirs::data_dir()` (honors `XDG_DATA_HOME` on Linux) + identifier.
+/// Settings and the desktop plugin engine both resolve through here so
+/// the override moves every writable store together.
+pub fn omnimon_data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("OMNIMON_DATA_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let mut path = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     path.push("com.omnimon.desktop");
-    path.push("preferences.json");
     path
+}
+
+pub fn get_settings_path() -> PathBuf {
+    omnimon_data_dir().join("preferences.json")
 }
 
 pub fn read_settings() -> Settings {
@@ -498,5 +513,31 @@ mod tests {
 
         let serialized = serde_json::to_string(&from_legacy_cli).unwrap();
         assert!(serialized.contains("\"localePreference\":\"es\""));
+    }
+}
+
+#[cfg(test)]
+mod data_dir_env_tests {
+    use super::*;
+
+    #[test]
+    fn omnimon_data_dir_honors_env_override() {
+        let tmp = std::env::temp_dir().join("omnimon-data-dir-test");
+        std::env::set_var("OMNIMON_DATA_DIR", &tmp);
+        let resolved = omnimon_data_dir();
+        std::env::remove_var("OMNIMON_DATA_DIR");
+        assert_eq!(resolved, tmp);
+        assert_eq!(
+            get_settings_path(),
+            omnimon_data_dir().join("preferences.json")
+        );
+    }
+
+    #[test]
+    fn omnimon_data_dir_ignores_blank_env_override() {
+        std::env::set_var("OMNIMON_DATA_DIR", "  ");
+        let resolved = omnimon_data_dir();
+        std::env::remove_var("OMNIMON_DATA_DIR");
+        assert!(resolved.ends_with("com.omnimon.desktop"));
     }
 }

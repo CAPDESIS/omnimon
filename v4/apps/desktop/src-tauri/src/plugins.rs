@@ -202,12 +202,11 @@ fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_,
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn plugin_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let root = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("plugin data dir unavailable: {err}"))?
-        .join("plugins");
+fn plugin_root() -> Result<PathBuf, String> {
+    // Centralized resolver (#150): same directory the Tauri app_data_dir
+    // produced on every OS, now honoring OMNIMON_DATA_DIR together with
+    // the settings store instead of a second independent resolution.
+    let root = macmon_core::settings::omnimon_data_dir().join("plugins");
     fs::create_dir_all(root.join("scripts")).map_err(|err| err.to_string())?;
     Ok(root)
 }
@@ -732,8 +731,8 @@ fn descriptor_from(plugin: &StoredPlugin, runtime: Option<&PluginRunState>) -> P
 }
 
 impl PluginEngine {
-    fn new(app: &AppHandle) -> Result<Self, String> {
-        let root_dir = plugin_root(app)?;
+    fn new() -> Result<Self, String> {
+        let root_dir = plugin_root()?;
         Self::from_root(root_dir)
     }
 
@@ -980,12 +979,12 @@ fn init_once_arc<T: Clone>(cell: &OnceLock<T>, init: impl FnOnce() -> T) -> T {
     }
 }
 
-fn engine(app: &AppHandle) -> Result<Arc<PluginEngine>, String> {
+fn engine(_app: &AppHandle) -> Result<Arc<PluginEngine>, String> {
     if let Some(engine) = ENGINE.get() {
         return Ok(Arc::clone(engine));
     }
 
-    let engine = Arc::new(PluginEngine::new(app)?);
+    let engine = Arc::new(PluginEngine::new()?);
     Ok(init_once_arc(&ENGINE, || engine))
 }
 
