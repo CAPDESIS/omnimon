@@ -347,6 +347,39 @@ describe("App AI Command Bar", () => {
     });
   });
 
+  it("shows localized column names and aria-labels in settings (es) (#369)", async () => {
+    // App syncs UI locale from the localePreference store on mount, so
+    // set the saved preference (mocked store) before rendering.
+    const { localePreference } = await import("../stores/preferences");
+    localePreference.set("es");
+    locale.set("es");
+    try {
+      const { container } = render(App);
+      await waitFor(() => {
+        expect(
+          document.querySelector('.toolbar-actions button[title="Ajustes de IA"]'),
+        ).not.toBeNull();
+      });
+      const settingsButton = document.querySelector(
+        '.toolbar-actions button[title="Ajustes de IA"]',
+      ) as HTMLButtonElement;
+      await fireEvent.click(settingsButton);
+      await waitFor(() => {
+        expect(container.querySelector(".col-order-name")).not.toBeNull();
+      });
+      const names = [...container.querySelectorAll(".col-order-name")].map((el) =>
+        el.textContent?.trim(),
+      );
+      expect(names).toEqual(
+        expect.arrayContaining(["Energía", "Red", "Tiempo", "Detalle", "Nombre", "Grupo"]),
+      );
+      expect(screen.getByLabelText("Subir columna Energía")).toBeInTheDocument();
+    } finally {
+      localePreference.set("en");
+      locale.set("en");
+    }
+  });
+
   it("renders network basic mode hint when simplified mode is active", async () => {
     const { userMode } = await import("../stores/preferences");
     userMode.set("basic");

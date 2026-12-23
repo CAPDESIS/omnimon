@@ -7,6 +7,7 @@
     "procs": "Procs",
     "idle": "Idle",
     "ramUsage": "RAM usage",
+    "ramOf": "{pct}% of {total}GB",
     "cpuUsage": "Average CPU usage",
     "deepDive": "Deep Dive",
     "metricSeries": "Now {now} - Avg {avg} - Max {max}",
