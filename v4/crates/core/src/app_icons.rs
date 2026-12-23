@@ -606,13 +606,22 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn linux_icon_lookup_exercises_system_search_paths() {
-        let _ = resolve_process_icon_data_url(Some("/usr/bin/bash"), None, "bash", "bash");
-        let _ = resolve_process_icon_data_url(
+        // A name that cannot exist on any host must resolve to None, never
+        // to a fabricated icon.
+        assert!(resolve_process_icon_data_url(
             None,
             None,
             "definitely-not-a-real-process-name-xyz",
             "definitely-not-a-real-process-name-xyz",
-        );
+        )
+        .is_none());
+        // /usr/bin/bash may or may not have an icon-theme entry depending
+        // on the host; when found it must be a well-formed data URL.
+        if let Some(found) =
+            resolve_process_icon_data_url(Some("/usr/bin/bash"), None, "bash", "bash")
+        {
+            assert!(found.starts_with("data:image/"), "{found}");
+        }
     }
 
     #[test]

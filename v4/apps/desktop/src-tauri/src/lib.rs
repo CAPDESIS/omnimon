@@ -1983,8 +1983,15 @@ mod tests {
     fn network_snapshot_source_for_event_path_does_not_panic() {
         // The frontend receives snapshots via the `network-update` event
         // (emitted from this source in `run`), not via a dedicated IPC
-        // command. Before the watcher runs this is `None`; either is fine.
-        let _ = macmon_core::watcher::get_network_snapshot();
+        // command. Before the watcher runs this is `None`. Two reads must
+        // agree, and a present snapshot must be internally consistent.
+        let first = macmon_core::watcher::get_network_snapshot();
+        let second = macmon_core::watcher::get_network_snapshot();
+        assert_eq!(first.is_some(), second.is_some());
+        if let Some(snapshot) = &first {
+            assert!(snapshot.timestamp > 0);
+            assert_eq!(snapshot.active_connections, snapshot.connections.len());
+        }
     }
 
     #[test]
@@ -2028,13 +2035,11 @@ mod tests {
     }
 
     #[test]
-    fn kill_process_missing_pid_is_false_or_error() {
-        // Non-existent PID should not panic; ProcessNotFound maps to Ok(false).
+    fn kill_process_missing_pid_is_false() {
+        // ProcessNotFound from the killer maps to Ok(false) by contract
+        // (see kill_process match arms); any Err here is a regression.
         let result = kill_process(u32::MAX - 7, Some(1_700_000_000));
-        assert!(result.is_ok() || result.is_err());
-        if let Ok(killed) = result {
-            assert!(!killed);
-        }
+        assert_eq!(result, Ok(false));
     }
 
     #[test]
@@ -2091,8 +2096,10 @@ mod tests {
     #[test]
     fn apply_ai_rules_accepts_valid_payload() {
         let payload = r#"{"schema_version":1,"rules":[{"id":"desktop-cov","name":"Desktop Cov","enabled":true,"kind":"process_port","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":null,"destination_port":18081,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":"T1571"}]}"#;
-        let result = apply_ai_rules(payload.to_string());
-        assert!(result.is_ok() || result.is_err());
+        assert_eq!(apply_ai_rules(payload.to_string()), Ok(1));
+
+        let err = apply_ai_rules("{not json".to_string()).unwrap_err();
+        assert!(!err.is_empty(), "malformed payload must error, got success");
     }
 
     #[test]
@@ -2114,9 +2121,16 @@ mod tests {
     }
 
     #[test]
-    fn focus_browser_tab_accepts_known_browser_or_returns_error() {
-        let result = focus_browser_tab("1".into(), "https://example.com/".into(), "Safari".into());
-        assert!(result.is_ok() || result.is_err());
+    fn focus_browser_tab_rejects_invalid_browser_kind() {
+        // prepare_browser_tab rejects unknown kinds before any OS call, so
+        // this outcome is deterministic on every host.
+        let err = focus_browser_tab(
+            "1".into(),
+            "https://example.com/".into(),
+            "NotARealBrowser".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("error_unknown_browser"), "{err}");
     }
 
     #[test]

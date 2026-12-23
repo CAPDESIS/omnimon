@@ -580,14 +580,15 @@ mod tests {
     }
 
     #[test]
-    fn kill_zombie_missing_pid_errors_or_false() {
-        // Directly exercise list + kill path without AppHandle where possible.
+    fn kill_zombie_missing_pid_is_clean_error() {
+        // Candidates must never carry the recycled-PID sentinel start_time
+        // (classify_process rejects 0 since #363).
         let listed = list_zombie_candidates();
-        let _ = listed.len();
-        let missing_start = kill_zombie(u32::MAX - 11, 0);
-        assert!(missing_start.is_err());
-        let result = kill_zombie(u32::MAX - 11, 1_700_000_000);
-        assert!(result.is_err() || result.is_ok());
+        assert!(listed.iter().all(|z| z.start_time > 0));
+        let missing_start = kill_zombie(u32::MAX - 11, 0).unwrap_err();
+        assert!(missing_start.contains("start_time"), "{missing_start}");
+        let err = kill_zombie(u32::MAX - 11, 1_700_000_000).unwrap_err();
+        assert!(err.contains("process not found"), "{err}");
         let all = kill_all_zombies();
         assert!(all.is_ok());
     }
