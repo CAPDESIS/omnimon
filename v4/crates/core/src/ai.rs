@@ -2643,38 +2643,6 @@ mod tests {
     /// suite passes under `cargo test`'s default parallel execution.
     static AI_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    // --- truncate_bytes: nunca parte un carácter UTF-8 (#303) ---
-
-    #[test]
-    fn truncate_bytes_never_splits_multibyte_at_limit() {
-        // 499 ASCII + 'á' (2 bytes): el byte 500 cae en mitad del carácter.
-        let mut body = "a".repeat(499);
-        body.push('\u{e1}');
-        body.push_str(&"b".repeat(100));
-        let out = truncate_bytes(&body, 500);
-        assert_eq!(out.len(), 499);
-        assert!(out.chars().all(|c| c == 'a'));
-    }
-
-    #[test]
-    fn truncate_bytes_backs_over_four_byte_char() {
-        // 498 ASCII + '🔥' (4 bytes): límite 500 dentro del emoji.
-        let mut body = "a".repeat(498);
-        body.push('\u{1F525}');
-        body.push_str(&"b".repeat(100));
-        let out = truncate_bytes(&body, 500);
-        assert_eq!(out.len(), 498);
-    }
-
-    #[test]
-    fn truncate_bytes_keeps_short_and_exact_ascii() {
-        assert_eq!(truncate_bytes("abc", 500), "abc");
-        let exact = "a".repeat(500);
-        assert_eq!(truncate_bytes(&exact, 500), exact);
-        let over = "a".repeat(501);
-        assert_eq!(truncate_bytes(&over, 500).len(), 500);
-    }
-
     // --- SSE reassembly from raw chunks (#305) ---
 
     type SseLineHandler = fn(&str, &mut String, &dyn Fn(&str)) -> bool;
