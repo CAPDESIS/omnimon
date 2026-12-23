@@ -1,6 +1,8 @@
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/svelte";
 import AiCommandBar from "../AiCommandBar.svelte";
-import { writable } from "svelte/store";
+import { writable, get } from "svelte/store";
+import { columns, columnOrder } from "../../stores/preferences";
+import type { ColumnConfig } from "../../stores/preferences";
 
 const { mockAnalyze, mockApplyAiRules, mockAddAlertRule, mockToast, mockSetProfilePresets, mockApplyProfilePresetById } = vi.hoisted(() => ({
   mockAnalyze: vi.fn(async () => ""),
@@ -50,6 +52,7 @@ vi.mock("../../stores/preferences", () => {
     theme: writable("dark"),
     localePreference: writable("en"),
     aiProviderConfig: writable({ provider: "openrouter", model: "test-model" }),
+    COLUMN_KEYS: ["name", "detail", "group", "ram", "cpu", "energy", "network", "uptime", "pid", "state"],
     columns: writable({ name: true, ram: true }),
     columnOrder: writable(["name", "ram", "energy", "network"]),
   };
@@ -176,6 +179,23 @@ describe("AiCommandBar", () => {
     await fireEvent.click(screen.getByText("Apply"));
     await waitFor(() => {
       expect(screen.getByText(/Applied.*theme/)).toBeInTheDocument();
+    });
+  });
+
+  it("aplica columns y columnOrder al confirmar (#364)", async () => {
+    columns.set({ name: true, ram: true } as unknown as ColumnConfig);
+    columnOrder.set(["name", "ram", "energy", "network"]);
+    mockAnalyze.mockResolvedValue('{"columns": {"network": false}, "columnOrder": ["ram", "name"]}');
+    render(AiCommandBar);
+    const input = screen.getByPlaceholderText(/Alert me if Chrome/i);
+    await fireEvent.input(input, { target: { value: "oculta Network y pon RAM primero" } });
+    await fireEvent.click(screen.getByText("Run"));
+    await waitFor(() => expect(screen.getByText("Apply")).toBeInTheDocument());
+    await fireEvent.click(screen.getByText("Apply"));
+    await waitFor(() => {
+      expect(screen.getByText(/Applied.*columns/)).toBeInTheDocument();
+      expect(get(columns)).toEqual({ name: true, ram: true, network: false });
+      expect(get(columnOrder)).toEqual(["ram", "name", "energy", "network"]);
     });
   });
 

@@ -6,6 +6,7 @@
  */
 
 import type { AiRuleV1, AiRulesPayload, AiRuleKind } from "./types";
+import { COLUMN_KEYS } from "../stores/preferences";
 
 const INJECTION_PATTERNS = [
   /ignore\s+(all\s+)?(previous|above|prior)\s+(instructions|prompts)/i,
@@ -124,9 +125,23 @@ function validateValue(key: string, value: unknown): boolean {
     case "profilePresets":
       return Array.isArray(value);
     case "columns":
-      return typeof value === "object" && value !== null && !Array.isArray(value);
+      // Solo claves de columna reales con valores booleanos (#364):
+      // cualquier objeto pasaba antes, y applyPatch lo ignoraba en silencio.
+      return (
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        Object.entries(value).every(
+          ([key, v]) => (COLUMN_KEYS as string[]).includes(key) && typeof v === "boolean",
+        )
+      );
     case "columnOrder":
-      return Array.isArray(value) && value.every((v) => typeof v === "string");
+      // Claves válidas y sin duplicados (#364).
+      return (
+        Array.isArray(value) &&
+        value.every((v) => typeof v === "string" && (COLUMN_KEYS as string[]).includes(v)) &&
+        new Set(value).size === value.length
+      );
     default:
       return false;
   }

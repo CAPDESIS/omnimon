@@ -18,6 +18,35 @@ describe("validateConfigPatch", () => {
     expect(patch).toEqual({ theme: "cyberpunk" });
   });
 
+  it("accepts valid columns and columnOrder (#364)", () => {
+    const patch = validateConfigPatch({
+      columns: { network: false },
+      columnOrder: ["ram", "name"],
+    });
+    expect(patch).toEqual({
+      columns: { network: false },
+      columnOrder: ["ram", "name"],
+    });
+  });
+
+  it("rejects unknown column keys and non-boolean column values (#364)", () => {
+    expect(() => validateConfigPatch({ columns: { bogus: true } })).toThrow(
+      'Invalid value for "columns"',
+    );
+    expect(() => validateConfigPatch({ columns: { ram: "yes" } })).toThrow(
+      'Invalid value for "columns"',
+    );
+  });
+
+  it("rejects duplicate or unknown columnOrder keys (#364)", () => {
+    expect(() => validateConfigPatch({ columnOrder: ["ram", "ram"] })).toThrow(
+      'Invalid value for "columnOrder"',
+    );
+    expect(() => validateConfigPatch({ columnOrder: ["bogus"] })).toThrow(
+      'Invalid value for "columnOrder"',
+    );
+  });
+
   it("rejects non-object input", () => {
     expect(() => validateConfigPatch("hello")).toThrow("expected a plain object");
     expect(() => validateConfigPatch(null)).toThrow("expected a plain object");
