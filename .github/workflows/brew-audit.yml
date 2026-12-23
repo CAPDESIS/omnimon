@@ -1,0 +1,53 @@
+name: Brew Audit
+
+# Guards distribution/homebrew/omnimon.rb (#152): the cask version/sha256 are
+# bumped by hand, so audit --strict on every cask change (plus a weekly run to
+# surface upstream style-rule drift) catches cask rule violations. It does not
+# download the DMG, so it does not prove that sha256 matches the release.
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches: [main]
+    paths:
+      - "distribution/homebrew/**"
+      - ".github/workflows/brew-audit.yml"
+
+  pull_request:
+    branches: [main]
+    paths:
+      - "distribution/homebrew/**"
+      - ".github/workflows/brew-audit.yml"
+
+  schedule:
+    # Weekly Monday 12:57 UTC (GitHub cron is always UTC). Staggered after
+    # the Sunday release-policy (13 12) and CI (29 12) schedules.
+    - cron: "57 12 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brew-audit-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Brew audit (cask --strict)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Public repo: GitHub-hosted runners only, never the CAPDESIS fleet
+    # runners (same policy as omnimon-ci.yml).
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Stage cask in a local tap and audit --strict
+        run: |
+          set -euo pipefail
+          TAP_DIR="$(brew --repo)/Library/Taps/local/homebrew-omnimon/Casks"
+          mkdir -p "$TAP_DIR"
+          cp distribution/homebrew/omnimon.rb "$TAP_DIR/omnimon.rb"
+          brew trust local/omnimon
+          HOMEBREW_NO_INSTALL_FROM_API=1 brew audit --cask --strict local/omnimon/omnimon

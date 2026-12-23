@@ -6,6 +6,8 @@ on:
   schedule:
     # Local-first policy: PR/push validation runs on the developer machine.
     # Remote CI is manual or weekly Sunday to avoid runner bottlenecks.
+    # GitHub cron always runs in UTC: Sundays 12:13 UTC, 16 min before the
+    # omnimon-ci weekly lane (29 12) (#152).
     - cron: '13 12 * * 0'
 
 permissions:
@@ -18,10 +20,9 @@ concurrency:
 jobs:
   audit:
     name: Audit release gates
-    # Skip fork PRs: fork code never runs here, and the job would otherwise
-    # spend GitHub-hosted minutes on untrusted contributions. Mirrors the guard
-    # on the lint job in omnimon-ci.yml.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # No pull_request trigger on this workflow (workflow_dispatch + schedule
+    # only), so no fork guard is needed; re-add one if a PR trigger is ever
+    # introduced (#152).
     # Public repo: GitHub-hosted runners are free and unmetered. The job never
     # runs on shared CAPDESIS fleet runners (production SSH and Docker access).
     runs-on: ubuntu-latest
