@@ -110,6 +110,7 @@ pub struct SystemState {
     pub net_tx_bytes_per_sec: u64,
     pub net_capture_backend: String,
     pub net_dpi_active: bool,
+    pub net_privileged_path_available: bool,
     pub top_network_processes: Vec<crate::network::ProcessNetworkThroughput>,
     pub recent_network_connections: Vec<crate::network::ProcessConnectionEvent>,
     pub mitre_network_alerts: Vec<crate::security::ProcessThreatLabel>,
@@ -249,6 +250,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
         net_tx_bytes_per_sec: 0,
         net_capture_backend: BACKEND_UNKNOWN.to_string(),
         net_dpi_active: false,
+        net_privileged_path_available: false,
         top_network_processes: Vec::new(),
         recent_network_connections: Vec::new(),
         mitre_network_alerts: Vec::new(),
@@ -376,6 +378,8 @@ pub fn start_watcher() {
                             snapshot.net_capture_backend = network_snapshot.backend_label.clone();
                             snapshot.net_dpi_active =
                                 network_snapshot.deep_packet_inspection_active;
+                            snapshot.net_privileged_path_available =
+                                network_snapshot.privileged_path_available;
                             let process_throughput =
                                 std::mem::take(&mut network_snapshot.process_throughput);
 

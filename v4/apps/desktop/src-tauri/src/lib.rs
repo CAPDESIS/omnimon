@@ -895,6 +895,7 @@ fn get_network_data() -> Result<serde_json::Value, String> {
             "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
             "capture_backend": state.net_capture_backend,
             "dpi_active": state.net_dpi_active,
+            "privileged_path_available": state.net_privileged_path_available,
         })
     }))
 }

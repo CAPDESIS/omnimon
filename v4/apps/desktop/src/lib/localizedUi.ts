@@ -51,6 +51,22 @@ export function formatCaptureBackendLabel(backend: string | null | undefined): s
   return backend;
 }
 
+/**
+ * True when the macOS libpcap collector is reporting the PacketFilter
+ * backend without BPF privileges (#202): the UI must say packet capture
+ * needs permissions instead of presenting fallback data as live capture.
+ * A collector that is privileged or already doing DPI never shows it.
+ */
+export function captureNeedsPrivilegeHint(
+  backend: string | null | undefined,
+  privilegedPathAvailable: boolean,
+  dpiActive: boolean,
+): boolean {
+  if (privilegedPathAvailable || dpiActive) return false;
+  const normalized = (backend ?? "").toLowerCase();
+  return normalized.includes("libpcap") || normalized.includes("packet filter") || normalized === "pcap";
+}
+
 export function formatPluginStatus(status: string, enabled: boolean): string {
   if (!enabled) return t("plugins.disabled");
   switch (status) {

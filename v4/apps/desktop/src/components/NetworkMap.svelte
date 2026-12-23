@@ -12,7 +12,7 @@
   import type { NetworkConnection } from "../lib/types";
   import type { Time } from "lightweight-charts";
   import { t } from "../lib/i18n";
-  import { formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
+  import { captureNeedsPrivilegeHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
   import {
     NETWORK_PANEL_DEFAULT_HEIGHT,
     NETWORK_SIDE_PANEL_DEFAULT_WIDTH,
@@ -847,6 +847,9 @@
                 <div class="capture-chip">{t("network.captureBackend", { backend: formatCaptureBackendLabel($networkTelemetryStatus.captureBackend) })}</div>
                 <div class="capture-chip">RX {$networkTelemetryStatus.totalRxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalRxBytesPerSec) : "0 B/s"}</div>
                 <div class="capture-chip">TX {$networkTelemetryStatus.totalTxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalTxBytesPerSec) : "0 B/s"}</div>
+                {#if captureNeedsPrivilegeHint($networkTelemetryStatus.captureBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
+                  <div class="capture-chip warning" role="status">{t("network.captureNeedsBpf")}</div>
+                {/if}
               </div>
 
               <div class="side-responsive-content">
@@ -998,6 +1001,9 @@
     font-size: calc(var(--base-font-size, 12px) * 0.75);
     color: var(--fg-dim);
     font-family: "SF Mono", "Menlo", "Consolas", monospace;
+  }
+  .capture-chip.warning {
+    color: var(--danger, #f87171);
   }
 
   .side-responsive-content {

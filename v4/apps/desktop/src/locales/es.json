@@ -518,6 +518,7 @@
     "mapReady": "Topología lista",
     "enableAlerts": "Activar alertas de descarga",
     "heavyDownloaders": "{count} proceso(s) consumiendo mucho ancho de banda (ej. {name}).",
+    "captureNeedsBpf": "La captura de paquetes requiere permisos BPF (ChmodBPF o un helper privilegiado): mostrando datos alternativos",
     "captureBackendUnknown": "Motor desconocido",
     "captureBackends": {
       "ebpf": "eBPF",
