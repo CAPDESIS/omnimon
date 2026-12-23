@@ -230,6 +230,24 @@ O manualmente con los checksums:
 sha256sum -c SHA256SUMS.txt
 ```
 
+## Rollback
+
+El verificador prueba la firma Ed25519 y el SHA-256 de cada artefacto, pero no aplica política de versión: `tauri.conf.json` no define `allowDowngrade`, así que el updater aceptaría un binario firmado anterior si el endpoint lo sirve. El rollback es, por tanto, un procedimiento manual documentado, no una propiedad automática de la firma:
+
+1. Antes de publicar una versión nueva, conserva el último binario y `releases.json` **verificados** de la release anterior.
+2. Si una release publicada resulta defectuosa:
+   ```bash
+   # Descargar la versión anterior completa (binario + .sig.json + releases.json)
+   gh release download vN-1 -d rollback/vN-1
+   # Verificar firma y SHA antes de servirla
+   omnimon release verify rollback/vN-1/<binario> \
+     --sig rollback/vN-1/<binario>.sig.json \
+     --pubkey "CLAVE_PUBLICA_BASE64"
+   sha256sum -c rollback/vN-1/SHA256SUMS.txt
+   ```
+3. Sirve vN-1 (o restaura su endpoint) solo tras la verificación; nunca sustituyas un artefacto sin su `.sig.json` y manifiesto verificados.
+4. Evaluar `allowDowngrade` solo con firma válida queda como decisión separada: hoy no está activado y el código de verificación no distingue downgrade de re-firma legítima (#151).
+
 ## Controles NIST Implementados
 
 | Control | Descripción | Implementación |

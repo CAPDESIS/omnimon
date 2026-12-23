@@ -134,6 +134,20 @@ for a in manifest["artifacts"]:
 with open(payload_path, "wb") as f:
     f.write(payload)
 PY
+    # Re-sign detection (#151): warn + backup before a previous manifest
+    # signature is superseded, so a re-run signing different content is
+    # visible in the job log instead of silently overwriting.
+    PREV_MANIFEST_SIG="$(python3 -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1])).get("manifest_signature",""))
+except Exception:
+    print("")' "$MANIFEST" 2>/dev/null || true)"
+    if [ -n "$PREV_MANIFEST_SIG" ] && [ "$PREV_MANIFEST_SIG" != "GENERATED_BY_CI" ]; then
+      BACKUP_DIR="${RUNNER_TEMP:-$TMP_DIR}"
+      mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+      cp "$MANIFEST" "${BACKUP_DIR}/$(basename "$MANIFEST").bak" 2>/dev/null || true
+      echo "::warning::Re-signing manifest ${MANIFEST}: previous signature superseded (backup: ${BACKUP_DIR}/$(basename "$MANIFEST").bak)"
+    fi
     openssl pkeyutl -sign -inkey "$TMP_DIR/key.pem" -rawin -in "$TMP_DIR/payload.bin" -out "$TMP_DIR/manifest.sig"
     openssl pkeyutl -verify -pubin -inkey "$TMP_DIR/pub.pem" -rawin -in "$TMP_DIR/payload.bin" -sigfile "$TMP_DIR/manifest.sig" >/dev/null \
       || die "manifest signature failed self-verification"
@@ -169,6 +183,27 @@ openssl pkeyutl -verify -pubin -inkey "$TMP_DIR/pub.pem" -rawin -in "$ARTIFACT" 
   || die "signature of $ARTIFACT failed self-verification"
 
 SHA256="$(sha256_of "$ARTIFACT")"
+
+# Re-sign detection (#151): a re-run signs over the previous .sig.json. Log
+# same vs CHANGED sha256 and back up the superseded signature under
+# RUNNER_TEMP, so a binary that changed between download and sign is loud.
+SIG_OUT="${ARTIFACT}.sig.json"
+if [ -f "$SIG_OUT" ]; then
+  PREV_SHA="$(python3 -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1])).get("sha256",""))
+except Exception:
+    print("")' "$SIG_OUT" 2>/dev/null || true)"
+  if [ "$PREV_SHA" = "$SHA256" ]; then
+    echo "Re-sign (idempotent): ${ARTIFACT} sha256 unchanged (${SHA256})"
+  else
+    BACKUP_DIR="${RUNNER_TEMP:-$TMP_DIR}"
+    mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+    cp "$SIG_OUT" "${BACKUP_DIR}/$(basename "$SIG_OUT").bak" 2>/dev/null || true
+    echo "::warning::Re-sign CHANGED sha256 for ${ARTIFACT}: ${PREV_SHA:-<unreadable>} -> ${SHA256} (previous signature backed up to ${BACKUP_DIR}/$(basename "$SIG_OUT").bak)"
+  fi
+fi
+
 SIGNATURE_B64="$(openssl base64 -A -in "$TMP_DIR/artifact.sig")"
 PUBLIC_B64="$(openssl pkey -pubin -in "$TMP_DIR/pub.pem" -outform DER | tail -c 32 | openssl base64 -A)"
 
