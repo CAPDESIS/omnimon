@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
+  import {
+    ipcGetZombieKillerConfig,
+    ipcKillAllZombies,
+    ipcKillZombie,
+    ipcListZombieCandidates,
+    ipcSetZombieKillerConfig,
+  } from "../lib/ipc";
+  import type { ZombieCandidate, ZombieKillerConfig, ZombieReason } from "../lib/types";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import Button from "./Button.svelte";
   import EmptyState from "./EmptyState.svelte";
@@ -14,30 +21,6 @@
   }
 
   let { onclose }: Props = $props();
-
-  type ZombieReason = "cpu_sustained" | "ram_sustained" | "cpu_and_ram_sustained";
-
-  interface ZombieCandidate {
-    pid: number;
-    name: string;
-    execName: string;
-    exePath: string | null;
-    cpuPct: number;
-    memoryBytes: number;
-    ageSecs: number;
-    reason: ZombieReason;
-    startTime: number;
-  }
-
-  interface ZombieKillerConfig {
-    enabled: boolean;
-    cpuThresholdPct: number;
-    ramThresholdBytes: number;
-    minUptimeSecs: number;
-    sustainedSecs: number;
-    autoKill: boolean;
-    neverKill: string[];
-  }
 
   const SECONDS_IN_DAY = 24 * 60 * 60;
 
@@ -95,7 +78,7 @@
 
   async function loadConfig() {
     try {
-      config = await invoke<ZombieKillerConfig>("get_zombie_killer_config");
+      config = await ipcGetZombieKillerConfig();
     } catch (e) {
       error = t("zombieKiller.errorLoadConfig", { error: String(e) });
     }
@@ -103,7 +86,7 @@
 
   async function loadZombies() {
     try {
-      zombies = await invoke<ZombieCandidate[]>("list_zombie_candidates");
+      zombies = await ipcListZombieCandidates();
     } catch (e) {
       error = t("zombieKiller.errorLoadZombies", { error: String(e) });
     }
@@ -122,7 +105,7 @@
         sustainedSecs: clampFinite(sustainedMinutes, 1, 1440, 60) * 60,
         ramThresholdBytes: Math.max(0, ramThresholdMb) * 1_048_576,
       };
-      await invoke("set_zombie_killer_config", { config: toSave });
+      await ipcSetZombieKillerConfig(toSave);
       config = toSave;
     } catch (e) {
       error = t("zombieKiller.errorSave", { error: String(e) });
@@ -148,7 +131,7 @@
     killingPids = [...killingPids, zombie.pid];
     error = null;
     try {
-      await invoke("kill_zombie", { pid: zombie.pid, startTime: zombie.startTime });
+      await ipcKillZombie(zombie.pid, zombie.startTime);
       zombies = zombies.filter((z) => !(z.pid === zombie.pid && z.startTime === zombie.startTime));
       toast.info(
         t("zombieKiller.title"),
@@ -175,7 +158,7 @@
     killingAll = true;
     error = null;
     try {
-      const results = await invoke<Array<{ pid: number; killed?: boolean }> | null>("kill_all_zombies");
+      const results = await ipcKillAllZombies();
       const killedPids = new Set(
         (results ?? []).filter((r) => r.killed !== false).map((r) => r.pid),
       );

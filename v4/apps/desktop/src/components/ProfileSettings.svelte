@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
   import {
     displayName,
     profilePreset,
@@ -14,6 +13,7 @@
   } from "../stores/preferences";
   import { t } from "../lib/i18n";
   import { confirmAction } from "../lib/confirm";
+  import { ipcGetAiDailyUsage } from "../lib/ipc";
   import { toast } from "../stores/toasts";
   import Button from "./Button.svelte";
 
@@ -49,7 +49,7 @@
 
   async function refreshDailyUsage() {
     try {
-      const [used, limit] = await invoke<[number, number]>("get_ai_daily_usage");
+      const [used, limit] = await ipcGetAiDailyUsage();
       aiDailyUsed = used;
       aiDailyLimitEffective = limit;
     } catch (e) {

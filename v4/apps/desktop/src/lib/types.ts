@@ -172,6 +172,48 @@ export interface NetworkData {
   dpi_active: boolean;
 }
 
+// --- Automations / Zombie killer / Cloud (formerly component-local, #133) ---
+// Mirror the Rust serde shapes in src-tauri/src/automations.rs,
+// crates/core/src/zombie_killer.rs and crates/core/src/cloud.rs.
+
+export interface AutomationRule {
+  id: string;
+  process_pattern: string;
+  metric: string;
+  threshold: number;
+  duration_secs: number;
+  action: string;
+}
+
+export type ZombieReason = "cpu_sustained" | "ram_sustained" | "cpu_and_ram_sustained";
+
+export interface ZombieCandidate {
+  pid: number;
+  name: string;
+  execName: string;
+  exePath: string | null;
+  cpuPct: number;
+  memoryBytes: number;
+  ageSecs: number;
+  reason: ZombieReason;
+  startTime: number;
+}
+
+export interface ZombieKillerConfig {
+  enabled: boolean;
+  cpuThresholdPct: number;
+  ramThresholdBytes: number;
+  minUptimeSecs: number;
+  sustainedSecs: number;
+  autoKill: boolean;
+  neverKill: string[];
+}
+
+export interface CloudSyncResult {
+  uploaded_bytes: number;
+  sha256: string;
+}
+
 export interface SuperProcess {
   binary_key: string;
   display_name: string;
