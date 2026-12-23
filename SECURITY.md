@@ -61,7 +61,7 @@ Strict CSP in `v4/apps/desktop/src-tauri/tauri.conf.json`:
 
 All AI provider calls (OpenRouter, Anthropic, Gemini, and local Ollama at `http://localhost:11434` / `http://127.0.0.1:11434`) and CrabNebula Cloud uploads (`https://api.crabnebula.dev/v1`) originate from native Rust (`core::ai` / `core::cloud`) via Tauri IPC rather than browser `fetch`, so the webview `connect-src` stays restricted to `'self'`. `img-src 'self' data:` permits native process icons and inline SVG UI icons.
 
-Cloud sync is a one-way encrypted telemetry upload: it is **not** a backup and cannot restore settings, rules, or preferences on another machine. Back up the local app data directory yourself if you need portability.
+Cloud sync is a one-way encrypted telemetry upload: it is **not** a backup and cannot restore settings, rules, or preferences on another machine. Back up the local app data directory yourself if you need portability. In the desktop app it is opt-in: `sync_cloud` refuses to upload unless the saved `cloudSyncEnabled` preference is `true` (off by default), and the uploaded fields are listed in Cloud settings. In the CLI, `omnimon cloud sync --report-path` uploads only when you run it. The encryption key is HKDF-derived from the CrabNebula API key, which is also sent as the Bearer credential, so CrabNebula can decrypt the upload: encryption is not confidentiality from the server.
 
 ### 9. Lua plugins (restricted stdlib, not a sandbox)
 Embedded Lua 5.4 plugins load only `coroutine`/`table`/`string`/`utf8`/`math`. `io`, `os`, `package`, and `debug` are not loaded; `load`/`loadfile`/`dofile` are nilled. Memory (1 MiB) and instruction-budget (150 ms) limits apply. This is **not** a process/seccomp sandbox. Only install scripts you trust.
@@ -77,7 +77,7 @@ The following runtime overrides are read by the native binaries and test harness
 | `OMNIMON_OLLAMA_API_URL` | `http://localhost:11434/v1/chat/completions` | Overrides local Ollama chat endpoint (`http://` loopback by default) | `v4/crates/core/src/ai.rs`, `v4/crates/tui/src/event.rs` |
 | `OMNIMON_CN_API_BASE` | `https://api.crabnebula.dev/v1` | Overrides CrabNebula Cloud API base URL (permits local `http://` mock servers) | `v4/crates/core/src/cloud.rs` |
 | `OMNIMON_EBPF_OBJECT` | `/opt/omnimon/tcp_udp_sendmsg.bpf.o` | Overrides Linux eBPF object path loaded by `LinuxEbpfCollector`. The resolved file must be a `.bpf.o` under `/opt/omnimon`; anything else is rejected | `v4/crates/core/src/network.rs` |
-| `OMNIMON_CLI_STARTUP_WAIT_MS` | `2500` | Overrides CLI initial watcher warmup sleep (ms) | `v4/crates/cli/src/lib.rs` |
+| `OMNIMON_CLI_STARTUP_WAIT_MS` | `2500` | Maximum time the CLI waits for the first complete watcher sample (ms); `0` skips the wait | `v4/crates/cli/src/lib.rs` |
 | `OMNIMON_DEMO` | unset (disabled) | Enables synthetic desktop demo telemetry fixture when truthy | `v4/apps/desktop/src-tauri/src/lib.rs` |
 | `OMNIMON_E2E_PORT` / `OMNIMON_E2E_REUSE` | `1420` / unset (`0`) | Playwright test-server port and opt-in server reuse | `v4/apps/desktop/playwright.config.ts` |
 
@@ -146,7 +146,7 @@ CSP estricto en `v4/apps/desktop/src-tauri/tauri.conf.json`:
 
 Todas las llamadas a proveedores de IA (OpenRouter, Anthropic, Gemini y Ollama local en `http://localhost:11434` / `http://127.0.0.1:11434`) y CrabNebula Cloud (`https://api.crabnebula.dev/v1`) se originan en Rust nativo (`core::ai` / `core::cloud`) vía IPC de Tauri y no mediante `fetch` del webview, manteniendo `connect-src` acotado a `'self'`. `img-src 'self' data:` habilita los iconos nativos de procesos y SVG en línea.
 
-La sincronización cloud es una subida de telemetría cifrada en un solo sentido: **no** es una copia de seguridad y no puede restaurar ajustes, reglas ni preferencias en otra máquina. Haz tu propia copia del directorio de datos local si necesitas portabilidad.
+La sincronización cloud es una subida de telemetría cifrada en un solo sentido: **no** es una copia de seguridad y no puede restaurar ajustes, reglas ni preferencias en otra máquina. Haz tu propia copia del directorio de datos local si necesitas portabilidad. En la app de escritorio requiere consentimiento: `sync_cloud` se niega a subir si la preferencia guardada `cloudSyncEnabled` no es `true` (desactivada por defecto), y los campos que se suben se listan en los ajustes de Cloud. En la CLI, `omnimon cloud sync --report-path` solo sube cuando lo ejecutas. La clave de cifrado se deriva con HKDF de la clave API de CrabNebula, que también viaja como credencial Bearer, así que CrabNebula puede descifrar lo subido: el cifrado no da confidencialidad frente al servidor.
 
 ### 9. Plugins Lua (stdlib restringida, no es sandbox)
 Los plugins Lua 5.4 embebidos cargan solo `coroutine`/`table`/`string`/`utf8`/`math`. No se cargan `io`, `os`, `package` ni `debug`; `load`/`loadfile`/`dofile` se anulan. Hay tope de memoria (1 MiB) y presupuesto de instrucciones (150 ms). **No** es un sandbox de proceso/seccomp. Solo instala scripts de confianza.

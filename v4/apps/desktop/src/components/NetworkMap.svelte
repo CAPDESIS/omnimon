@@ -7,18 +7,18 @@
   import { networkConnections, networkTelemetryStatus } from "../stores/security";
   import { metricsHistory } from "../stores/metricsHistory";
   import { theme } from "../stores/preferences";
+  import { formatBytes, formatRate, compareStringsNumeric } from "../lib/formatting";
   import { fade } from "svelte/transition";
   import type { MetricsSnapshot } from "../stores/metricsHistory";
   import type { NetworkConnection } from "../lib/types";
   import type { Time } from "lightweight-charts";
   import { t } from "../lib/i18n";
-  import { formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
+  import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
   import {
     NETWORK_PANEL_DEFAULT_HEIGHT,
     NETWORK_SIDE_PANEL_DEFAULT_WIDTH,
     NETWORK_CANVAS_LEFT_MARGIN,
     NETWORK_CANVAS_RIGHT_INSET,
-    BYTES_PER_MB,
     BYTES_PER_KB,
   } from "../lib/constants";
 
@@ -508,7 +508,8 @@
         case "bytes": va = totalConnBytes(a); vb = totalConnBytes(b); break;
       }
       if (typeof va === "string" && typeof vb === "string") {
-        return tableSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+        // Numeric collator: 10.0.0.2 sorts before 10.0.0.10 (#166).
+        return tableSortAsc ? compareStringsNumeric(va, vb) : compareStringsNumeric(vb, va);
       }
       return tableSortAsc ? Number(va) - Number(vb) : Number(vb) - Number(va);
     });
@@ -650,12 +651,6 @@
         tx_kb_per_sec: Number((entry.netTx / BYTES_PER_KB).toFixed(2)),
       })),
     });
-  }
-
-  function formatRate(bytesPerSec: number): string {
-    if (bytesPerSec >= BYTES_PER_MB) return `${(bytesPerSec / BYTES_PER_MB).toFixed(2)} MB/s`;
-    if (bytesPerSec >= BYTES_PER_KB) return `${(bytesPerSec / BYTES_PER_KB).toFixed(1)} KB/s`;
-    return `${bytesPerSec.toFixed(0)} B/s`;
   }
 
   function totalConnBytes(conn: NetworkConnection): number {
@@ -840,13 +835,13 @@
                         <td class="col-port mono">{conn.remote_port}</td>
                         <td class="col-direction mono">{formatDirectionLabel(conn.direction)}</td>
                         <td class="col-proto mono">{conn.protocol.toUpperCase()}</td>
-                        <td class="col-bytes mono">{formatRate(totalConnBytes(conn))}</td>
+                        <td class="col-bytes mono">{formatBytes(totalConnBytes(conn))}</td>
                         <td class="col-state mono">{formatConnectionState(conn.state)}</td>
                       </tr>
                     {/each}
                   </tbody>
                 </table>
-                {#if sortedConnections.length > 50}
+                {#if visibleConnections.length < sortedConnections.length}
                   <div class="table-overflow">{t("network.showingCount", { visible: String(visibleConnections.length), total: String(sortedConnections.length) })}</div>
                 {/if}
                 {/if}
@@ -905,6 +900,12 @@
                 <div class="capture-chip">{t("network.captureBackend", { backend: formatCaptureBackendLabel($networkTelemetryStatus.captureBackend) })}</div>
                 <div class="capture-chip">RX {$networkTelemetryStatus.totalRxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalRxBytesPerSec) : "0 B/s"}</div>
                 <div class="capture-chip">TX {$networkTelemetryStatus.totalTxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalTxBytesPerSec) : "0 B/s"}</div>
+                {#if captureNeedsPrivilegeHint($networkTelemetryStatus.captureBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
+                  <div class="capture-chip warning" role="status">{t("network.captureNeedsBpf")}</div>
+                {/if}
+                {#if captureBackendUnavailableHint($networkTelemetryStatus.captureBackend, $networkTelemetryStatus.dpiActive)}
+                  <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
+                {/if}
               </div>
 
               <div class="side-responsive-content">
@@ -1056,6 +1057,9 @@
     font-size: calc(var(--base-font-size, 12px) * 0.75);
     color: var(--fg-dim);
     font-family: "SF Mono", "Menlo", "Consolas", monospace;
+  }
+  .capture-chip.warning {
+    color: var(--danger, #f87171);
   }
 
   .side-responsive-content {

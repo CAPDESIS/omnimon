@@ -41,6 +41,16 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_updater_stays_off_until_its_signing_key_is_provisioned(self):
+        # #229: enabling updater artifacts without the Actions secrets breaks
+        # the release build. Whoever turns them on must also update the doc
+        # that declares the key missing.
+        config = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        enabled = bool(config["bundle"].get("createUpdaterArtifacts"))
+        plugin = "tauri-plugin-updater" in read("v4/apps/desktop/src-tauri/Cargo.toml")
+        declared_missing = "aún no provisionada" in read("v4/docs/RELEASE_SIGNING.md")
+        self.assertNotEqual(enabled or plugin, declared_missing)
+
     def test_dev_scripts_use_bun_and_relative_paths(self):
         dev_files = [
             "v4/run-dev.ps1",

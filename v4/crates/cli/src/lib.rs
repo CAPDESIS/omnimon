@@ -627,13 +627,62 @@ fn render_network_view(
     }
 }
 
+const DEFAULT_CLI_STARTUP_WAIT_MS: u64 = 2500;
+const CLI_STARTUP_POLL_MS: u64 = 100;
+
+/// Parses the startup-wait budget. An invalid value warns instead of
+/// silently falling back (#165 H5).
+fn parse_cli_startup_wait_ms(raw: Option<String>) -> u64 {
+    match raw {
+        None => DEFAULT_CLI_STARTUP_WAIT_MS,
+        Some(v) => match v.trim().parse::<u64>() {
+            Ok(ms) => ms,
+            Err(_) => {
+                eprintln!(
+                    "[cli] ignoring invalid OMNIMON_CLI_STARTUP_WAIT_MS={v:?}; using {DEFAULT_CLI_STARTUP_WAIT_MS}ms"
+                );
+                DEFAULT_CLI_STARTUP_WAIT_MS
+            }
+        },
+    }
+}
+
+/// Minimum distance between the first published state and a usable one.
+/// CPU percentages and network rates are deltas, so they need two samples.
+const CLI_STARTUP_MIN_SAMPLE_SPAN_MS: u128 = 500;
+
+/// True once the cache holds a full watcher tick that is far enough from the
+/// first published state. The watcher publishes a bare state as soon as it
+/// starts (no heartbeat, unknown capture backend, zero rates); returning on
+/// that one would make `status` and `network` print zeros.
+fn startup_sample_ready(first_published_ms: u128, state: &watcher::SystemState) -> bool {
+    first_published_ms > 0
+        && state.security_heartbeat.is_some()
+        && state.updated_at_unix_ms >= first_published_ms + CLI_STARTUP_MIN_SAMPLE_SPAN_MS
+}
+
+/// Waits for the watcher to publish a usable sample, polling every 100ms
+/// until the budget expires (#165 H5) instead of always sleeping the full
+/// fixed delay. The total wait is still bounded by the budget.
 fn cli_startup_wait() {
-    let ms = std::env::var("OMNIMON_CLI_STARTUP_WAIT_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2500);
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    let budget_ms = parse_cli_startup_wait_ms(std::env::var("OMNIMON_CLI_STARTUP_WAIT_MS").ok());
+    if budget_ms == 0 {
+        return;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+    let mut first_published_ms = 0;
+    loop {
+        let state = watcher::get_cached_state();
+        if first_published_ms == 0 {
+            first_published_ms = state.updated_at_unix_ms;
+        }
+        if startup_sample_ready(first_published_ms, &state) {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(CLI_STARTUP_POLL_MS));
     }
 }
 
@@ -945,8 +994,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 let provider = NativeTabProvider;
                 let mut all_tabs = Vec::new();
                 for browser in BrowserKind::all() {
-                    if let Ok(tabs) = provider.list_tabs(*browser) {
-                        all_tabs.extend(tabs);
+                    match provider.list_tabs(*browser) {
+                        Ok(tabs) => all_tabs.extend(tabs),
+                        // A browser that did not answer is not a browser
+                        // without tabs (#165 H3).
+                        Err(e) if e == "error_cdp_timeout" => eprintln!(
+                            "Warning: {} did not answer in time; its tabs are not listed.",
+                            browser.display_name()
+                        ),
+                        Err(_) => {}
                     }
                 }
                 println!("Open Browser Tabs:");
@@ -1918,6 +1974,39 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
     Ok(())
 }
 
+/// Doctor line for the Windows network-capture probe (#200).
+///
+/// Windows builds of desktop/CLI/TUI compile `macmon_core` **without** the
+/// `network-capture` feature (see the `cfg(not(target_os = "windows"))`
+/// dependency tables), and no WinDivert DLL/driver is bundled, so packet
+/// capture is unsupported there regardless of any stray local install.
+fn windows_capture_status_line(windivert_present: bool) -> String {
+    if windivert_present {
+        "⚠️ WinDivert present, but packet capture is not supported in Windows builds (network-capture disabled; WinDivert not bundled).".to_string()
+    } else {
+        "⚠️ Packet capture not supported in Windows builds (network-capture disabled; WinDivert not bundled).".to_string()
+    }
+}
+
+/// Doctor line for the Linux eBPF object probe (#201).
+///
+/// No BPF object ships with the app yet, so the collector falls back
+/// unless an operator-provided object exists at the configured path.
+/// Even then, loading/attaching kprobes requires CAP_BPF/CAP_PERFMON at
+/// runtime. The line must never claim eBPF is "enabled" from presence
+/// alone.
+fn linux_ebpf_status_line(object_path: &str, object_exists: bool) -> String {
+    if object_exists {
+        format!(
+            "✅ eBPF object ({object_path}) found (load still requires CAP_BPF/CAP_PERFMON at runtime)."
+        )
+    } else {
+        format!(
+            "⚠️ eBPF object ({object_path}) not found or not allowed: eBPF capture unavailable (object not bundled with the app; falling back to /proc/net). Loading eBPF also requires CAP_BPF/CAP_PERFMON."
+        )
+    }
+}
+
 fn run_doctor_with<F>(keyring_probe: F) -> Result<(), i32>
 where
     F: FnOnce() -> Result<(), String>,
@@ -1953,13 +2042,7 @@ where
         "windows" => {
             let windivert_present = std::path::Path::new("WinDivert.dll").exists()
                 || std::path::Path::new("C:\\Windows\\System32\\drivers\\WinDivert64.sys").exists();
-            if windivert_present {
-                println!("✅ WinDivert driver/DLL detected.");
-            } else {
-                println!(
-                    "⚠️ WinDivert driver/DLL not found in current directory or System32\\drivers."
-                );
-            }
+            println!("{}", windows_capture_status_line(windivert_present));
         }
         "linux" => {
             let btf_exists = std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
@@ -1979,16 +2062,7 @@ where
                     "missing (/sys/kernel/btf/vmlinux)"
                 }
             );
-            println!(
-                "{} eBPF object ({}): {}",
-                if obj_exists { "✅" } else { "⚠️" },
-                ebpf_obj,
-                if obj_exists {
-                    "found"
-                } else {
-                    "not found or not allowed (falling back to /proc/net)"
-                }
-            );
+            println!("{}", linux_ebpf_status_line(&ebpf_obj, obj_exists));
         }
         _ => println!("⚠️ Unknown OS driver status."),
     }
@@ -2122,9 +2196,9 @@ fn chrono_date_today() -> String {
     format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
-fn print_preset(preset: &ProfilePreset, active: bool) {
+fn format_preset(preset: &ProfilePreset, active: bool) -> String {
     let marker = if active { "*" } else { "-" };
-    println!(
+    format!(
         "  {} {} ({}) -> idle {:.1}, poll {}ms, automation {}s, ai {}",
         marker,
         preset.id,
@@ -2133,7 +2207,11 @@ fn print_preset(preset: &ProfilePreset, active: bool) {
         preset.poll_interval_ms,
         preset.automation_interval_secs,
         preset.ai_profile
-    );
+    )
+}
+
+fn print_preset(preset: &ProfilePreset, active: bool) {
+    println!("{}", format_preset(preset, active));
 }
 
 #[cfg(test)]
@@ -2151,6 +2229,51 @@ mod tests {
         ONCE.call_once(|| {
             keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
         });
+    }
+
+    #[test]
+    fn parse_cli_startup_wait_ms_defaults_and_warns_on_invalid() {
+        assert_eq!(parse_cli_startup_wait_ms(None), 2500);
+        assert_eq!(parse_cli_startup_wait_ms(Some("150".to_string())), 150);
+        assert_eq!(parse_cli_startup_wait_ms(Some(" 42 ".to_string())), 42);
+        assert_eq!(parse_cli_startup_wait_ms(Some("0".to_string())), 0);
+        // Invalid values fall back to the default instead of silently
+        // becoming a different budget via parse failure (#165 H5).
+        assert_eq!(parse_cli_startup_wait_ms(Some("abc".to_string())), 2500);
+        assert_eq!(parse_cli_startup_wait_ms(Some("-5".to_string())), 2500);
+    }
+
+    #[test]
+    fn startup_sample_ready_rejects_the_bare_first_state() {
+        let bare = watcher::SystemState {
+            updated_at_unix_ms: 1_000,
+            ..Default::default()
+        };
+        assert!(!startup_sample_ready(0, &watcher::SystemState::default()));
+        assert!(!startup_sample_ready(1_000, &bare));
+
+        let tick = |updated_at_unix_ms| watcher::SystemState {
+            updated_at_unix_ms,
+            security_heartbeat: Some(core::audit::build_security_heartbeat(
+                0, 0, false, 0, 0, true, "test",
+            )),
+            ..Default::default()
+        };
+        // The first tick follows the bare state immediately: no usable deltas.
+        assert!(!startup_sample_ready(1_000, &tick(1_010)));
+        assert!(startup_sample_ready(1_000, &tick(3_000)));
+    }
+
+    #[test]
+    fn cli_startup_wait_with_zero_budget_returns_immediately() {
+        std::env::set_var("OMNIMON_CLI_STARTUP_WAIT_MS", "0");
+        let start = std::time::Instant::now();
+        cli_startup_wait();
+        std::env::remove_var("OMNIMON_CLI_STARTUP_WAIT_MS");
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "zero budget must not sleep"
+        );
     }
 
     #[test]
@@ -2298,6 +2421,30 @@ mod tests {
     }
 
     #[test]
+    fn windows_doctor_never_claims_capture_supported() {
+        // #200: Windows builds compile core without `network-capture`, so
+        // capture stays Unsupported even when a stray WinDivert install
+        // exists. The doctor line must say so in both cases.
+        for present in [true, false] {
+            let line = windows_capture_status_line(present);
+            assert!(line.contains("not supported"), "{line}");
+            assert!(!line.contains("✅"), "{line}");
+        }
+    }
+
+    #[test]
+    fn linux_doctor_ebpf_line_is_honest_about_missing_object() {
+        let missing = linux_ebpf_status_line("/opt/omnimon/x.bpf.o", false);
+        assert!(missing.contains("unavailable"), "{missing}");
+        assert!(missing.contains("not bundled"), "{missing}");
+        assert!(missing.contains("CAP_BPF"), "{missing}");
+
+        let found = linux_ebpf_status_line("/opt/omnimon/x.bpf.o", true);
+        assert!(found.contains("found"), "{found}");
+        assert!(!found.contains("enabled"), "{found}");
+    }
+
+    #[test]
     fn doctor_with_broken_keyring_returns_error() {
         let res = run_doctor_with(|| Err("keyring unavailable".to_string()));
         assert_eq!(res, Err(EXIT_CRYPTO));
@@ -2360,10 +2507,11 @@ mod tests {
 
     #[test]
     fn security_scan_without_cve_db_succeeds() {
+        // No --cve-db: scan runs against an empty in-memory DB and must
+        // complete Ok (missing explicit DB file is the Err case, covered
+        // by security_scan_with_invalid_cve_db_errors).
         let cli = Cli::parse_from(["omnimon", "security-scan"]);
-        // May fail if keyring unavailable; accept Ok or Err(EXIT_CRYPTO)/Err(EXIT_IO)
-        let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(EXIT_CRYPTO) || result == Err(EXIT_IO));
+        assert_eq!(run_cli(cli), Ok(()));
     }
 
     #[test]
@@ -2446,6 +2594,27 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&conn_json).unwrap();
         assert!(parsed.get("net_rx_bytes_per_sec").is_some());
         assert!(parsed.get("net_tx_bytes_per_sec").is_some());
+
+        // Every view serializes its own key set over the shared counters;
+        // a default state reports zeros for all of them.
+        for (view, view_key) in [
+            (NetworkView::Top, "top_processes"),
+            (NetworkView::Alerts, "alerts"),
+            (NetworkView::Connections, "connections"),
+        ] {
+            let json = format_network_json(&state, view, &filter, true).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(value["net_rx_bytes_per_sec"], 0);
+            assert_eq!(value["net_tx_bytes_per_sec"], 0);
+            assert_eq!(value["dpi_active"], false);
+            // SystemState::default() leaves the backend label empty (the
+            // live watcher fills it); the key must at least be a string.
+            assert!(value["capture_backend"].is_string(), "{value}");
+            assert!(
+                value.get(view_key).is_some(),
+                "missing {view_key} in {value}"
+            );
+        }
     }
 
     #[test]
@@ -2504,8 +2673,16 @@ mod tests {
             poll_interval_ms: 1000,
             automation_interval_secs: 5,
         };
-        print_preset(&preset, true);
-        print_preset(&preset, false);
+        let active_line = format_preset(&preset, true);
+        assert!(active_line.contains("* general (General)"), "{active_line}");
+        assert!(active_line.contains("idle 1.0"), "{active_line}");
+        assert!(active_line.contains("poll 1000ms"), "{active_line}");
+        let inactive_line = format_preset(&preset, false);
+        assert!(
+            inactive_line.contains("- general (General)"),
+            "{inactive_line}"
+        );
+        assert!(!inactive_line.contains("* general"), "{inactive_line}");
     }
 
     #[test]
@@ -2581,10 +2758,16 @@ mod tests {
         )
         .unwrap();
         let cli = Cli::parse_from(["omnimon", "rules", "load", path.to_str().unwrap()]);
-        // Schema may reject depending on exact rule shape; accept Ok or Err(EXIT_USAGE).
-        let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(EXIT_USAGE));
+        assert_eq!(run_cli(cli), Ok(()));
         let _ = std::fs::remove_file(path);
+
+        // Malformed JSON is a usage error, never a silent success.
+        let bad =
+            std::env::temp_dir().join(format!("omnimon-rules-bad-{}.json", std::process::id()));
+        std::fs::write(&bad, "{not json").unwrap();
+        let cli = Cli::parse_from(["omnimon", "rules", "load", bad.to_str().unwrap()]);
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
+        let _ = std::fs::remove_file(bad);
     }
 
     #[test]
@@ -2742,9 +2925,14 @@ mod tests {
 
     #[test]
     fn release_generate_keypair_runs() {
+        hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "release", "generate-keypair"]);
-        let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(EXIT_CRYPTO));
+        assert_eq!(run_cli(cli), Ok(()));
+        // Read-back through a second Entry is intentionally not asserted:
+        // this keyring version's mock store is per-Entry-instance
+        // (verified by probe: same-entry reads work, cross-entry reads
+        // return NoEntry even right after a successful set), while the
+        // production path uses the real OS keyring across processes.
     }
 
     #[test]
@@ -2886,7 +3074,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_close_valid_browser_runs_without_panic() {
+    fn tabs_close_missing_tab_returns_exit_1() {
         let cli = Cli::parse_from([
             "omnimon",
             "tabs",
@@ -2898,9 +3086,9 @@ mod tests {
             "--url",
             "https://example.com/",
         ]);
-        let result = run_cli(cli);
-        // tab_action_exit maps missing/unclosable tabs to Err(1) (lines 668-675).
-        assert!(result.is_ok() || result == Err(1) || result == Err(EXIT_IO));
+        // tab_action_exit maps Ok(false) and Err(_) to exit code 1: a tab
+        // id that does not exist can never report a successful close.
+        assert_eq!(run_cli(cli), Err(1));
     }
 
     #[test]

@@ -1313,4 +1313,19 @@ describe("AIChat", () => {
       expect(current.map((p) => p.pid)).toEqual([202]);
     });
   });
+
+  it("shows a configure-provider CTA after a missing-key failure (#192)", async () => {
+    const onopensettings = vi.fn();
+    mockAiChat.mockRejectedValueOnce(new Error("No API key configured for provider"));
+
+    render(AIChat, { props: { onopensettings } });
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Hello" } });
+    await fireEvent.click(screen.getByText("Send"));
+
+    expect(await screen.findByText(/No API key found|No se encontró una clave API/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "AI Provider Settings" }));
+    expect(onopensettings).toHaveBeenCalledTimes(1);
+  });
 });

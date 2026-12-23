@@ -35,6 +35,8 @@
     selectedRamMB,
     focusedPid,
     grouping,
+    metricsError,
+    fetchMetrics,
     startPolling,
     stopPolling,
     setPollingTarget,
@@ -326,9 +328,36 @@
   let clearingAiCacheLock = false;
   let settingsError = $state<string | null>(null);
   let settingsSaved = $state(false);
+  let apiKeyMissing = $state(false);
   let autostartEnabled = $state(false);
   let autostartLoading = $state(true);
   let autostartError = $state<string | null>(null);
+
+  // Fail-closed key check (#192): without a stored key the AI surfaces
+  // only fail later with dead-end errors, so say so up front with a CTA.
+  async function refreshApiKeyMissing(provider: string) {
+    if (!providerRequiresApiKey(provider)) {
+      apiKeyMissing = false;
+      return;
+    }
+    let missing = true;
+    try {
+      missing = !(await ipcCheckApiKey(provider));
+    } catch (err) {
+      console.warn("[APP] API key check failed:", err);
+    }
+    // The provider may have changed while the keyring was being read.
+    if (provider === $aiProviderConfig.provider) apiKeyMissing = missing;
+  }
+
+  // Runs once preferences are loaded and again whenever the provider changes:
+  // each provider has its own key, and a local one needs none.
+  let preferencesReady = $state(false);
+  let aiProvider = $derived($aiProviderConfig.provider);
+  $effect(() => {
+    const provider = aiProvider;
+    if (preferencesReady) void refreshApiKeyMissing(provider);
+  });
 
   async function handleSaveSettings() {
     if (settingsSavingLock || settingsSaving) return;
@@ -357,6 +386,7 @@
         return;
       }
       settingsSaved = true;
+      apiKeyMissing = false;
       apiKeyInput = "";
     } catch (e) {
       settingsError = e instanceof Error ? e.message : String(e);
@@ -514,6 +544,7 @@
       console.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
       if (windowVisible !== false) startPolling($refreshInterval);
+      preferencesReady = true;
     });
     loadAutostartState();
     const unsubPrefs = initPreferenceSubscriptions();
@@ -790,7 +821,7 @@
       dashboardCollapsed={dashboardCollapsed}
       ontoggleautomations={toggleAutomations}
       onopenplugins={openPlugins}
-      onopensettings={() => { closeAllModals(); showSettings = true; activeTab = "settings"; }}
+      onopensettings={() => { closeAllModals(); showSettings = true; }}
       onopenhelp={openHelpCenter}
       ondecreasefont={decreaseFontSize}
       onincreasefont={increaseFontSize}
@@ -805,6 +836,13 @@
       onopenmetric={openMetricModal}
     />
 
+    {#if apiKeyMissing}
+      <div class="api-key-banner" role="status">
+        <span>{t("settings.apiKeyMissing")}</span>
+        <Button variant="secondary" size="sm" onclick={() => { closeAllModals(); showSettings = true; }}>{t("settings.openAiSettings")}</Button>
+      </div>
+    {/if}
+
     <AiSuggestionsPanel
       suggestions={$aiSuggestions}
       error={$aiError}
@@ -813,7 +851,7 @@
         if (proc) inspectProcess(proc);
       }}
       onretry={() => analyzeWithAi($aiProviderConfig.provider, $aiProviderConfig.model)}
-      onopensettings={() => { closeAllModals(); showSettings = true; activeTab = "settings"; }}
+      onopensettings={() => { closeAllModals(); showSettings = true; }}
       ondismiss={dismissAiSuggestions}
     />
 
@@ -829,6 +867,12 @@
     />
     
     <div class="main-content-area">
+      {#if $metricsError && !(activeTab === "processes" && $processes.length === 0)}
+        <div class="metrics-error-banner" role="alert">
+          <span>{t("processes.metricsUnavailable", { error: $metricsError })}</span>
+          <Button variant="ghost" onclick={() => void fetchMetrics()}>{t("common.retry")}</Button>
+        </div>
+      {/if}
       {#if activeTab === "processes"}
         <div class="tab-pane">
           {#if $loading}
@@ -849,6 +893,11 @@
                   {/each}
                 </div>
               </div>
+            </div>
+          {:else if $metricsError && $processes.length === 0}
+            <div class="metrics-error-panel" role="alert">
+              <span>{t("processes.metricsUnavailable", { error: $metricsError })}</span>
+              <Button variant="primary" onclick={() => void fetchMetrics()}>{t("common.retry")}</Button>
             </div>
           {:else}
             <ProcessTable processes={$filtered} grouping={$grouping} columns={visibleColumns} columnOrder={$columnOrder} oninspect={inspectProcess} />
@@ -900,7 +949,7 @@
             isCollapsed={$aiConfigCollapsedStore} 
             ontoggle={() => $aiConfigCollapsedStore = !$aiConfigCollapsedStore} 
           />
-          <AIChat />
+          <AIChat onopensettings={() => { closeAllModals(); showSettings = true; }} />
         </div>
       {/if}
 
@@ -941,7 +990,7 @@
   <div class="backdrop" onmousedown={closeSettingsFromBackdrop} role="presentation">
     <div class="settings-modal" bind:this={settingsModalEl} onkeydown={handleSettingsKeydown} onmousedown={stopMouseEventPropagation} role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
       <div class="settings-header">
-        <h2 class="settings-title" id="settings-title">{t("settings.title")}</h2>
+        <h2 class="settings-title" id="settings-title">{t("settings.aiTitle")}</h2>
         <Button variant="ghost" size="icon" class="settings-close-button" onclick={closeSettings} aria-label={t("settings.closeSettings")}>&times;</Button>
       </div>
       <div class="settings-body">
@@ -1461,6 +1510,21 @@
   /* ==============================
      SETTINGS TAB PANE
      ============================== */
+  .api-key-banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border, #2a2a3a);
+    background: var(--bg-secondary, #121214);
+    color: var(--text-primary, #e8e8e8);
+    font-size: 13px;
+  }
+
+  .api-key-banner span {
+    flex: 1;
+  }
+
   .settings-pane-content {
     padding: 20px 24px;
     display: flex;
@@ -1522,6 +1586,30 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .metrics-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 12px 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--danger);
+    border-radius: 8px;
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--danger) 12%, var(--bg-secondary));
+    font-size: calc(var(--base-font-size) * 0.9);
+  }
+
+  .metrics-error-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 32px 16px;
+    color: var(--danger);
+    text-align: center;
   }
 
   .settings-error {

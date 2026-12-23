@@ -158,7 +158,7 @@
     "webContentProcess": "web content process"
   },
   "settings": {
-    "title": "OmniMon Settings",
+    "aiTitle": "AI Settings",
     "closeSettings": "Close settings",
     "provider": "Provider",
     "model": "Model",
@@ -314,6 +314,7 @@
     "aiKillQuestion": "Is it safe to terminate these processes? {processes}. Analyze if any are critical to the system or if closing them could cause data loss.",
     "metricsFetchFailedTitle": "Metrics fetch failed",
     "metricsFetchFailedMessage": "Repeated errors ({count}x): {error}",
+    "metricsUnavailable": "Metrics unavailable: {error}",
     "partialKillTitle": "Some processes could not be killed",
     "killErrorTitle": "Kill failed",
     "killMissingIdentity": "Cannot kill: process start time is unknown, so a recycled PID would be at risk."
@@ -493,7 +494,7 @@
     "upload": "Upload",
     "peak": "Peak",
     "processes": "Processes",
-    "inbound": "Inbound (KB/s)",
+    "inbound": "Inbound",
     "outbound": "Outbound",
     "process": "Process",
     "destination": "Destination",
@@ -518,8 +519,10 @@
     "hosts": "Active hosts",
     "mapReady": "Topology ready",
     "enableAlerts": "Enable download alerts",
-    "heavyDownloaders": "{count} process(es) consuming high bandwidth (e.g. {name}).",
+    "heavyDownloaders": "{count} process(es) with high total downloads (e.g. {name}).",
     "captureBackendUnknown": "Unknown backend",
+    "captureNeedsBpf": "Packet capture needs BPF permissions (ChmodBPF or sudo): showing fallback data",
+    "captureBackendUnavailable": "eBPF capture unavailable (needs a BPF object, not bundled, and CAP_BPF/CAP_PERFMON): showing fallback data",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",
@@ -928,7 +931,10 @@
     "syncing": "Syncing...",
     "syncSuccess": "Sync completed ({bytes} bytes uploaded).",
     "saved": "Key saved successfully!",
-    "error": "Error: {error}"
+    "error": "Error: {error}",
+    "consent": "Allow cloud sync (off by default)",
+    "fields": "When you sync, OmniMon uploads a telemetry snapshot to CrabNebula: app version, CPU, memory and swap totals, network rates and total process count. For up to 50 processes it also sends the PID, name, memory, CPU %, network rates and whether it is a system process. Process paths and icons are never sent. The data is encrypted with a key derived from your API key. CrabNebula receives that same API key, so it can decrypt the data: encryption does not hide it from CrabNebula.",
+    "consentRequired": "Cloud sync now needs your permission. Your key is still saved, but nothing is uploaded until you check this box."
   },
   "themeSelector": {
     "selectTheme": "Select theme",
@@ -961,11 +967,14 @@
     "processNotFound": "The process was not found.",
     "invalidPid": "Invalid PID.",
     "protectedProcess": "Protected processes cannot be terminated.",
+    "killFailed": "The process could not be terminated. It may need administrator permissions.",
+    "identityMismatch": "The process was not terminated because its PID may now belong to another process. Refresh the list and try again.",
     "unknownAiProvider": "Unknown AI provider.",
     "unknownBrowser": "Unsupported browser.",
     "invalidTabId": "Invalid tab identifier.",
     "invalidTabInput": "Invalid tab input.",
     "cdpNotLocalhost": "CDP connection must be on localhost.",
+    "cdpTimeout": "The browser did not answer in time. Check whether the tab changed before trying again.",
     "firefoxNotSupported": "Firefox tab management is not supported on this platform."
   },
   "insights": {

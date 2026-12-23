@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { locale, t } from "../i18n";
 import {
+  captureNeedsPrivilegeHint,
+  captureBackendUnavailableHint,
   formatCaptureBackendLabel,
   formatConnectionState,
   formatDirectionLabel,
@@ -84,7 +86,7 @@ describe("network label formatters", () => {
     expect(formatProtocolLabel("tcp")).toBe("TCP");
     expect(formatProtocolLabel("UDP")).toBe(t("networkConnections.protocols.udp"));
     expect(formatProtocolLabel("sctp")).toBe("sctp");
-    expect(formatDirectionLabel("Inbound")).toBe("Inbound (KB/s)");
+    expect(formatDirectionLabel("Inbound")).toBe("Inbound");
     expect(formatDirectionLabel("sideways")).toBe("sideways");
   });
 
@@ -105,9 +107,20 @@ describe("localizeBackendError", () => {
       "Process PID 777 not found (may have already exited)",
     );
     expect(localizeBackendError("process not found")).toBe("The process was not found.");
+    expect(localizeBackendError("error_cdp_timeout")).toBe(
+      "The browser did not answer in time. Check whether the tab changed before trying again.",
+    );
     expect(localizeBackendError("tool_process_explanation_unavailable")).toBe(
       "Process explanation unavailable.",
     );
+  });
+
+  it("maps the stable kill codes sent by the backend (#134)", () => {
+    expect(localizeBackendError("error_process_not_found:42")).toBe("The process was not found.");
+    expect(localizeBackendError("error_invalid_pid:1")).toBe("Invalid PID.");
+    expect(localizeBackendError("error_blocked:7:rate limited")).toBe("Protected processes cannot be terminated.");
+    expect(localizeBackendError("error_kill_failed:42")).toMatch(/could not be terminated/);
+    expect(localizeBackendError("error_identity_mismatch:42")).toMatch(/may now belong to another process/);
   });
 
   it("trims and passes unknown messages through untouched", () => {
@@ -290,5 +303,49 @@ describe("dynamic alert formatters", () => {
       'chrome (PID 42) triggered rule "my.rule"',
     );
     expect(formatDynamicAlertTitle(alert)).toBe("Rule: my.rule");
+  });
+});
+
+describe("captureNeedsPrivilegeHint (#202)", () => {
+  it("shows the hint for PacketFilter without privileges or DPI", () => {
+    // Real label from NetworkCaptureBackend::as_str() in core network.rs.
+    expect(captureNeedsPrivilegeHint("Packet Filter (libpcap)", false, false)).toBe(true);
+    expect(captureNeedsPrivilegeHint("libpcap", false, false)).toBe(true);
+    expect(captureNeedsPrivilegeHint("pcap", false, false)).toBe(true);
+  });
+
+  it("hides the hint when privileged or already inspecting", () => {
+    expect(captureNeedsPrivilegeHint("Packet Filter (libpcap)", true, false)).toBe(false);
+    expect(captureNeedsPrivilegeHint("Packet Filter (libpcap)", false, true)).toBe(false);
+    expect(captureNeedsPrivilegeHint("Packet Filter (libpcap)", true, true)).toBe(false);
+  });
+
+  it("never shows the hint for non-pcap backends", () => {
+    for (const backend of ["eBPF", "WinDivert", "Unsupported", "unknown", "unavailable", "", null, undefined]) {
+      expect(captureNeedsPrivilegeHint(backend, false, false)).toBe(false);
+    }
+  });
+
+  it("is case-insensitive on the backend label", () => {
+    expect(captureNeedsPrivilegeHint("PACKET FILTER (LIBPCAP)", false, false)).toBe(true);
+    expect(captureNeedsPrivilegeHint("LibPcap", false, false)).toBe(true);
+  });
+});
+
+describe("captureBackendUnavailableHint (#201)", () => {
+  it("shows unavailable when backend is eBPF and DPI is off", () => {
+    expect(captureBackendUnavailableHint("eBPF", false)).toBe(true);
+    expect(captureBackendUnavailableHint("ebpf", false)).toBe(true);
+    expect(captureBackendUnavailableHint(" eBPF ", false)).toBe(true);
+  });
+
+  it("hides it when DPI is active", () => {
+    expect(captureBackendUnavailableHint("eBPF", true)).toBe(false);
+  });
+
+  it("never shows it for other backends", () => {
+    for (const backend of ["Packet Filter (libpcap)", "WinDivert", "Unsupported", "unknown", "unavailable", "", null, undefined]) {
+      expect(captureBackendUnavailableHint(backend, false)).toBe(false);
+    }
   });
 });

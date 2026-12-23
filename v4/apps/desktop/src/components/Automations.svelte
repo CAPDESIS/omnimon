@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
+  import { ipcAddAutomationRule, ipcGetAutomationRules, ipcRemoveAutomationRule } from "../lib/ipc";
+  import type { AutomationRule } from "../lib/types";
   import EmptyState from "./EmptyState.svelte";
   import Button from "./Button.svelte";
   import { Settings } from "lucide-svelte";
@@ -12,15 +13,6 @@
   }
 
   let { onclose }: Props = $props();
-
-  interface AutomationRule {
-    id: string;
-    process_pattern: string;
-    metric: string;
-    threshold: number;
-    duration_secs: number;
-    action: string;
-  }
 
   let rules = $state<AutomationRule[]>([]);
   let process_pattern = $state("");
@@ -38,7 +30,7 @@
   async function loadRules() {
     error = null;
     try {
-      rules = await invoke<AutomationRule[]>("get_automation_rules");
+      rules = await ipcGetAutomationRules();
     } catch (e) {
       error = t("automations.errorLoad", { error: String(e) });
     }
@@ -70,7 +62,7 @@
         duration_secs,
         action,
       };
-      await invoke("add_automation_rule", { rule });
+      await ipcAddAutomationRule(rule);
       await loadRules();
     } catch (e) {
       error = t("automations.errorAdd", { error: String(e) });
@@ -105,7 +97,7 @@
     busy = true;
     error = null;
     try {
-      await invoke("remove_automation_rule", { id });
+      await ipcRemoveAutomationRule(id);
       await loadRules();
     } catch (e) {
       error = t("automations.errorRemove", { error: String(e) });

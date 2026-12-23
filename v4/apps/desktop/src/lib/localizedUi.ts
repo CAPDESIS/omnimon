@@ -51,6 +51,36 @@ export function formatCaptureBackendLabel(backend: string | null | undefined): s
   return backend;
 }
 
+/**
+ * True when the macOS libpcap collector is reporting the PacketFilter
+ * backend without BPF privileges (#202): the UI must say packet capture
+ * needs permissions instead of presenting fallback data as live capture.
+ * A collector that is privileged or already doing DPI never shows it.
+ */
+export function captureNeedsPrivilegeHint(
+  backend: string | null | undefined,
+  privilegedPathAvailable: boolean,
+  dpiActive: boolean,
+): boolean {
+  if (privilegedPathAvailable || dpiActive) return false;
+  const normalized = (backend ?? "").toLowerCase();
+  return normalized.includes("libpcap") || normalized.includes("packet filter") || normalized === "pcap";
+}
+
+/**
+ * True when the backend reports eBPF but deep packet inspection is not
+ * active (#201): the Linux collector could not load its BPF object (none
+ * is bundled yet, or capabilities are missing) and fell back, so the UI must say capture is
+ * unavailable instead of presenting the eBPF label as live.
+ */
+export function captureBackendUnavailableHint(
+  backend: string | null | undefined,
+  dpiActive: boolean,
+): boolean {
+  if (dpiActive) return false;
+  return (backend ?? "").trim().toLowerCase() === "ebpf";
+}
+
 export function formatPluginStatus(status: string, enabled: boolean): string {
   if (!enabled) return t("plugins.disabled");
   switch (status) {
@@ -114,6 +144,17 @@ export function localizeBackendError(message: string): string {
   const toolNoProcessesMatchedMatch = trimmed.match(/^tool_no_processes_matched:(.+)$/i);
   const toolUnknownMatch = trimmed.match(/^tool_unknown:(.+)$/i);
 
+  // Stable kill codes (#134) come first: `error_blocked` carries a process name.
+  const killCodeMatch = trimmed.match(/^error_(invalid_pid|process_not_found|blocked|kill_failed|identity_mismatch):/);
+  switch (killCodeMatch?.[1]) {
+    case "invalid_pid": return t("errors.invalidPid");
+    case "process_not_found": return t("errors.processNotFound");
+    case "blocked": return t("errors.protectedProcess");
+    case "kill_failed": return t("errors.killFailed");
+    case "identity_mismatch": return t("errors.identityMismatch");
+  }
+  if (trimmed === "error_cloud_sync_disabled") return t("cloudSync.consentRequired");
+
   if (/rate limited/i.test(trimmed)) return t("common.rateLimited");
   if (/^error_no_api_key:/i.test(trimmed) || /No API key found/i.test(trimmed)) return t("settings.apiKeyMissing");
   if (trimmed === "error_api_key_empty" || /API key cannot be empty/i.test(trimmed)) return t("settings.apiKeyEmpty");
@@ -145,6 +186,7 @@ export function localizeBackendError(message: string): string {
   if (/^error_unknown_browser:/i.test(trimmed) || /Unknown browser/i.test(trimmed)) return t("errors.unknownBrowser");
   if (trimmed === "error_invalid_tab_id") return t("errors.invalidTabId");
   if (trimmed === "error_cdp_not_localhost") return t("errors.cdpNotLocalhost");
+  if (trimmed === "error_cdp_timeout") return t("errors.cdpTimeout");
   if (trimmed === "error_firefox_not_supported") return t("errors.firefoxNotSupported");
   if (/^error_tab_id_/i.test(trimmed) || /^error_tab_url_/i.test(trimmed)) return t("errors.invalidTabInput");
   if (/Unknown AI provider/i.test(trimmed)) return t("errors.unknownAiProvider");

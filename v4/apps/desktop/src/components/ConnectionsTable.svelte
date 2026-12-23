@@ -66,7 +66,7 @@
       const valB = b[sortColumn as keyof typeof b];
 
       if (typeof valA === "string" && typeof valB === "string") {
-        return valA.localeCompare(valB) * sortDirection;
+        return compareStringsNumeric(valA, valB) * sortDirection;
       }
       if (typeof valA === "number" && typeof valB === "number") {
         return (valA - valB) * sortDirection;
@@ -75,7 +75,7 @@
     });
   });
 
-  import { formatNetworkRate as formatSpeed } from "../lib/formatting";
+  import { formatNetworkRate as formatSpeed, formatBytes, compareStringsNumeric } from "../lib/formatting";
 
   function getSpeedColor(bytesPerSec: number) {
     if (bytesPerSec > 1024 * 1024) return "text-red-500";
@@ -142,8 +142,8 @@
           <tr class="expanded-row">
             <td colspan="8">
               <div class="expanded-details">
-                <p><strong>{t("networkConnections.totalUp")}</strong> {(conn.bytes_up / 1024).toFixed(2)} KB</p>
-                <p><strong>{t("networkConnections.totalDown")}</strong> {(conn.bytes_down / 1024).toFixed(2)} KB</p>
+                <p><strong>{t("networkConnections.totalUp")}</strong> {formatBytes(conn.bytes_up)}</p>
+                <p><strong>{t("networkConnections.totalDown")}</strong> {formatBytes(conn.bytes_down)}</p>
               </div>
             </td>
           </tr>

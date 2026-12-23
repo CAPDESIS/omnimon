@@ -44,40 +44,30 @@ export function pushMetrics(stats: SystemStats, cpuAvg: number): void {
     processCount: stats.total_processes,
   };
 
-  metricsHistory.update((history) => {
-    history.push(snap);
-    if (history.length > MAX_HISTORY) history.splice(0, history.length - MAX_HISTORY);
-    return history;
-  });
+  // Dedupe by epoch second (#166): polls faster than 1s would otherwise
+  // append duplicate timestamps that charts then have to drop. A second
+  // snapshot within the same second replaces the latest sample instead.
+  const pushOrReplace = <T extends { time: number }>(series: T[], item: T): T[] => {
+    const last = series[series.length - 1];
+    if (last && last.time === item.time) {
+      series[series.length - 1] = item;
+    } else {
+      series.push(item);
+      if (series.length > MAX_HISTORY) series.splice(0, series.length - MAX_HISTORY);
+    }
+    return series;
+  };
+
+  metricsHistory.update((history) => pushOrReplace(history, snap));
 
   // Append the new point to each series and trim to MAX_HISTORY
   const point = (value: number): MetricPoint => ({ time: snap.time, value });
 
-  cpuSeries.update((s) => {
-    s.push(point(cpuAvg));
-    if (s.length > MAX_HISTORY) s.splice(0, s.length - MAX_HISTORY);
-    return s;
-  });
-  ramSeries.update((s) => {
-    s.push(point(stats.ram_used_pct));
-    if (s.length > MAX_HISTORY) s.splice(0, s.length - MAX_HISTORY);
-    return s;
-  });
-  netRxSeries.update((s) => {
-    s.push(point(stats.net_rx_bytes_per_sec));
-    if (s.length > MAX_HISTORY) s.splice(0, s.length - MAX_HISTORY);
-    return s;
-  });
-  netTxSeries.update((s) => {
-    s.push(point(stats.net_tx_bytes_per_sec));
-    if (s.length > MAX_HISTORY) s.splice(0, s.length - MAX_HISTORY);
-    return s;
-  });
-  swapSeries.update((s) => {
-    s.push(point(stats.swap_used_mb));
-    if (s.length > MAX_HISTORY) s.splice(0, s.length - MAX_HISTORY);
-    return s;
-  });
+  cpuSeries.update((s) => pushOrReplace(s, point(cpuAvg)));
+  ramSeries.update((s) => pushOrReplace(s, point(stats.ram_used_pct)));
+  netRxSeries.update((s) => pushOrReplace(s, point(stats.net_rx_bytes_per_sec)));
+  netTxSeries.update((s) => pushOrReplace(s, point(stats.net_tx_bytes_per_sec)));
+  swapSeries.update((s) => pushOrReplace(s, point(stats.swap_used_mb)));
 }
 
 export function _resetMetricsHistory(): void {

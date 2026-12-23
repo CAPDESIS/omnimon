@@ -124,6 +124,20 @@ fn read_notification_level(app: &AppHandle) -> NotificationLevel {
     notification_level_from_contents(read_saved_preferences(app).as_deref())
 }
 
+/// Consent gate for cloud sync (#241): only an explicit JSON `true` in the
+/// saved `cloudSyncEnabled` preference enables uploads. An unreadable file,
+/// an absent key or any other type fails closed.
+fn cloud_sync_enabled_from_contents(contents: Option<&str>) -> bool {
+    contents
+        .and_then(|contents| serde_json::from_str::<serde_json::Value>(contents).ok())
+        .and_then(|saved| saved.get("cloudSyncEnabled")?.as_bool())
+        .unwrap_or(false)
+}
+
+fn read_cloud_sync_enabled(app: &AppHandle) -> bool {
+    cloud_sync_enabled_from_contents(read_saved_preferences(app).as_deref())
+}
+
 fn tr(locale: UiLocale, key: &str) -> &'static str {
     match (locale, key) {
         (UiLocale::Es, "about.more_info") => "Más información",
@@ -242,6 +256,10 @@ fn system_stats_from(snapshot: &macmon_core::telemetry::TelemetrySnapshot) -> Sy
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 fn get_metrics(idle_threshold: Option<f64>) -> Result<Metrics, String> {
+    // Validate once (#134): non-finite or out-of-range thresholds are
+    // clamped to the settings bounds instead of corrupting every idle
+    // classification (NaN comparisons are always false).
+    let threshold = macmon_core::settings::validated_idle_threshold(idle_threshold);
     let snapshot = macmon_core::telemetry::telemetry_snapshot(Some(100));
 
     let now = SystemTime::now()
@@ -261,7 +279,6 @@ fn get_metrics(idle_threshold: Option<f64>) -> Result<Metrics, String> {
             let disk_read_mb = entry.disk_read_bytes as f64 / 1_048_576.0;
             let disk_write_mb = entry.disk_write_bytes as f64 / 1_048_576.0;
             let is_system = entry.is_system;
-            let threshold = idle_threshold.unwrap_or(1.0);
             // Idle = no CPU activity AND no network activity AND not a system process.
             // This prevents marking apps with active connections (Chrome, WhatsApp,
             // Slack, etc.) as inactive even when their CPU is momentarily 0%.
@@ -513,7 +530,7 @@ fn kill_process(pid: u32, start_time: Option<u64>) -> Result<bool, String> {
     match result {
         Ok(_) => Ok(true),
         Err(macmon_core::killer::KillError::ProcessNotFound(_)) => Ok(false),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(kill_error_code(&e, pid)),
     }
 }
 
@@ -524,21 +541,49 @@ pub struct KillProcessesResult {
     pub failed: Vec<(u32, String)>,
 }
 
-#[cfg(test)]
-fn kill_processes_with<F>(pids: Vec<u32>, mut kill_one: F) -> Result<KillProcessesResult, String>
+/// Stable machine-readable code for a kill failure (#134). The IPC
+/// boundary is `Result<_, String>`, so failures carry `error_<kind>:<pid>`
+/// instead of free-form Display text the frontend would have to guess at.
+fn kill_error_code(err: &macmon_core::killer::KillError, pid: u32) -> String {
+    use macmon_core::killer::KillError;
+    match err {
+        KillError::InvalidPid(_) => format!("error_invalid_pid:{pid}"),
+        KillError::ProcessNotFound(_) => format!("error_process_not_found:{pid}"),
+        KillError::Blocked(name) => format!("error_blocked:{pid}:{name}"),
+        KillError::KillFailed(_) => format!("error_kill_failed:{pid}"),
+        KillError::IdentityMismatch { .. } => format!("error_identity_mismatch:{pid}"),
+    }
+}
+
+/// Production batch-kill core (#134): the former `#[cfg(test)]` helper
+/// over bare PIDs became the single path `kill_processes_blocking`
+/// delegates to, so tests exercise the exact collect/limit/identity
+/// logic that ships. Targets without `start_time` are failed with
+/// `error_identity_mismatch` without ever invoking the killer.
+fn kill_processes_with<F>(
+    targets: Vec<KillTarget>,
+    mut kill_one: F,
+) -> Result<KillProcessesResult, String>
 where
-    F: FnMut(u32) -> Result<(), String>,
+    F: FnMut(&KillTarget) -> Result<(), String>,
 {
-    if pids.len() > MAX_KILL_BATCH {
+    if targets.len() > MAX_KILL_BATCH {
         return Err(format!("error_batch_limit:{}", MAX_KILL_BATCH));
     }
 
     let mut killed = Vec::new();
     let mut failed = Vec::new();
-    for pid in pids {
-        match kill_one(pid) {
-            Ok(()) => killed.push(pid),
-            Err(err) => failed.push((pid, err)),
+    for target in targets {
+        if target.start_time == 0 {
+            failed.push((
+                target.pid,
+                format!("error_identity_mismatch:{}", target.pid),
+            ));
+            continue;
+        }
+        match kill_one(&target) {
+            Ok(()) => killed.push(target.pid),
+            Err(err) => failed.push((target.pid, err)),
         }
     }
     Ok(KillProcessesResult { killed, failed })
@@ -568,34 +613,17 @@ fn kill_processes_blocking(targets: Vec<KillTarget>) -> Result<KillProcessesResu
         "kill_processes",
         &macmon_core::rate_limit::profiles::KILL,
     )?;
-    if targets.len() > MAX_KILL_BATCH {
-        return Err(format!("error_batch_limit:{MAX_KILL_BATCH}"));
-    }
-    let mut killed = Vec::new();
-    let mut failed = Vec::new();
-    for target in targets {
-        if target.start_time == 0 {
-            failed.push((
-                target.pid,
-                "kill_processes requires start_time so a recycled PID is not killed".to_string(),
-            ));
-            continue;
-        }
+    kill_processes_with(targets, |target| {
         let expected = macmon_core::killer::KillIdentity {
             pid: target.pid,
             start_time: Some(target.start_time),
             name: None,
             exe_path: None,
         };
-        match macmon_core::killer::kill_process_identified(expected, &[]) {
-            Ok(_) => killed.push(target.pid),
-            Err(macmon_core::killer::KillError::ProcessNotFound(_)) => {
-                failed.push((target.pid, "process not found".to_string()))
-            }
-            Err(e) => failed.push((target.pid, e.to_string())),
-        }
-    }
-    Ok(KillProcessesResult { killed, failed })
+        macmon_core::killer::kill_process_identified(expected, &[])
+            .map(|_| ())
+            .map_err(|e| kill_error_code(&e, target.pid))
+    })
 }
 
 /// Legacy store filename — only used for migrating existing plain-text keys.
@@ -958,6 +986,7 @@ fn get_network_data() -> Result<serde_json::Value, String> {
             "net_tx_bytes_per_sec": state.net_tx_bytes_per_sec,
             "capture_backend": state.net_capture_backend,
             "dpi_active": state.net_dpi_active,
+            "privileged_path_available": state.net_privileged_path_available,
         })
     }))
 }
@@ -1013,7 +1042,13 @@ fn has_cloud_key() -> Result<bool, String> {
 /// Without a stored key, returns the clean `no cloud key configured` error.
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-async fn sync_cloud() -> Result<macmon_core::cloud::CloudSyncResult, String> {
+async fn sync_cloud(app: tauri::AppHandle) -> Result<macmon_core::cloud::CloudSyncResult, String> {
+    // Consent gate (#241): cloud sync is opt-in. Without the explicit
+    // `cloudSyncEnabled` preference (default off) no snapshot is built
+    // and no network call is made.
+    if !read_cloud_sync_enabled(&app) {
+        return Err("error_cloud_sync_disabled".to_string());
+    }
     macmon_core::rate_limit::check_rate_limit(
         "sync_cloud",
         &macmon_core::rate_limit::profiles::CONFIG,
@@ -1822,6 +1857,18 @@ mod tests {
     }
 
     #[test]
+    fn cloud_sync_enabled_only_explicit_true() {
+        let enabled = |contents| super::cloud_sync_enabled_from_contents(Some(contents));
+        assert!(enabled(r#"{"cloudSyncEnabled":true}"#));
+        assert!(!enabled(r#"{"cloudSyncEnabled":false}"#));
+        assert!(!enabled(r#"{"cloudSyncEnabled":"true"}"#));
+        assert!(!enabled(r#"{"cloudSyncEnabled":1}"#));
+        assert!(!enabled("{}"));
+        assert!(!enabled("not json"));
+        assert!(!super::cloud_sync_enabled_from_contents(None));
+    }
+
+    #[test]
     fn system_stats_reports_real_total_processes_not_truncated_list() {
         let snapshot = macmon_core::telemetry::TelemetrySnapshot {
             total_memory_bytes: 0,
@@ -1951,9 +1998,16 @@ mod tests {
 
     #[test]
     fn kill_processes_with_rejects_batches_above_limit() {
-        let err = kill_processes_with(vec![42; MAX_KILL_BATCH + 1], |_| {
-            panic!("kill callback must not run when batch is rejected")
-        })
+        let err = kill_processes_with(
+            vec![
+                KillTarget {
+                    pid: 42,
+                    start_time: 1,
+                };
+                MAX_KILL_BATCH + 1
+            ],
+            |_| panic!("kill callback must not run when batch is rejected"),
+        )
         .unwrap_err();
 
         assert_eq!(err, format!("error_batch_limit:{MAX_KILL_BATCH}"));
@@ -1961,14 +2015,67 @@ mod tests {
 
     #[test]
     fn kill_processes_with_collects_success_and_failure_per_pid() {
-        let result = kill_processes_with(vec![101, 202, 303], |pid| match pid {
-            202 => Err("permission_denied".to_string()),
-            _ => Ok(()),
-        })
-        .unwrap();
+        let target = |pid| KillTarget { pid, start_time: 1 };
+        let result =
+            kill_processes_with(
+                vec![target(101), target(202), target(303)],
+                |target| match target.pid {
+                    202 => Err("permission_denied".to_string()),
+                    _ => Ok(()),
+                },
+            )
+            .unwrap();
 
         assert_eq!(result.killed, vec![101, 303]);
         assert_eq!(result.failed, vec![(202, "permission_denied".to_string())]);
+    }
+
+    #[test]
+    fn kill_processes_with_zero_start_time_fails_without_killing() {
+        let result = kill_processes_with(
+            vec![
+                KillTarget {
+                    pid: 42,
+                    start_time: 0,
+                },
+                KillTarget {
+                    pid: 43,
+                    start_time: 1,
+                },
+            ],
+            |target| {
+                assert_ne!(target.pid, 42, "killer must not run without identity");
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(result.killed, vec![43]);
+        assert_eq!(
+            result.failed,
+            vec![(42, "error_identity_mismatch:42".to_string())]
+        );
+    }
+
+    #[test]
+    fn kill_processes_blocking_missing_pid_reports_stable_code() {
+        let pid = u32::MAX - 7;
+        let result = kill_processes_blocking(vec![KillTarget { pid, start_time: 1 }])
+            .expect("batch kill is not a transport error");
+        assert!(result.killed.is_empty());
+        assert_eq!(
+            result.failed,
+            vec![(pid, format!("error_process_not_found:{pid}"))]
+        );
+    }
+
+    #[test]
+    fn get_metrics_clamps_invalid_idle_thresholds() {
+        // #134: NaN/Infinity/out-of-range must not poison idle flags; the
+        // command clamps through core settings bounds and still succeeds.
+        assert!(get_metrics(Some(f64::NAN)).is_ok());
+        assert!(get_metrics(Some(f64::INFINITY)).is_ok());
+        assert!(get_metrics(Some(-3.0)).is_ok());
     }
 
     #[test]
@@ -2266,14 +2373,25 @@ mod tests {
     fn get_network_data_returns_json_object() {
         let value = get_network_data().expect("network data");
         assert!(value.is_object());
+        // The frontend validator rejects the payload without this flag (#202).
+        assert!(value["privileged_path_available"].is_boolean(), "{value}");
     }
 
     #[test]
     fn network_snapshot_source_for_event_path_does_not_panic() {
         // The frontend receives snapshots via the `network-update` event
         // (emitted from this source in `run`), not via a dedicated IPC
-        // command. Before the watcher runs this is `None`; either is fine.
-        let _ = macmon_core::watcher::get_network_snapshot();
+        // command. It is `None` until the watcher captures one, and a
+        // present snapshot must be internally consistent.
+        if let Some(snapshot) = macmon_core::watcher::get_network_snapshot() {
+            assert!(snapshot.timestamp > 0);
+            let established = snapshot
+                .connections
+                .iter()
+                .filter(|c| c.state == macmon_core::network_analysis::ConnectionState::Established)
+                .count();
+            assert_eq!(snapshot.active_connections, established);
+        }
     }
 
     #[test]
@@ -2317,13 +2435,11 @@ mod tests {
     }
 
     #[test]
-    fn kill_process_missing_pid_is_false_or_error() {
-        // Non-existent PID should not panic; ProcessNotFound maps to Ok(false).
+    fn kill_process_missing_pid_is_false() {
+        // ProcessNotFound from the killer maps to Ok(false) by contract
+        // (see kill_process match arms); any Err here is a regression.
         let result = kill_process(u32::MAX - 7, Some(1_700_000_000));
-        assert!(result.is_ok() || result.is_err());
-        if let Ok(killed) = result {
-            assert!(!killed);
-        }
+        assert_eq!(result, Ok(false));
     }
 
     #[test]
@@ -2351,11 +2467,7 @@ mod tests {
         assert!(result.killed.is_empty());
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].0, 42);
-        assert!(
-            result.failed[0].1.contains("start_time"),
-            "{}",
-            result.failed[0].1
-        );
+        assert_eq!(result.failed[0].1, "error_identity_mismatch:42");
     }
 
     #[test]
@@ -2380,8 +2492,10 @@ mod tests {
     #[test]
     fn apply_ai_rules_accepts_valid_payload() {
         let payload = r#"{"schema_version":1,"rules":[{"id":"desktop-cov","name":"Desktop Cov","enabled":true,"kind":"process_port","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":null,"destination_port":18081,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":"T1571"}]}"#;
-        let result = apply_ai_rules(payload.to_string());
-        assert!(result.is_ok() || result.is_err());
+        assert_eq!(apply_ai_rules(payload.to_string()), Ok(1));
+
+        let err = apply_ai_rules("{not json".to_string()).unwrap_err();
+        assert!(!err.is_empty(), "malformed payload must error, got success");
     }
 
     #[test]
@@ -2403,9 +2517,16 @@ mod tests {
     }
 
     #[test]
-    fn focus_browser_tab_accepts_known_browser_or_returns_error() {
-        let result = focus_browser_tab("1".into(), "https://example.com/".into(), "Safari".into());
-        assert!(result.is_ok() || result.is_err());
+    fn focus_browser_tab_rejects_invalid_browser_kind() {
+        // prepare_browser_tab rejects unknown kinds before any OS call, so
+        // this outcome is deterministic on every host.
+        let err = focus_browser_tab(
+            "1".into(),
+            "https://example.com/".into(),
+            "NotARealBrowser".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("error_unknown_browser"), "{err}");
     }
 
     #[test]

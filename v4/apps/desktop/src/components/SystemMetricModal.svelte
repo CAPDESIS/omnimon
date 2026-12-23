@@ -6,6 +6,7 @@
   import { filtered, stats } from "../stores/processes";
   import type { UserMode } from "../stores/preferences";
   import { t } from "../lib/i18n";
+  import { formatRate, compareStringsNumeric, compareDurations } from "../lib/formatting";
   import { formatProcessState, formatProcessUptime } from "../lib/localizedUi";
   import { askAiRequest } from "../stores/uiActions";
   import type { ProcessEntry } from "../lib/types";
@@ -79,12 +80,6 @@
     }
   }
 
-  function formatRate(bytesPerSec: number): string {
-    if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
-    if (bytesPerSec >= 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
-    return `${bytesPerSec.toFixed(0)} B/s`;
-  }
-
   function toggleSort(key: SortKey) {
     if (sortKey === key) {
       sortAsc = !sortAsc;
@@ -117,7 +112,9 @@
     list.sort((a, b) => {
       const va = getSortValue(a, sortKey);
       const vb = getSortValue(b, sortKey);
-      const cmp = typeof va === "string" ? va.localeCompare(vb as string) : (va as number) - (vb as number);
+      const cmp = typeof va === "string"
+        ? (sortKey === "uptime" ? compareDurations(va, vb as string) : compareStringsNumeric(va, vb as string))
+        : (va as number) - (vb as number);
       return sortAsc ? cmp : -cmp;
     });
     return list.slice(0, processLimit);

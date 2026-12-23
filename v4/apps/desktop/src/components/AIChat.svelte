@@ -9,8 +9,8 @@
 
   import { slide } from "svelte/transition";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { invoke } from "@tauri-apps/api/core";
-  import { ipcAiChat, ipcGetBrowserTabs, ipcCloseBrowserTab, ipcKillProcess, ipcKillProcesses } from "../lib/ipc";
+  import { ipcAddAutomationRule, ipcAiChat, ipcGetBrowserTabs, ipcCloseBrowserTab, ipcKillProcess, ipcKillProcesses, ipcRemoveAutomationRule } from "../lib/ipc";
+  import type { AutomationRule } from "../lib/types";
   import { aiProviderConfig, aiCacheTtlMinutes, userMode } from "../stores/preferences";
   import { processes } from "../stores/processes";
   import { inspectProcessRequest, askAiRequest } from "../stores/uiActions";
@@ -38,6 +38,8 @@
     retryText?: string;
   }
 
+  let { onopensettings }: { onopensettings?: () => void } = $props();
+  let missingApiKey = $state(false);
   let input = $state("");
   let inputRef: HTMLTextAreaElement | undefined = $state();
   let loading = $state(false);
@@ -222,6 +224,7 @@
     }
 
     messages = [...messages, { role: "user", text: trimmed }];
+    missingApiKey = false;
     input = "";
     loading = true;
     streamingMessage = "";
@@ -306,6 +309,7 @@
       messages = [...messages, { role: "system", text: errorText, isError: true, canRetry: true, retryText: trimmed }];
 
       if (msg.includes("No API key") || msg.includes("keyring")) {
+        missingApiKey = true;
         toast.error(t("aiChat.configErrorTitle"), t("aiChat.providerSetupFirst"));
       }
     } finally {
@@ -492,7 +496,7 @@
         ? { success: true, message: t("aiChat.killedProcess", { name, pid }) }
         : { success: false, message: t("aiChat.processNotFound", { pid }) };
     } catch (e) {
-      return { success: false, message: t("aiChat.failedKill", { pid, error: e instanceof Error ? e.message : String(e) }) };
+      return { success: false, message: t("aiChat.failedKill", { pid, error: localizeBackendError(e instanceof Error ? e.message : String(e)) }) };
     }
   }
 
@@ -514,7 +518,7 @@
         ? { success: true, message: t("aiChat.killedProcessForConnection", { pid, ip, port }) }
         : { success: false, message: t("aiChat.processNotFound", { pid }) };
     } catch (e) {
-      return { success: false, message: t("aiChat.failedKill", { pid, error: e instanceof Error ? e.message : String(e) }) };
+      return { success: false, message: t("aiChat.failedKill", { pid, error: localizeBackendError(e instanceof Error ? e.message : String(e)) }) };
     }
   }
 
@@ -537,7 +541,7 @@
       }
       return { success: false, message: t("aiChat.failedKillAny", { name }) };
     } catch (e) {
-      return { success: false, message: t("aiChat.failedKillMultiple", { error: e instanceof Error ? e.message : String(e) }) };
+      return { success: false, message: t("aiChat.failedKillMultiple", { error: localizeBackendError(e instanceof Error ? e.message : String(e)) }) };
     }
   }
 
@@ -650,7 +654,10 @@
         result.success = false;
       } else {
         try {
-          await invoke("add_automation_rule", { rule });
+          // AI payload may omit id/threshold/duration_secs; the wrapper
+          // validates the full backend shape and its rejection is handled
+          // by the same catch as today's backend deserialize error.
+          await ipcAddAutomationRule(rule as AutomationRule);
           result.details = t("aiChat.addRuleOk", { pattern: rule.process_pattern });
           result.success = true;
         } catch (e) {
@@ -665,7 +672,7 @@
         result.success = false;
       } else {
         try {
-          await invoke("remove_automation_rule", { id });
+          await ipcRemoveAutomationRule(id);
           result.details = t("aiChat.removeRuleOk");
           result.success = true;
         } catch (e) {
@@ -905,6 +912,15 @@
           </Button>
         </div>
       </EmptyState>
+    </div>
+  {/if}
+
+  {#if missingApiKey}
+    <div class="api-key-notice" role="alert">
+      <span>{t("settings.apiKeyMissing")}</span>
+      {#if onopensettings}
+        <Button variant="secondary" size="sm" onclick={() => onopensettings?.()}>{t("settings.openAiSettings")}</Button>
+      {/if}
     </div>
   {/if}
 
@@ -1286,6 +1302,20 @@
     flex-wrap: wrap;
     gap: 6px;
     justify-content: center;
+  }
+
+  .api-key-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-secondary);
+    font-size: 13px;
+  }
+
+  .api-key-notice span {
+    flex: 1;
   }
 
   .chat-input-row {

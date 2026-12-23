@@ -100,7 +100,7 @@ omnimon release verify-manifest releases.json --pubkey "base64pubkey..."
 
 | Componente | Ubicación | Acceso |
 |------------|-----------|--------|
-| Tauri Updater: clave privada | GitHub Secret `TAURI_SIGNING_PRIVATE_KEY` (clave minisign generada por Tauri; no PEM) | Solo CI runners |
+| Tauri Updater: clave privada | GitHub Secret `TAURI_SIGNING_PRIVATE_KEY` (clave minisign generada por Tauri; no PEM): **aún no provisionada** (medido 2026-12-23); el updater no está habilitado (sin plugin ni `createUpdaterArtifacts`, ver #196) | Solo CI runners (cuando se provisionen) |
 | Tauri Updater: clave pública | `v4/apps/desktop/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (minisign) | Embebida en la configuración de la app |
 | Artefactos de release: clave privada (desarrollo) | OS Keyring (`omnimon_release/ed25519_signing_key`) | Solo el usuario local |
 | Artefactos de release: clave privada (CI) | GitHub Secret `ED25519_SIGNING_KEY` (base64) | Solo CI runners |
@@ -143,6 +143,13 @@ bunx @tauri-apps/cli signer generate -w ~/.tauri/omnimon.key
 #   Valor:  (el password usado al generar, vacío si no se usó)
 ```
 
+> **Estado (issue #229):** los secretos `TAURI_SIGNING_PRIVATE_KEY` /
+> `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` **no existen en ningún scope** de
+> Actions (repo, organización o environments) a fecha de esta nota. No
+> activar `createUpdaterArtifacts` ni el plugin updater hasta generar la
+> clave, cargarla como secreto junto a su passphrase y verificar un
+> dispatch de prueba; hacerlo antes haría fallar la firma en el release.
+
 #### 2. Firma de releases Ed25519 (checksums + manifests)
 
 ```bash
@@ -162,7 +169,8 @@ omnimon release generate-keypair
 
 El workflow `.github/workflows/omnimon-ci.yml` referencia estos secrets en:
 - `release` job: `TAURI_SIGNING_PRIVATE_KEY` y `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-  (usados implícitamente por `tauri-action`)
+  (usados implícitamente por `tauri-action`; hoy vacíos porque el secreto no
+  existe y los artefactos de updater están deshabilitados)
 - `sign-release` job: `ED25519_SIGNING_KEY` (usado por `scripts/sign-release.sh`)
 
 #### 4. Rotación de claves

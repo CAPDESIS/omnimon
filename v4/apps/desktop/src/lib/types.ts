@@ -1,3 +1,10 @@
+import {
+  AI_DEFAULT_MODEL,
+  AI_DEFAULT_MODEL_ANTHROPIC,
+  AI_DEFAULT_MODEL_GEMINI,
+  AI_DEFAULT_MODEL_OLLAMA,
+} from "./constants";
+
 export interface ProcessEntry {
   pid: number;
   name: string;
@@ -170,20 +177,53 @@ export interface NetworkData {
   net_tx_bytes_per_sec: number;
   capture_backend: string;
   dpi_active: boolean;
+  privileged_path_available: boolean;
 }
 
-export interface SuperProcess {
-  binary_key: string;
-  display_name: string;
-  process_count: number;
-  pids: number[];
-  total_memory_bytes: number;
-  total_cpu_usage_percent: number;
-  connections: NetworkConnection[];
+// --- Automations / Zombie killer / Cloud (formerly component-local, #133) ---
+// Mirror the Rust serde shapes in src-tauri/src/automations.rs,
+// crates/core/src/zombie_killer.rs and crates/core/src/cloud.rs.
+
+export interface AutomationRule {
+  id: string;
+  process_pattern: string;
+  metric: string;
+  threshold: number;
+  duration_secs: number;
+  action: string;
 }
 
-// --- NIST Security Snapshot Types ---
-// Mirror Rust struct NistSecuritySnapshot from crates/core/src/audit.rs
+export type ZombieReason = "cpu_sustained" | "ram_sustained" | "cpu_and_ram_sustained";
+
+export interface ZombieCandidate {
+  pid: number;
+  name: string;
+  execName: string;
+  exePath: string | null;
+  cpuPct: number;
+  memoryBytes: number;
+  ageSecs: number;
+  reason: ZombieReason;
+  startTime: number;
+}
+
+export interface ZombieKillerConfig {
+  enabled: boolean;
+  cpuThresholdPct: number;
+  ramThresholdBytes: number;
+  minUptimeSecs: number;
+  sustainedSecs: number;
+  autoKill: boolean;
+  neverKill: string[];
+}
+
+export interface CloudSyncResult {
+  uploaded_bytes: number;
+  sha256: string;
+}
+
+// --- NIST Security Finding Types ---
+// Built locally by SecurityReportView; Rust audit.rs has no snapshot struct.
 
 export type NistSeverity = "critical" | "high" | "medium" | "low" | "info";
 
@@ -198,15 +238,6 @@ export interface NistFinding {
   mitre_id?: string;
   cve_id?: string;
   recommendation: string;
-}
-
-export interface NistSecuritySnapshot {
-  timestamp: number;
-  hostname: string;
-  total_processes: number;
-  findings: NistFinding[];
-  risk_score: number; // 0-100
-  summary: string;
 }
 
 // --- Dynamic Alert (from Rust rules engine) ---
@@ -352,14 +383,14 @@ export const AI_PROVIDERS: AiProviderDef[] = [
     id: "ollama",
     label: "settings.providers.ollama",
     requiresApiKey: false,
-    models: ["llama3.2", "llama3.1", "mistral", "gemma2", "qwen2.5"],
+    models: [AI_DEFAULT_MODEL_OLLAMA, "llama3.1", "mistral", "gemma2", "qwen2.5"],
   },
   {
     id: "openrouter",
     label: "settings.providers.openrouter",
     requiresApiKey: true,
     models: [
-      "meta-llama/llama-3.2-3b-instruct:free",
+      AI_DEFAULT_MODEL,
       "google/gemini-2.0-flash-001",
       "meta-llama/llama-3.1-8b-instruct",
       "anthropic/claude-sonnet-4",
@@ -372,7 +403,7 @@ export const AI_PROVIDERS: AiProviderDef[] = [
     label: "settings.providers.gemini",
     requiresApiKey: true,
     models: [
-      "gemini-2.0-flash",
+      AI_DEFAULT_MODEL_GEMINI,
       "gemini-1.5-flash-8b",
       "gemini-2.5-flash-preview-05-20",
     ],
@@ -381,7 +412,7 @@ export const AI_PROVIDERS: AiProviderDef[] = [
     id: "anthropic",
     label: "settings.providers.anthropic",
     requiresApiKey: true,
-    models: ["claude-sonnet-4-20250514", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022"],
+    models: ["claude-sonnet-4-20250514", AI_DEFAULT_MODEL_ANTHROPIC, "claude-3-5-haiku-20241022"],
   },
 ];
 

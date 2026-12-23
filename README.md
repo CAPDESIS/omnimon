@@ -28,7 +28,7 @@ OmniMon is a cross-platform system monitor built with Rust, Tauri, and Svelte. I
 
 - **Real-time system monitoring** - CPU, memory, disk I/O, network throughput, and energy impact per process with 2-second refresh
 - **AI-powered optimization** - Prefer **OpenRouter** (Capdesis fleet product AI standard, incl. `openai/...` models); desktop also has optional BYO-key paths (Anthropic, Gemini, Ollama) that are not the fleet product standard
-- **Network intelligence** - Native packet capture (`pcap`/eBPF/Win32), connection analysis, DNS enrichment, and MITRE ATT&CK correlation
+- **Network intelligence** - Native packet capture (`pcap` on macOS, eBPF on Linux only when you supply a BPF object, since none is bundled; not available in Windows builds, which do not bundle WinDivert), connection analysis, DNS enrichment, and MITRE ATT&CK correlation
 - **Browser tab control** - List, close, and focus tabs across Chrome, Safari, Brave, Edge, and Arc via CDP, AppleScript, and Windows UI Automation
 - **Security & compliance** - CVE auditing, NIST SP 800-53 heartbeats, AES-256-GCM audit helpers, Ed25519 release signing
 - **User profiles** - Preset configurations with customizable dashboard layouts, refresh intervals, and favorite processes
@@ -260,7 +260,7 @@ OmniMon es un monitor de sistema multiplataforma construido con Rust, Tauri y Sv
 
 - **Monitoreo en tiempo real** - CPU, memoria, disco, red y consumo energetico por proceso con refresco de 2 segundos
 - **Optimizacion con IA** - Preferir **OpenRouter** (estandar flota Capdesis); rutas desktop BYO-key opcionales no son el estandar de producto
-- **Inteligencia de red** - Captura nativa (`pcap`/eBPF/Win32), analisis de conexiones, DNS y correlacion MITRE ATT&CK
+- **Inteligencia de red** - Captura nativa (`pcap` en macOS, eBPF en Linux solo si aportas un objeto BPF, porque no se incluye ninguno; no disponible en builds de Windows, que no incluyen WinDivert), analisis de conexiones, DNS y correlacion MITRE ATT&CK
 - **Control de pestanas** - Listar, cerrar y enfocar pestanas en Chrome, Safari, Brave, Edge y Arc (Firefox solo se detecta como proceso; no admite gestion de pestanas)
 - **Seguridad y cumplimiento** - Auditoria CVE, heartbeats NIST SP 800-53, utilidades AES-256-GCM, firma Ed25519
 - **Perfiles de usuario** - Presets configurables con layouts de dashboard, intervalos de refresco y procesos favoritos

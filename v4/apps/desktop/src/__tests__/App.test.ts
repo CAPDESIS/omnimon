@@ -1,12 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { writable, derived } from "svelte/store";
+import { writable, derived, get } from "svelte/store";
 import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
-import { ipcAnalyzeContext, ipcGetWindowVisible } from "../lib/ipc";
-import { startPolling, stopPolling } from "../stores/processes";
-import { loadPreferences } from "../stores/preferences";
+import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetWindowVisible } from "../lib/ipc";
+import { startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
+import { aiProviderConfig, loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -86,6 +86,9 @@ vi.mock("../stores/processes", () => {
     focusedPid,
     grouping,
     startPolling: vi.fn(),
+    // #130: persistent metrics error banner/panel state + retry action.
+    metricsError: writable<string | null>(null),
+    fetchMetrics: vi.fn(async () => {}),
     stopPolling: vi.fn(),
     setPollingTarget: vi.fn(),
     killSelected: vi.fn(async () => []),
@@ -357,7 +360,7 @@ describe("App AI Command Bar", () => {
     ) as HTMLButtonElement;
     await fireEvent.click(settingsButton);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
 
     for (const id of ["idle-threshold", "ai-cache-ttl"]) {
@@ -384,7 +387,7 @@ describe("App AI Command Bar", () => {
     ) as HTMLButtonElement;
     await fireEvent.click(settingsButton);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
     expect(screen.getByRole("checkbox", { name: "Energy" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Network" })).toBeInTheDocument();
@@ -395,7 +398,7 @@ describe("App AI Command Bar", () => {
     const settingsButton = document.querySelector('.toolbar-actions button[title="AI Settings"]') as HTMLButtonElement;
     await fireEvent.click(settingsButton);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
   });
 
@@ -492,6 +495,88 @@ describe("App AI Command Bar", () => {
     expect(startPolling).toHaveBeenCalled();
   });
 
+  it("shows metrics error banner with retry when metricsError is set (#130)", async () => {
+    vi.mocked(fetchMetrics).mockClear();
+    metricsError.set("backend down");
+
+    render(App);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Metrics unavailable: backend down/);
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(fetchMetrics).toHaveBeenCalledTimes(1);
+    metricsError.set(null);
+  });
+
+  it("prioritizes metrics error panel over generic empty state (#130)", async () => {
+    const saved = get(processes);
+    processes.set([]);
+    metricsError.set("backend down");
+
+    render(App);
+
+    // One message only: the panel replaces the banner, it does not repeat it.
+    expect(await screen.findAllByText(/Metrics unavailable: backend down/)).toHaveLength(1);
+    expect(screen.queryByText("No processes to show")).not.toBeInTheDocument();
+    processes.set(saved);
+    metricsError.set(null);
+  });
+
+  it("warns on startup when no API key is stored, with a CTA to AI settings (#192)", async () => {
+    vi.mocked(ipcCheckApiKey).mockImplementationOnce(async () => false);
+    render(App);
+
+    expect(await screen.findByText(/No API key found|No se encontró una clave API/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "AI Provider Settings" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
+    });
+  });
+
+  it("drops the missing-key banner when switching to a provider without key (#192)", async () => {
+    const saved = get(aiProviderConfig);
+    vi.mocked(ipcCheckApiKey).mockImplementationOnce(async () => false);
+    render(App);
+    expect(await screen.findByText(/No API key found/)).toBeInTheDocument();
+
+    try {
+      aiProviderConfig.set({ ...saved, provider: "ollama" });
+      await waitFor(() => {
+        expect(screen.queryByText(/No API key found/)).not.toBeInTheDocument();
+      });
+    } finally {
+      aiProviderConfig.set(saved);
+    }
+  });
+
+  it("opens AI settings without changing the active tab (#192)", async () => {
+    render(App);
+    await waitFor(() => {
+      expect(vi.mocked(ipcCheckApiKey)).toHaveBeenCalled();
+    });
+    // Hay clave (mock true): sin banner de arranque.
+    expect(screen.queryByText(/No API key found|No se encontró una clave API/)).not.toBeInTheDocument();
+
+    const processesTab = screen.getByRole("tab", { name: /^Processes/ });
+    expect(processesTab).toHaveAttribute("aria-selected", "true");
+
+    const settingsButton = document.querySelector('.toolbar-actions button[title="AI Settings"]') as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
+    });
+
+    // La pestana activa no cambia ni al abrir...
+    expect(processesTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Profile Settings" })).toHaveAttribute("aria-selected", "false");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "AI Settings" })).not.toBeInTheDocument();
+    });
+    // ...ni al cerrar.
+    expect(processesTab).toHaveAttribute("aria-selected", "true");
+  });
+
   it("closes active ConfirmDialog when opening settings via closeAllModals", async () => {
     const { confirmAction, confirmDialogState } = await import("../lib/confirm");
     const { get } = await import("svelte/store");
@@ -508,7 +593,7 @@ describe("App AI Command Bar", () => {
     await expect(pending).resolves.toBe(false);
     expect(get(confirmDialogState).open).toBe(false);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
   });
 });

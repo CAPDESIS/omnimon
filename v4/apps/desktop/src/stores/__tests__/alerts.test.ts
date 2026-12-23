@@ -145,9 +145,17 @@ describe("alerts store", () => {
 
   it("evaluates <= operator", () => {
     addAlertRule({ metric: "cpu", operator: "<=", threshold: 5, action: "toast" });
+    // System CPU comes from stats (#166), not the process mean (90 here):
+    // 3 <= 5 fires only if stats wins.
+    const procs = [makeProc({ cpu_pct: 90 })];
+    evaluateAlerts(makeStats({ cpu_usage_pct: 3 }), procs);
+    expect(get(firedAlerts)).toHaveLength(1);
+  });
+
+  it("falls back to the process mean while stats reports 0% CPU (#166)", () => {
+    addAlertRule({ metric: "cpu", operator: "<=", threshold: 5, action: "toast" });
     const procs = [makeProc({ cpu_pct: 3 })];
-    // System-wide CPU avg = 3
-    evaluateAlerts(makeStats(), procs);
+    evaluateAlerts(makeStats({ cpu_usage_pct: 0 }), procs);
     expect(get(firedAlerts)).toHaveLength(1);
   });
 

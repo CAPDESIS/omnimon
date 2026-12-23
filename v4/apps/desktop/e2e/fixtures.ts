@@ -260,6 +260,7 @@ const MOCK_NETWORK_DATA: NetworkData = {
   net_tx_bytes_per_sec: 524_288,
   capture_backend: "mock-capture",
   dpi_active: true,
+  privileged_path_available: true,
 };
 
 const INITIAL_STORE = {

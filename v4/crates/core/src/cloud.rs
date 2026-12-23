@@ -138,6 +138,39 @@ pub fn validate_key_format(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One bounded retry for cloud requests (#165 H2), mirroring the AI
+/// layer's policy: transient transport errors (timeout/connect) and
+/// retryable statuses (5xx, 429, 408) get a second attempt after 500ms.
+/// The final response (even an error status) is returned to the caller,
+/// which keeps its existing status/error mapping.
+async fn send_cloud_with_retry<F>(build_request: F) -> Result<reqwest::Response, reqwest::Error>
+where
+    F: Fn() -> reqwest::RequestBuilder,
+{
+    const MAX_ATTEMPTS: u32 = 2;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match build_request().send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let retryable = status.is_server_error()
+                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status == reqwest::StatusCode::REQUEST_TIMEOUT;
+                if !retryable || attempt == MAX_ATTEMPTS {
+                    return Ok(resp);
+                }
+            }
+            Err(e) => {
+                let retryable = e.is_timeout() || e.is_connect();
+                if !retryable || attempt == MAX_ATTEMPTS {
+                    return Err(e);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    unreachable!("retry loop always returns on its last attempt")
+}
+
 /// Validate the CrabNebula API key by making a lightweight authenticated request.
 ///
 /// Returns a [`CloudValidation`] result. On network failure or API errors,
@@ -156,12 +189,13 @@ pub async fn validate_cloud_key(key: &str) -> CloudValidation {
     };
 
     let url = format!("{}/account", cloud_api_base());
-    let response = match client
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", key.trim()))
-        .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
-        .send()
-        .await
+    let response = match send_cloud_with_retry(|| {
+        client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", key.trim()))
+            .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
+    })
+    .await
     {
         Ok(r) => r,
         Err(e) => {
@@ -215,6 +249,12 @@ pub async fn validate_stored_cloud_key() -> CloudValidation {
 // ---------------------------------------------------------------------------
 
 const SYNC_TIMEOUT_SECS: u64 = 30;
+
+/// Total upload attempts for retryable failures (#241): 1 initial try + 2 retries.
+const SYNC_MAX_ATTEMPTS: usize = 3;
+
+/// Base backoff between upload attempts; doubles on each retry (250ms, 500ms).
+const SYNC_RETRY_BASE_MS: u64 = 250;
 
 /// Result of a successful cloud sync upload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,6 +328,11 @@ fn payload_sha256(encrypted: &crate::crypto::EncryptedPayload) -> String {
 }
 
 /// Encrypt `payload` with a key HKDF-derived from the cloud API key.
+///
+/// Honest-scope note (#241): the same API key travels as the `Bearer`
+/// credential, so the server can derive the identical key and decrypt the
+/// payload. The encryption only protects against third-party observers of
+/// the ciphertext; it is **not** confidentiality against CrabNebula itself.
 pub fn encrypt_sync_payload(
     key: &str,
     payload: &serde_json::Value,
@@ -319,39 +364,60 @@ pub async fn sync_payload_to_cloud(
         .map_err(|e| format!("http client: {e}"))?;
 
     let url = format!("{}/sync", cloud_api_base());
-    let response = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {key}"))
-        .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
-        .json(&serde_json::json!({
-            "algorithm": encrypted.algorithm,
-            "nonce_b64": encrypted.nonce_b64,
-            "ciphertext_b64": encrypted.ciphertext_b64,
-            "sha256": sha256,
-        }))
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                "request timed out".to_string()
-            } else if e.is_connect() {
-                "could not connect to CrabNebula API".to_string()
-            } else {
-                format!("network error: {e}")
-            }
-        })?;
+    let body = serde_json::json!({
+        "algorithm": encrypted.algorithm,
+        "nonce_b64": encrypted.nonce_b64,
+        "ciphertext_b64": encrypted.ciphertext_b64,
+        "sha256": sha256,
+    });
 
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err("invalid or expired API key".to_string());
+    // Bounded retry (#241): network failures and 5xx responses are retried
+    // up to SYNC_MAX_ATTEMPTS total tries with exponential backoff. Auth
+    // failures (401/403) and other 4xx are terminal and never retried.
+    let mut last_error: Option<String> = None;
+    for attempt in 1..=SYNC_MAX_ATTEMPTS {
+        if attempt > 1 {
+            let backoff_ms = SYNC_RETRY_BASE_MS << (attempt - 2);
+            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+        }
+        let response = match client
+            .post(&url)
+            .header("Authorization", format!("Bearer {key}"))
+            .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_error = Some(if e.is_timeout() {
+                    "request timed out".to_string()
+                } else if e.is_connect() {
+                    "could not connect to CrabNebula API".to_string()
+                } else {
+                    format!("network error: {e}")
+                });
+                continue;
+            }
+        };
+
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err("invalid or expired API key".to_string());
+        }
+        if status.is_server_error() && attempt < SYNC_MAX_ATTEMPTS {
+            last_error = Some(format!("API returned status {status}"));
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("API returned status {status}"));
+        }
+        return Ok(CloudSyncResult {
+            uploaded_bytes,
+            sha256,
+        });
     }
-    if !status.is_success() {
-        return Err(format!("API returned status {status}"));
-    }
-    Ok(CloudSyncResult {
-        uploaded_bytes,
-        sha256,
-    })
+    Err(last_error.unwrap_or_else(|| "cloud sync failed".to_string()))
 }
 
 /// Sync using the key stored via [`save_cloud_key`]. Without a stored key this
@@ -600,6 +666,34 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    async fn validate_cloud_key_retries_transient_server_error() {
+        let _cn_api_env_guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        // FIFO sequencing verified against the retry: first request sees
+        // the transient 500, the retry sees 200.
+        let _transient = server
+            .mock("GET", "/account")
+            .with_status(500)
+            .with_body("internal error")
+            .expect(1)
+            .create_async()
+            .await;
+        let _ok = server
+            .mock("GET", "/account")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"plan":"premium","organization":"Acme"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let result = validate_cloud_key("sk-test-key-1234567890").await;
+        std::env::remove_var("OMNIMON_CN_API_BASE");
+        assert!(result.valid, "transient 500 must be retried: {result:?}");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn validate_cloud_key_accepts_mocked_premium_account() {
         let _cn_api_env_guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut server = mockito::Server::new_async().await;
@@ -801,6 +895,81 @@ mod tests {
         .unwrap_err();
         std::env::remove_var("OMNIMON_CN_API_BASE");
         assert!(err.contains("invalid or expired"));
+    }
+
+    /// Minimal per-connection HTTP server for retry tests: responds with
+    /// the given status sequence (one status per request) and closes the
+    /// connection so reqwest opens a fresh one per attempt.
+    async fn spawn_status_sequence_server(
+        statuses: Vec<u16>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_loop = hits.clone();
+        tokio::spawn(async move {
+            let mut seq = statuses.into_iter();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let status = seq.next().unwrap_or(200);
+                hits_loop.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let _ = socket.read(&mut buf).await;
+                    let reason = match status {
+                        200 => "OK",
+                        500 => "Internal Server Error",
+                        _ => "Status",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), hits)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn sync_retries_server_errors_then_succeeds() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, hits) = spawn_status_sequence_server(vec![500, 500, 200]).await;
+        std::env::set_var("OMNIMON_CN_API_BASE", &base);
+        let result = sync_payload_to_cloud(
+            "cn_live_retry_ok",
+            &serde_json::json!({"kind": "telemetry_snapshot"}),
+        )
+        .await;
+        std::env::remove_var("OMNIMON_CN_API_BASE");
+        assert!(
+            result.is_ok(),
+            "expected success after retries, got {result:?}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn sync_gives_up_after_bounded_attempts_on_persistent_server_error() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, hits) = spawn_status_sequence_server(vec![500, 500, 500, 500]).await;
+        std::env::set_var("OMNIMON_CN_API_BASE", &base);
+        let err = sync_payload_to_cloud(
+            "cn_live_retry_fail",
+            &serde_json::json!({"kind": "telemetry_snapshot"}),
+        )
+        .await
+        .unwrap_err();
+        std::env::remove_var("OMNIMON_CN_API_BASE");
+        assert!(err.contains("API returned status 500"), "{err}");
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            SYNC_MAX_ATTEMPTS
+        );
     }
 
     #[tokio::test]

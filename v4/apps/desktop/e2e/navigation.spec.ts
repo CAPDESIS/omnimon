@@ -18,8 +18,10 @@ test.describe("navegacion principal", () => {
     await expect(page.getByRole("region", { name: /AI Chat/i })).toBeVisible();
 
     await openTopTab(page, /Settings/i);
-    await expect(page.getByText(/OmniMon Settings/i)).toBeVisible();
-    await expect(page.getByRole("button", { name: /AI Provider Settings/i })).toBeVisible();
+    // Scoped to the pane: the missing-key banner has a button with the same name.
+    const settingsPane = page.locator(".settings-pane-content");
+    await expect(settingsPane.getByRole("heading", { name: /Profile Settings/i })).toBeVisible();
+    await expect(settingsPane.getByRole("button", { name: /AI Provider Settings/i })).toBeVisible();
 
     await page.getByRole("button", { name: /Security/i }).click();
     const securityDialog = page.getByRole("dialog", { name: /Security Report/i });

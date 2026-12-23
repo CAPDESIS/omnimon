@@ -96,7 +96,7 @@ describe("SystemDashboard", () => {
     mockStats.set(makeStats({ ram_total_gb: 32, ram_used_pct: 65 }));
     mockProcesses.set([makeProc()]);
     render(SystemDashboard);
-    expect(screen.getByText("65%")).toBeInTheDocument();
+    expect(screen.getByText("65.0%")).toBeInTheDocument();
     expect(screen.getByText("/ 32 GB")).toBeInTheDocument();
   });
 

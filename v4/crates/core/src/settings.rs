@@ -263,6 +263,15 @@ fn clamp_idle_threshold(value: f64) -> f64 {
     value.clamp(MIN_IDLE_THRESHOLD, MAX_IDLE_THRESHOLD)
 }
 
+/// IPC-facing idle threshold (#134): `None` falls back to the default and
+/// any value is clamped through `clamp_idle_threshold`, so NaN/Infinity
+/// can never silently invert the idle classification in `get_metrics`
+/// (NaN comparisons are always false) and finite out-of-range values land
+/// on the same [MIN, MAX] bounds the settings sanitizer enforces.
+pub fn validated_idle_threshold(value: Option<f64>) -> f64 {
+    clamp_idle_threshold(value.unwrap_or(DEFAULT_IDLE_THRESHOLD))
+}
+
 fn clamp_poll_interval_ms(value: u64) -> u64 {
     value.clamp(MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS)
 }
@@ -307,6 +316,27 @@ fn normalize_ai_profile(profile: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn validated_idle_threshold_clamps_and_defaults() {
+        assert_eq!(validated_idle_threshold(None), DEFAULT_IDLE_THRESHOLD);
+        assert_eq!(
+            validated_idle_threshold(Some(f64::NAN)),
+            DEFAULT_IDLE_THRESHOLD
+        );
+        assert_eq!(
+            validated_idle_threshold(Some(f64::INFINITY)),
+            DEFAULT_IDLE_THRESHOLD
+        );
+        assert_eq!(
+            validated_idle_threshold(Some(f64::NEG_INFINITY)),
+            DEFAULT_IDLE_THRESHOLD
+        );
+        assert_eq!(validated_idle_threshold(Some(-5.0)), MIN_IDLE_THRESHOLD);
+        assert_eq!(validated_idle_threshold(Some(0.0)), MIN_IDLE_THRESHOLD);
+        assert_eq!(validated_idle_threshold(Some(99.0)), MAX_IDLE_THRESHOLD);
+        assert_eq!(validated_idle_threshold(Some(0.5)), 0.5);
+    }
     use super::*;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
