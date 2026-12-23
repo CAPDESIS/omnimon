@@ -154,6 +154,19 @@ class WorkflowGraphTests(unittest.TestCase):
             for step in job.get("steps", []):
                 self.assertNotIn("continue-on-error", step, f"{job_name}: {step.get('name')}")
 
+    def test_local_guard_suites_run_in_release_pipeline_contract(self) -> None:
+        job = self.jobs["release-pipeline-contract"]
+        runs = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+        for command in (
+            "bash scripts/test-demo-mode.sh",
+            "python3 scripts/test_cve_report.py",
+            "python3 scripts/check-e2e-ci.py",
+        ):
+            self.assertIn(command, runs)
+        self.assertNotIn("continue-on-error", job)
+        for step in job.get("steps", []):
+            self.assertNotIn("continue-on-error", step, str(step.get("name")))
+
     def test_release_matrix_has_no_experimental_legs(self) -> None:
         matrix = self.jobs["release"]["strategy"]["matrix"]["include"]
         self.assertEqual({leg["platform"] for leg in matrix}, {"linux", "macos-universal", "windows"})
