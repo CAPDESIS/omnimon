@@ -13,6 +13,10 @@ import type {
   PluginDescriptor,
   PluginMetric,
   ToolResult,
+  AutomationRule,
+  ZombieCandidate,
+  ZombieKillerConfig,
+  CloudSyncResult,
 } from "./types";
 
 async function loggedInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -557,6 +561,172 @@ export async function ipcGetNetworkData(): Promise<NetworkData> {
     capture_backend: d.capture_backend as string,
     dpi_active: d.dpi_active as boolean,
   };
+}
+
+// --- Automations (#133: centralized from direct component invokes) ---
+
+function validateAutomationRule(raw: unknown, field: string): AutomationRule {
+  assertObject(field, raw);
+  const r = raw as Record<string, unknown>;
+  assertString(`${field}.id`, r.id);
+  assertString(`${field}.process_pattern`, r.process_pattern);
+  assertString(`${field}.metric`, r.metric);
+  assertFiniteNumber(`${field}.threshold`, r.threshold);
+  assertFiniteNumber(`${field}.duration_secs`, r.duration_secs);
+  assertString(`${field}.action`, r.action);
+  return raw as unknown as AutomationRule;
+}
+
+export async function ipcGetAutomationRules(): Promise<AutomationRule[]> {
+  const data: unknown = await loggedInvoke("get_automation_rules");
+  if (!Array.isArray(data)) {
+    throw new IPCValidationError("get_automation_rules result", data, "Expected array");
+  }
+  return data.map((raw, index) => validateAutomationRule(raw, `get_automation_rules[${index}]`));
+}
+
+export async function ipcAddAutomationRule(rule: AutomationRule): Promise<void> {
+  validateAutomationRule(rule, "add_automation_rule args.rule");
+  await loggedInvoke("add_automation_rule", { rule });
+}
+
+export async function ipcRemoveAutomationRule(id: string): Promise<void> {
+  assertString("remove_automation_rule args.id", id);
+  if (id.trim() === "") {
+    throw new IPCValidationError("remove_automation_rule args.id", id, "Expected non-empty rule id");
+  }
+  await loggedInvoke("remove_automation_rule", { id });
+}
+
+// --- Cloud sync (#133) ---
+
+export async function ipcHasCloudKey(): Promise<boolean> {
+  const result: unknown = await loggedInvoke("has_cloud_key");
+  assertBoolean("has_cloud_key result", result);
+  return result;
+}
+
+export async function ipcSaveCloudKey(key: string): Promise<void> {
+  assertString("save_cloud_key args.key", key);
+  await loggedInvoke("save_cloud_key", { key });
+}
+
+export async function ipcSyncCloud(): Promise<CloudSyncResult> {
+  const result: unknown = await loggedInvoke("sync_cloud");
+  assertObject("sync_cloud result", result);
+  const r = result as Record<string, unknown>;
+  assertFiniteNumber("sync_cloud result.uploaded_bytes", r.uploaded_bytes);
+  if ((r.uploaded_bytes as number) < 0) {
+    throw new IPCValidationError("sync_cloud result.uploaded_bytes", r.uploaded_bytes, "Expected non-negative uploaded_bytes");
+  }
+  assertString("sync_cloud result.sha256", r.sha256);
+  if ((r.sha256 as string).length !== 64) {
+    throw new IPCValidationError("sync_cloud result.sha256", r.sha256, "Expected 64-char hex sha256");
+  }
+  return result as unknown as CloudSyncResult;
+}
+
+// --- AI daily usage (#133) ---
+
+export async function ipcGetAiDailyUsage(): Promise<[number, number]> {
+  const data: unknown = await loggedInvoke("get_ai_daily_usage");
+  if (!Array.isArray(data) || data.length !== 2) {
+    throw new IPCValidationError("get_ai_daily_usage result", data, "Expected [used, limit] pair");
+  }
+  assertFiniteNumber("get_ai_daily_usage result[0]", data[0]);
+  assertFiniteNumber("get_ai_daily_usage result[1]", data[1]);
+  return [data[0] as number, data[1] as number];
+}
+
+// --- Zombie killer (#133) ---
+
+const ZOMBIE_REASONS: readonly string[] = ["cpu_sustained", "ram_sustained", "cpu_and_ram_sustained"];
+
+function validateZombieCandidate(raw: unknown, field: string): ZombieCandidate {
+  assertObject(field, raw);
+  const r = raw as Record<string, unknown>;
+  assertIntegerInRange(`${field}.pid`, r.pid, 0, 0xffffffff);
+  assertString(`${field}.name`, r.name);
+  assertString(`${field}.execName`, r.execName);
+  if (r.exePath !== null) assertString(`${field}.exePath`, r.exePath);
+  assertFiniteNumber(`${field}.cpuPct`, r.cpuPct);
+  assertFiniteNumber(`${field}.memoryBytes`, r.memoryBytes);
+  assertFiniteNumber(`${field}.ageSecs`, r.ageSecs);
+  assertString(`${field}.reason`, r.reason);
+  if (!ZOMBIE_REASONS.includes(r.reason as string)) {
+    throw new IPCValidationError(`${field}.reason`, r.reason, "Expected a known zombie reason");
+  }
+  assertIntegerInRange(`${field}.startTime`, r.startTime, 0, Number.MAX_SAFE_INTEGER);
+  return raw as unknown as ZombieCandidate;
+}
+
+function validateZombieKillerConfig(raw: unknown, field: string): ZombieKillerConfig {
+  assertObject(field, raw);
+  const r = raw as Record<string, unknown>;
+  assertBoolean(`${field}.enabled`, r.enabled);
+  assertFiniteNumber(`${field}.cpuThresholdPct`, r.cpuThresholdPct);
+  assertFiniteNumber(`${field}.ramThresholdBytes`, r.ramThresholdBytes);
+  assertFiniteNumber(`${field}.minUptimeSecs`, r.minUptimeSecs);
+  assertFiniteNumber(`${field}.sustainedSecs`, r.sustainedSecs);
+  assertBoolean(`${field}.autoKill`, r.autoKill);
+  if (!Array.isArray(r.neverKill) || !r.neverKill.every((v) => typeof v === "string")) {
+    throw new IPCValidationError(`${field}.neverKill`, r.neverKill, "Expected string array");
+  }
+  return raw as unknown as ZombieKillerConfig;
+}
+
+export async function ipcGetZombieKillerConfig(): Promise<ZombieKillerConfig> {
+  const data: unknown = await loggedInvoke("get_zombie_killer_config");
+  return validateZombieKillerConfig(data, "get_zombie_killer_config result");
+}
+
+export async function ipcSetZombieKillerConfig(config: ZombieKillerConfig): Promise<void> {
+  validateZombieKillerConfig(config, "set_zombie_killer_config args.config");
+  await loggedInvoke("set_zombie_killer_config", { config });
+}
+
+export async function ipcListZombieCandidates(): Promise<ZombieCandidate[]> {
+  const data: unknown = await loggedInvoke("list_zombie_candidates");
+  if (!Array.isArray(data)) {
+    throw new IPCValidationError("list_zombie_candidates result", data, "Expected array");
+  }
+  return data.map((raw, index) => validateZombieCandidate(raw, `list_zombie_candidates[${index}]`));
+}
+
+export async function ipcKillZombie(pid: number, startTime: number): Promise<void> {
+  assertIntegerInRange("kill_zombie args.pid", pid, 1, 0xffffffff);
+  assertIntegerInRange("kill_zombie args.startTime", startTime, 1, Number.MAX_SAFE_INTEGER);
+  const result: unknown = await loggedInvoke("kill_zombie", { pid, startTime });
+  assertObject("kill_zombie result", result);
+}
+
+/**
+ * Kills only the confirmed (pid, startTime) pairs (#297). A startTime of 0 is
+ * let through on purpose: the backend skips that target and still handles the rest.
+ */
+export async function ipcKillAllZombies(
+  targets: KillTarget[],
+): Promise<Array<{ pid: number; killed?: boolean }> | null> {
+  if (!Array.isArray(targets)) {
+    throw new IPCValidationError("kill_all_zombies args.targets", targets, "Expected array of kill targets");
+  }
+  for (const [index, target] of targets.entries()) {
+    assertObject(`kill_all_zombies args.targets[${index}]`, target);
+    assertIntegerInRange(`kill_all_zombies args.targets[${index}].pid`, target.pid, 0, 0xffffffff);
+    assertIntegerInRange(`kill_all_zombies args.targets[${index}].startTime`, target.startTime, 0, Number.MAX_SAFE_INTEGER);
+  }
+  const data: unknown = await loggedInvoke("kill_all_zombies", { targets });
+  if (data === null) return null;
+  if (!Array.isArray(data)) {
+    throw new IPCValidationError("kill_all_zombies result", data, "Expected array or null");
+  }
+  for (const [index, raw] of data.entries()) {
+    assertObject(`kill_all_zombies[${index}]`, raw);
+    const r = raw as Record<string, unknown>;
+    assertIntegerInRange(`kill_all_zombies[${index}].pid`, r.pid, 0, 0xffffffff);
+    if (r.killed !== undefined) assertBoolean(`kill_all_zombies[${index}].killed`, r.killed);
+  }
+  return data as Array<{ pid: number; killed?: boolean }>;
 }
 
 export async function ipcSetNetworkAlertRules(rules: NetworkAlertRule[]): Promise<number> {

@@ -9,8 +9,8 @@
 
   import { slide } from "svelte/transition";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { invoke } from "@tauri-apps/api/core";
-  import { ipcAiChat, ipcGetBrowserTabs, ipcCloseBrowserTab, ipcKillProcess, ipcKillProcesses } from "../lib/ipc";
+  import { ipcAddAutomationRule, ipcAiChat, ipcGetBrowserTabs, ipcCloseBrowserTab, ipcKillProcess, ipcKillProcesses, ipcRemoveAutomationRule } from "../lib/ipc";
+  import type { AutomationRule } from "../lib/types";
   import { aiProviderConfig, aiCacheTtlMinutes, userMode } from "../stores/preferences";
   import { processes } from "../stores/processes";
   import { inspectProcessRequest, askAiRequest } from "../stores/uiActions";
@@ -650,7 +650,10 @@
         result.success = false;
       } else {
         try {
-          await invoke("add_automation_rule", { rule });
+          // AI payload may omit id/threshold/duration_secs; the wrapper
+          // validates the full backend shape and its rejection is handled
+          // by the same catch as today's backend deserialize error.
+          await ipcAddAutomationRule(rule as AutomationRule);
           result.details = t("aiChat.addRuleOk", { pattern: rule.process_pattern });
           result.success = true;
         } catch (e) {
@@ -665,7 +668,7 @@
         result.success = false;
       } else {
         try {
-          await invoke("remove_automation_rule", { id });
+          await ipcRemoveAutomationRule(id);
           result.details = t("aiChat.removeRuleOk");
           result.success = true;
         } catch (e) {

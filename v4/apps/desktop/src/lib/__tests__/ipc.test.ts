@@ -20,6 +20,18 @@ import {
   ipcInstallPlugin,
   ipcSetPluginEnabled,
   ipcRemovePlugin,
+  ipcGetAutomationRules,
+  ipcAddAutomationRule,
+  ipcRemoveAutomationRule,
+  ipcHasCloudKey,
+  ipcSaveCloudKey,
+  ipcSyncCloud,
+  ipcGetAiDailyUsage,
+  ipcGetZombieKillerConfig,
+  ipcSetZombieKillerConfig,
+  ipcListZombieCandidates,
+  ipcKillZombie,
+  ipcKillAllZombies,
   IPCValidationError,
 } from "../ipc";
 
@@ -669,6 +681,133 @@ describe("other IPC helpers", () => {
 
     mockInvoke.mockResolvedValue(validPlugin({ enabled: "yes" }));
     await expect(ipcInstallPlugin("test.lua", "local")).rejects.toThrow(IPCValidationError);
+  });
+});
+
+describe("centralized wrappers (#133)", () => {
+  const validRule = {
+    id: "r1",
+    process_pattern: "chrome",
+    metric: "cpu",
+    threshold: 90,
+    duration_secs: 60,
+    action: "alert",
+  };
+  const validCandidate = {
+    pid: 4242,
+    name: "chrome",
+    execName: "chrome",
+    exePath: null,
+    cpuPct: 99.5,
+    memoryBytes: 123456,
+    ageSecs: 86400,
+    reason: "cpu_sustained",
+    startTime: 1700000000,
+  };
+  const validZombieConfig = {
+    enabled: true,
+    cpuThresholdPct: 95,
+    ramThresholdBytes: 0,
+    minUptimeSecs: 3600,
+    sustainedSecs: 300,
+    autoKill: false,
+    neverKill: ["kernel_task"],
+  };
+
+  it("validates automation rules payloads and args", async () => {
+    mockInvoke.mockResolvedValue([validRule]);
+    await expect(ipcGetAutomationRules()).resolves.toEqual([validRule]);
+
+    mockInvoke.mockResolvedValue([{ ...validRule, threshold: "high" }]);
+    await expect(ipcGetAutomationRules()).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockClear();
+    await ipcAddAutomationRule(validRule);
+    expect(mockInvoke).toHaveBeenCalledWith("add_automation_rule", { rule: validRule });
+
+    await expect(
+      ipcAddAutomationRule({ ...validRule, threshold: Number.NaN }),
+    ).rejects.toThrow(IPCValidationError);
+
+    await expect(ipcRemoveAutomationRule("  ")).rejects.toThrow(IPCValidationError);
+    await ipcRemoveAutomationRule("r1");
+    expect(mockInvoke).toHaveBeenCalledWith("remove_automation_rule", { id: "r1" });
+  });
+
+  it("validates cloud key and sync payloads", async () => {
+    mockInvoke.mockResolvedValue(true);
+    await expect(ipcHasCloudKey()).resolves.toBe(true);
+
+    mockInvoke.mockResolvedValue("yes");
+    await expect(ipcHasCloudKey()).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockResolvedValue(undefined);
+    await ipcSaveCloudKey("cn_live_test");
+    expect(mockInvoke).toHaveBeenCalledWith("save_cloud_key", { key: "cn_live_test" });
+    await expect(ipcSaveCloudKey(42 as unknown as string)).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockResolvedValue({ uploaded_bytes: 321, sha256: "a".repeat(64) });
+    await expect(ipcSyncCloud()).resolves.toEqual({ uploaded_bytes: 321, sha256: "a".repeat(64) });
+
+    mockInvoke.mockResolvedValue({ uploaded_bytes: 321, sha256: "short" });
+    await expect(ipcSyncCloud()).rejects.toThrow(IPCValidationError);
+  });
+
+  it("validates AI daily usage tuple", async () => {
+    mockInvoke.mockResolvedValue([7, 100]);
+    await expect(ipcGetAiDailyUsage()).resolves.toEqual([7, 100]);
+
+    mockInvoke.mockResolvedValue([7]);
+    await expect(ipcGetAiDailyUsage()).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockResolvedValue([7, "many"]);
+    await expect(ipcGetAiDailyUsage()).rejects.toThrow(IPCValidationError);
+  });
+
+  it("validates zombie config, candidates and kill args", async () => {
+    mockInvoke.mockResolvedValue(validZombieConfig);
+    await expect(ipcGetZombieKillerConfig()).resolves.toEqual(validZombieConfig);
+
+    mockInvoke.mockResolvedValue({ ...validZombieConfig, neverKill: [42] });
+    await expect(ipcGetZombieKillerConfig()).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockResolvedValue(undefined);
+    await ipcSetZombieKillerConfig(validZombieConfig);
+    expect(mockInvoke).toHaveBeenCalledWith("set_zombie_killer_config", { config: validZombieConfig });
+    await expect(
+      ipcSetZombieKillerConfig({ ...validZombieConfig, enabled: "yes" as unknown as boolean }),
+    ).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockResolvedValue([validCandidate]);
+    await expect(ipcListZombieCandidates()).resolves.toEqual([validCandidate]);
+
+    mockInvoke.mockResolvedValue([{ ...validCandidate, reason: "mystery" }]);
+    await expect(ipcListZombieCandidates()).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockResolvedValue({ pid: 4242, process_name: "chrome", killed: true });
+    await ipcKillZombie(4242, 1700000000);
+    expect(mockInvoke).toHaveBeenCalledWith("kill_zombie", { pid: 4242, startTime: 1700000000 });
+
+    mockInvoke.mockClear();
+    await expect(ipcKillZombie(4242, 0)).rejects.toThrow(IPCValidationError);
+    await expect(ipcKillZombie(0, 1700000000)).rejects.toThrow(IPCValidationError);
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    const targets = [{ pid: 1, startTime: 1700000000 }];
+    mockInvoke.mockResolvedValue([{ pid: 1, process_name: "a", killed: true }]);
+    await expect(ipcKillAllZombies(targets)).resolves.toEqual([{ pid: 1, process_name: "a", killed: true }]);
+    // The confirmed set must reach the backend: without it the command is rejected.
+    expect(mockInvoke).toHaveBeenLastCalledWith("kill_all_zombies", { targets });
+    mockInvoke.mockResolvedValue(null);
+    await expect(ipcKillAllZombies(targets)).resolves.toBeNull();
+    mockInvoke.mockResolvedValue([{ pid: "x" }]);
+    await expect(ipcKillAllZombies(targets)).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockClear();
+    await expect(
+      ipcKillAllZombies([{ pid: 1, startTime: undefined as unknown as number }]),
+    ).rejects.toThrow(IPCValidationError);
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 });
 
