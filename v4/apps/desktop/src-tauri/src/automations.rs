@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
 use crate::{read_ui_locale, UiLocale};
@@ -1121,22 +1120,18 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                 return;
             }
             let locale = read_ui_locale(app);
-            if let Err(e) = app
-                .notification()
-                .builder()
-                .title(notification_title(locale, is_kill))
-                .body(notification_body(
+            crate::show_os_notification(
+                app,
+                notification_title(locale, is_kill),
+                &notification_body(
                     locale,
                     is_kill,
                     proc_name,
                     pid,
                     rule.threshold,
                     &rule.metric,
-                ))
-                .show()
-            {
-                eprintln!("[automations] notification show failed: {e}");
-            }
+                ),
+            );
         },
         |rule, proc_name, pid, err| {
             tracing::error!(
@@ -1161,15 +1156,11 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
             );
             if crate::os_notification_allowed(crate::read_notification_level(app), true) {
                 let locale = read_ui_locale(app);
-                if let Err(e) = app
-                    .notification()
-                    .builder()
-                    .title(notification_title(locale, false))
-                    .body(kill_failed_notification_body(locale, proc_name, pid, err))
-                    .show()
-                {
-                    eprintln!("[automations] notification show failed: {e}");
-                }
+                crate::show_os_notification(
+                    app,
+                    notification_title(locale, false),
+                    &kill_failed_notification_body(locale, proc_name, pid, err),
+                );
             }
         },
     );

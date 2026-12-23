@@ -154,6 +154,7 @@
     "dynamicRuleTriggered": "{process} (PID {pid}) disparó la regla \"{rule}\"",
     "currentValue": "actual: {value}",
     "networkToastTitle": "Red: {rule}",
+    "osNotificationFailed": "La notificación del sistema no pudo mostrarse",
     "browserHelperProcess": "proceso auxiliar del navegador",
     "webContentProcess": "proceso de contenido web"
   },

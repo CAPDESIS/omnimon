@@ -21,6 +21,7 @@ use tauri::{
     AppHandle, Emitter, Manager,
 };
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
 const MAX_AI_RULES_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -122,6 +123,14 @@ fn notification_level_from_contents(contents: Option<&str>) -> NotificationLevel
 
 fn read_notification_level(app: &AppHandle) -> NotificationLevel {
     notification_level_from_contents(read_saved_preferences(app).as_deref())
+}
+
+/// Payload emitted to the frontend when the user activates an OS
+/// notification (click/tap or an action button). The desktop plugin
+/// exposes no per-notification payload to the builder, so this is limited
+/// to the performed action identifier (`tap` for a body click) (#190).
+fn notification_activation_payload(action_id: &str) -> serde_json::Value {
+    serde_json::json!({ "actionId": action_id })
 }
 
 /// Consent gate for cloud sync (#241): only an explicit JSON `true` in the
@@ -1388,6 +1397,19 @@ fn should_toggle_on_shortcut_state(state: tauri_plugin_global_shortcut::Shortcut
     matches!(state, tauri_plugin_global_shortcut::ShortcutState::Pressed)
 }
 
+/// Show an OS notification. On failure (e.g. the OS denies display), keep
+/// the stderr trace and surface the failure to the frontend via
+/// `os-notification-failed` so it is visible in-app instead of silent (#190).
+fn show_os_notification(app: &tauri::AppHandle, title: &str, body: &str) {
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("[notifications] show failed for {title:?}: {e}");
+        let _ = app.emit(
+            "os-notification-failed",
+            serde_json::json!({ "title": title, "error": e.to_string() }),
+        );
+    }
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -1444,6 +1466,21 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            // Notification activations (#190): a click/action brings the
+            // main window forward and notifies the frontend. Registered in
+            // setup, before any notification can be shown.
+            {
+                let handle = app.handle().clone();
+                if let Err(e) = app.notification().on_action(move |performed| {
+                    show_main_window(&handle);
+                    let _ = handle.emit(
+                        "notification-activated",
+                        notification_activation_payload(performed.action_id()),
+                    );
+                }) {
+                    eprintln!("[notifications] failed to register action listener: {e}");
+                }
+            }
             let locale = read_ui_locale(app.handle());
             // --- macOS Application Menu Bar ---
             let about_metadata = AboutMetadata {
@@ -1528,9 +1565,11 @@ pub fn run() {
                             // Emit to frontend for UI handling
                             let _ = app_for_alerts.emit("security-alert", alert);
 
-                            // TODO: Add notification actions when user clicks
-                            // tauri-plugin-notification supports actions on Windows/macOS
-                            // but requires frontend to handle the response via event listeners
+                            // Clicks on OS notifications are handled by the
+                            // global listener registered in setup (#190). The
+                            // desktop plugin exposes no per-notification
+                            // payload, so alerts cannot be routed to a
+                            // specific element from here yet.
                         }
 
                         for alert in network_alerts {
@@ -1541,9 +1580,8 @@ pub fn run() {
                             // Emit to frontend for UI handling
                             let _ = app_for_alerts.emit("network-alert", alert);
 
-                            // TODO: Add notification actions when user clicks
-                            // Example: Show "Terminate Process" and "Ignore" buttons
-                            // The frontend should register event listeners for these actions
+                            // Same global click listener note as above (#190):
+                            // window-to-front only, no per-alert routing.
                         }
                     }
                 });
@@ -1856,6 +1894,18 @@ mod tests {
         assert!(!os_notification_allowed(NotificationLevel::Critical, false));
         assert!(os_notification_allowed(NotificationLevel::All, true));
         assert!(os_notification_allowed(NotificationLevel::All, false));
+    }
+
+    #[test]
+    fn notification_activation_payload_carries_the_action_id() {
+        assert_eq!(
+            notification_activation_payload("tap"),
+            serde_json::json!({ "actionId": "tap" })
+        );
+        assert_eq!(
+            notification_activation_payload("terminate"),
+            serde_json::json!({ "actionId": "terminate" })
+        );
     }
 
     #[test]

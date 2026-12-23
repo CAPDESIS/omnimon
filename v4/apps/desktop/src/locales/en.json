@@ -154,6 +154,7 @@
     "dynamicRuleTriggered": "{process} (PID {pid}) triggered rule \"{rule}\"",
     "currentValue": "current: {value}",
     "networkToastTitle": "Network: {rule}",
+    "osNotificationFailed": "System notification failed to display",
     "browserHelperProcess": "browser helper process",
     "webContentProcess": "web content process"
   },

@@ -417,7 +417,19 @@ export async function initSecurityAlertListener(): Promise<() => void> {
       }
     });
 
-    unlisteners.push(securityUnlisten, networkUnlisten);
+    // Backend OS notifications that failed to display (e.g. system-level
+    // denial): surface them in-app instead of losing them to stderr (#190).
+    const osFailureUnlisten = await listen<{ title: string; error: string }>(
+      "os-notification-failed",
+      (event) => {
+        toast.warning(
+          t("alerts.osNotificationFailed"),
+          `${event.payload.title}: ${event.payload.error}`,
+        );
+      },
+    );
+
+    unlisteners.push(securityUnlisten, networkUnlisten, osFailureUnlisten);
     logger.debug("[DynamicAlerts] Initialized Tauri security-alert listener");
     return () => {
       for (const unlisten of unlisteners) {

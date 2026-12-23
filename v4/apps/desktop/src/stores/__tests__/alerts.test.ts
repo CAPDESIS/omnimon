@@ -319,11 +319,14 @@ describe("alerts store", () => {
   it("initializes security and network listeners and trims history", async () => {
     const unlistenSecurity = vi.fn();
     const unlistenNetwork = vi.fn();
+    const unlistenOsFailure = vi.fn();
     const handlers: Record<string, (event: { payload: any }) => void> = {};
 
     mockListen.mockImplementation(async (eventName, cb) => {
       handlers[eventName] = cb as (event: { payload: any }) => void;
-      return eventName === "security-alert" ? unlistenSecurity : unlistenNetwork;
+      if (eventName === "security-alert") return unlistenSecurity;
+      if (eventName === "os-notification-failed") return unlistenOsFailure;
+      return unlistenNetwork;
     });
 
     const unsubscribe = await initSecurityAlertListener();
@@ -368,6 +371,24 @@ describe("alerts store", () => {
     unsubscribe();
     expect(unlistenSecurity).toHaveBeenCalledOnce();
     expect(unlistenNetwork).toHaveBeenCalledOnce();
+    expect(unlistenOsFailure).toHaveBeenCalledOnce();
+  });
+
+  it("toasts when the backend reports an OS notification that failed to show (#190)", async () => {
+    const handlers: Record<string, (event: { payload: any }) => void> = {};
+    mockListen.mockImplementation(async (eventName, cb) => {
+      handlers[eventName] = cb as (event: { payload: any }) => void;
+      return () => {};
+    });
+    _resetToasts();
+    await initSecurityAlertListener();
+    handlers["os-notification-failed"]?.({
+      payload: { title: "Chrome killed", error: "notification permission denied by OS" },
+    });
+    const visible = get(toasts);
+    expect(visible).toHaveLength(1);
+    expect(visible[0].message).toContain("Chrome killed");
+    expect(visible[0].message).toContain("permission denied");
   });
 
   it("toasts severity-less security alerts in critical mode and stays silent when off", async () => {
