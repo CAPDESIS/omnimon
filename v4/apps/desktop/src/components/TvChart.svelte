@@ -132,7 +132,7 @@
           textColor: fg,
           fontSize: sparkline ? 9 : 11,
           fontFamily: "'SF Mono', 'Menlo', 'Consolas', monospace",
-          attributionLogo: !sparkline,
+          attributionLogo: true,
         },
         grid: {
           vertLines: { visible: !sparkline, color: grid },

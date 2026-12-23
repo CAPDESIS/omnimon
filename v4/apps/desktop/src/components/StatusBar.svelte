@@ -76,7 +76,7 @@
     </div>
     <div class="metric">
       <span class="label">{t("status.procs")}</span>
-      <span class="value">{$filtered.length}</span>
+      <span class="value">{$processes.length}</span>
     </div>
     <div class="metric">
       <span class="label">{t("status.idle")}</span>

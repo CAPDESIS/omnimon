@@ -141,6 +141,7 @@ export function localizeBackendError(message: string): string {
   const invalidPidMatch = trimmed.match(/^(Invalid PID|PID inválido):\s*(.+)$/i);
   const toolInvalidPidMatch = trimmed.match(/^tool_invalid_pid:(.+)$/i);
   const toolProcessNotFoundMatch = trimmed.match(/^tool_process_not_found:(.+)$/i);
+  const toolProcessMissingStartTimeMatch = trimmed.match(/^tool_process_missing_start_time:(.+)$/i);
   const toolNoProcessesMatchedMatch = trimmed.match(/^tool_no_processes_matched:(.+)$/i);
   const toolUnknownMatch = trimmed.match(/^tool_unknown:(.+)$/i);
 
@@ -157,6 +158,7 @@ export function localizeBackendError(message: string): string {
 
   if (/rate limited/i.test(trimmed)) return t("common.rateLimited");
   if (/^error_no_api_key:/i.test(trimmed) || /No API key found/i.test(trimmed)) return t("settings.apiKeyMissing");
+  if (/no cloud key configured/i.test(trimmed)) return t("settings.apiKeyMissing");
   if (trimmed === "error_api_key_empty" || /API key cannot be empty/i.test(trimmed)) return t("settings.apiKeyEmpty");
   if (/Failed to save API key to OS keyring/i.test(trimmed)) return t("settings.apiKeyKeyringError");
   if (/payload exceeds/i.test(trimmed)) return t("errors.aiRulesPayloadTooLarge");
@@ -194,6 +196,7 @@ export function localizeBackendError(message: string): string {
   if (/Invalid API key/i.test(trimmed)) return t("settings.apiKeyFailed");
   if (toolInvalidPidMatch) return t("aiChat.invalidPid", { pid: toolInvalidPidMatch[1] });
   if (toolProcessNotFoundMatch) return t("aiChat.processNotFound", { pid: toolProcessNotFoundMatch[1] });
+  if (toolProcessMissingStartTimeMatch) return t("errors.processMissingStartTime", { pid: toolProcessMissingStartTimeMatch[1] });
   if (trimmed === "tool_no_process_name") return t("aiChat.noProcessNameProvided");
   if (toolNoProcessesMatchedMatch) return t("aiChat.noProcessesMatched", { name: toolNoProcessesMatchedMatch[1] });
   if (trimmed === "tool_close_tabs_missing_pattern") return t("aiChat.noPatternProvided");
