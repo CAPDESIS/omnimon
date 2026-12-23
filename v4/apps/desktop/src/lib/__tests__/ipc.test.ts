@@ -572,7 +572,7 @@ describe("other IPC helpers", () => {
   it("validates network data payloads", async () => {
     mockInvoke.mockResolvedValue({
       top_processes: [{ pid: 1, rx_bytes_per_sec: 10, tx_bytes_per_sec: 5, tcp_packets_per_sec: 2, udp_packets_per_sec: 1 }],
-      recent_connections: [{ pid: 1, protocol: "tcp", direction: "outbound", src_ip: "10.0.0.2", dst_ip: "8.8.8.8", src_port: 50100, dst_port: 443, bytes: 128 }],
+      recent_connections: [{ pid: 1, protocol: "Tcp", direction: "Outbound", src_ip: "10.0.0.2", dst_ip: "8.8.8.8", src_port: 50100, dst_port: 443, bytes: 128 }],
       net_rx_bytes_per_sec: 10,
       net_tx_bytes_per_sec: 5,
       capture_backend: "Unsupported",
@@ -596,6 +596,28 @@ describe("other IPC helpers", () => {
     mockInvoke.mockResolvedValue({
       top_processes: [],
       recent_connections: {},
+      net_rx_bytes_per_sec: 10,
+      net_tx_bytes_per_sec: 5,
+      capture_backend: "Unsupported",
+      dpi_active: false,
+    });
+    await expect(ipcGetNetworkData()).rejects.toThrow(IPCValidationError);
+
+    // Rust serializes protocol/direction as PascalCase unit variants
+    // ("Tcp"/"Outbound"); lowercase payloads must be rejected, not cast.
+    mockInvoke.mockResolvedValue({
+      top_processes: [],
+      recent_connections: [{ pid: 1, protocol: "tcp", direction: "Outbound", src_ip: "10.0.0.2", dst_ip: "8.8.8.8", src_port: 50100, dst_port: 443, bytes: 128 }],
+      net_rx_bytes_per_sec: 10,
+      net_tx_bytes_per_sec: 5,
+      capture_backend: "Unsupported",
+      dpi_active: false,
+    });
+    await expect(ipcGetNetworkData()).rejects.toThrow(IPCValidationError);
+
+    mockInvoke.mockResolvedValue({
+      top_processes: [],
+      recent_connections: [{ pid: 1, protocol: "Tcp", direction: "outbound", src_ip: "10.0.0.2", dst_ip: "8.8.8.8", src_port: 50100, dst_port: 443, bytes: 128 }],
       net_rx_bytes_per_sec: 10,
       net_tx_bytes_per_sec: 5,
       capture_backend: "Unsupported",
