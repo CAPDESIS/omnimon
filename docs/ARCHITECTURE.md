@@ -256,11 +256,11 @@ graph TD
 
 ## Testing Architecture
 
-**Current measured state (2026-12-23 @ `9187983`):**
-- Frontend: 888 tests via Vitest + Testing Library (64 test files) — `bun run test` in `v4/apps/desktop`, 888 passed, 0 failed
-- Rust workspace: 858 tests passed (`cargo test --offline --workspace` in `v4/`: core 473 unit + 97 integration + 1 doc, desktop 172 + 2, cli 57 + 18, tui 38)
-- Coverage (Rust, `cargo llvm-cov --workspace --summary-only`, RAW workspace total as gated in CI at >=85%): 87.74% lines (19679/22428)
-- Coverage (frontend v8, `bun run test:coverage` in `v4/apps/desktop`): 89.35% statements, 74.95% branches, 90.88% functions, 90.71% lines
+**Measured on 2026-12-23 at `27e7b27c`** (GitHub Actions run [51310912607](https://github.com/CAPDESIS/omnimon/actions/runs/51310912607), Linux; later commits change these figures):
+- Frontend: 950 tests in 66 files, all passed (`bun run test` in `v4/apps/desktop`)
+- Rust workspace: 887 tests passed, 1 ignored (`cargo test --workspace -- --test-threads=1` in `v4/`: core 485 unit + 98 integration + 1 shutdown, desktop 179 + 2, cli 64 + 18, tui 40). Platform-specific tests make the total differ on macOS and Windows.
+- Coverage (Rust, `cargo llvm-cov --workspace`, RAW workspace total, gated in CI at >= 85%): 87.46% lines (20195/23091)
+- Coverage (frontend v8, `bun run test:coverage` in `v4/apps/desktop`): 89.88% statements (9353/10406), 75.96% branches (3442/4531), 91.29% functions (2223/2435), 91.53% lines (5905/6451)
 
 Older dated snapshots with other totals live under `docs/audits/` (marked SUPERSEDED where applicable); do not cite them as current.
 
@@ -285,7 +285,7 @@ Strict CSP in `tauri.conf.json`: `connect-src 'self'` only. LLM provider calls o
 
 ### External Links (shell.open)
 
-External URLs never navigate the webview. Markdown/chat anchors are intercepted in the capture phase (`src/lib/externalLinks.ts`): only `https:`, `http:`, and `mailto:` URLs pass `safeExternalUrl`, and they open through `plugin:shell|open` in the system browser (plain `window.open` outside Tauri). The `shell:allow-open` capability in `capabilities/default.json` grants the open permission without a URL scope, so the URL allowlist in the frontend wrapper is the enforcing layer — keep it that way and do not add raw anchor navigation in chat markdown (see also the #300 defense-in-depth guard in the same module).
+External URLs never navigate the webview. Markdown/chat anchors are intercepted in the capture phase (`src/lib/externalLinks.ts`): only `https:`, `http:`, and `mailto:` URLs pass `safeExternalUrl`, and they open through `plugin:shell|open` in the system browser (plain `window.open` outside Tauri). Two layers enforce this: the frontend allowlist, and the `plugins.shell.open` regex in `tauri.conf.json`, which the shell plugin applies in Rust to every `open` call and which accepts only the same three schemes. The `shell:allow-open` capability grants the command and carries no URL scope of its own. Keep both layers, and do not add raw anchor navigation in chat markdown (see also the #300 defense-in-depth guard in the same module).
 
 ### Cryptographic Operations
 - **AES-256-GCM:** Encryption for security reports and the audit-trail primitive (tested library; no production writer yet, see `NIST_COMPLIANCE.md` AU-9)
