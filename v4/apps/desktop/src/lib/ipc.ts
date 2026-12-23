@@ -512,7 +512,6 @@ export async function ipcClearAiCache(): Promise<void> {
   }
 }
 
-/** Retrieves the JSON schema contract for AI rules from the Rust backend. */
 /** Fetches real network telemetry data (per-process throughput + recent connections) from the Rust backend. */
 export async function ipcGetNetworkData(): Promise<NetworkData> {
   const data: unknown = await loggedInvoke("get_network_data");

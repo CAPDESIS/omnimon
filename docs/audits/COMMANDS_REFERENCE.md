@@ -47,7 +47,6 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `save_ai_config` | `provider: string`, `model: string`, `key: string` | `void` |
 | `check_api_key` | `provider: string` | `boolean` |
 | `apply_ai_rules` | `payload: string` | `number` of rules applied |
-| `get_ai_rules_schema` | none | JSON schema string |
 | `validate_api_key` | `provider: string`, `key: string` | `boolean` |
 | `analyze_processes` | `profile: string`, `provider: string`, `model: string` | `ProcessSuggestion[]` |
 | `analyze_context` | `context: string`, `provider: string`, `model: string` | plain text `string` |

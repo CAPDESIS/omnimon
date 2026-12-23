@@ -330,6 +330,10 @@ describe("App AI Command Bar", () => {
       "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
       "ftp://example.com/pub",
       "//example.com/no-scheme",
+      "https://",
+      'https://example.com/" --flag',
+      'https://example.com/"--flag',
+      "mailto:a@example.com file:///etc/passwd",
     ]) {
       expect(scope.test(url)).toBe(false);
     }
@@ -386,14 +390,31 @@ describe("App AI Command Bar", () => {
   });
 
   it("stops polling on mount when the window starts hidden", async () => {
+    vi.mocked(startPolling).mockClear();
     vi.mocked(stopPolling).mockClear();
     vi.mocked(ipcGetWindowVisible).mockResolvedValueOnce(false);
+    let resolvePrefs: (() => void) | undefined;
+    vi.mocked(loadPreferences).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrefs = resolve;
+        }),
+    );
 
     render(App);
 
     await waitFor(() => {
       expect(stopPolling).toHaveBeenCalled();
     });
+
+    // Preferences finishing later must not start polling behind a hidden window.
+    resolvePrefs!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(startPolling).not.toHaveBeenCalled();
+
+    // Once the window is back in front, polling starts.
+    window.dispatchEvent(new Event("focus"));
+    expect(startPolling).toHaveBeenCalled();
   });
 
   it("closes active ConfirmDialog when opening settings via closeAllModals", async () => {
