@@ -1,4 +1,4 @@
-//! Cross-platform network traffic capture. Utilizes native drivers (libpcap on macOS, WinDivert on Windows, eBPF on Linux) to monitor connections and correlate them with PIDs.
+//! Cross-platform network traffic capture. Utilizes native drivers (libpcap on macOS, eBPF on Linux) to monitor connections and correlate them with PIDs. Windows builds compile without the `network-capture` feature and bundle no WinDivert binaries, so capture is unsupported there (#200) even though a cfg-gated WinDivert collector exists in this module.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
