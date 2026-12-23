@@ -14,7 +14,6 @@ import {
   ipcGetWindowVisible,
   ipcApplyAiRules,
   ipcAiChat,
-  ipcGetAiRulesSchema,
   ipcGetNetworkData,
   ipcSetNetworkAlertRules,
   ipcListPlugins,
@@ -568,14 +567,6 @@ describe("other IPC helpers", () => {
   it("rejects null AI chat payloads", async () => {
     mockInvoke.mockResolvedValue(null);
     await expect(ipcAiChat("hi", "openrouter", "openai/gpt-4o")).rejects.toThrow(IPCValidationError);
-  });
-
-  it("validates AI rules schema payloads", async () => {
-    mockInvoke.mockResolvedValue('{"type":"object"}');
-    await expect(ipcGetAiRulesSchema()).resolves.toBe('{"type":"object"}');
-
-    mockInvoke.mockResolvedValue({ type: "object" });
-    await expect(ipcGetAiRulesSchema()).rejects.toThrow(IPCValidationError);
   });
 
   it("validates network data payloads", async () => {

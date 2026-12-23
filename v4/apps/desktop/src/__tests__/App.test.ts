@@ -4,8 +4,8 @@ import { writable, derived } from "svelte/store";
 import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
-import { ipcAnalyzeContext } from "../lib/ipc";
-import { startPolling } from "../stores/processes";
+import { ipcAnalyzeContext, ipcGetWindowVisible } from "../lib/ipc";
+import { startPolling, stopPolling } from "../stores/processes";
 import { loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
@@ -19,6 +19,7 @@ vi.mock("../lib/ipc", async (importOriginal) => {
     ipcValidateApiKey: vi.fn(async () => true),
     ipcCheckApiKey: vi.fn(async () => true),
     ipcClearAiCache: vi.fn(async () => undefined),
+    ipcGetWindowVisible: vi.fn(async () => true),
   };
 });
 
@@ -311,21 +312,30 @@ describe("App AI Command Bar", () => {
     }
   });
 
-  it("permits only the app's external destinations through the shell plugin", () => {
+  it("permits only http/https/mailto destinations through the shell plugin", () => {
     const scope = new RegExp(`^${tauriConfig.plugins.shell.open}$`);
     for (const url of [
       "https://github.com/CAPDESIS/omnimon",
       "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
       "https://github.com/sponsors/chochy2001",
       "https://www.tradingview.com/",
+      "https://example.com/a",
+      "http://example.com/a?x=1",
+      "HTTPS://EXAMPLE.com/A",
+      "mailto:soporte@example.com",
     ]) {
       expect(scope.test(url)).toBe(true);
     }
     for (const url of [
-      "https://example.test/",
-      "https://github.com.example.test/CAPDESIS/omnimon",
-      "https://github.com/CAPDESIS/omnimon?unexpected=true",
-      "mailto:somebody@example.test",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+      "ftp://example.com/pub",
+      "//example.com/no-scheme",
+      "https://",
+      'https://example.com/" --flag',
+      'https://example.com/"--flag',
+      "mailto:a@example.com file:///etc/passwd",
     ]) {
       expect(scope.test(url)).toBe(false);
     }
@@ -452,6 +462,34 @@ describe("App AI Command Bar", () => {
     await Promise.resolve();
 
     expect(startPolling).not.toHaveBeenCalled();
+  });
+
+  it("stops polling on mount when the window starts hidden", async () => {
+    vi.mocked(startPolling).mockClear();
+    vi.mocked(stopPolling).mockClear();
+    vi.mocked(ipcGetWindowVisible).mockResolvedValueOnce(false);
+    let resolvePrefs: (() => void) | undefined;
+    vi.mocked(loadPreferences).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrefs = resolve;
+        }),
+    );
+
+    render(App);
+
+    await waitFor(() => {
+      expect(stopPolling).toHaveBeenCalled();
+    });
+
+    // Preferences finishing later must not start polling behind a hidden window.
+    resolvePrefs!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(startPolling).not.toHaveBeenCalled();
+
+    // Once the window is back in front, polling starts.
+    window.dispatchEvent(new Event("focus"));
+    expect(startPolling).toHaveBeenCalled();
   });
 
   it("closes active ConfirmDialog when opening settings via closeAllModals", async () => {

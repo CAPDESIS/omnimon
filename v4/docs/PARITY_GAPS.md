@@ -56,7 +56,7 @@ Estas funcionalidades están correctamente excluidas del CLI por ser inherentes 
 | API key mgmt | `apikey` | `save_ai_config` / `check_api_key` / `validate_api_key` |
 | Settings | `settings` | Tauri Store |
 | **Network telemetry** | `network` | `get_network_data` |
-| **AI security rules** | `rules` | `apply_ai_rules` / `get_ai_rules_schema` |
+| **AI security rules** | `rules` | `apply_ai_rules` |
 | Security scan | `security-scan` | **PENDIENTE** |
 | Doctor | `doctor` | **PENDIENTE** |
 | Auth | `auth` | **PENDIENTE (UI)** |

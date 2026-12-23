@@ -481,16 +481,22 @@ export function setProfilePresets(nextPresets: ProfilePreset[]): void {
 }
 
 let storeInstance: { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void>; save(): Promise<void> } | null = null;
+let storeLoadFailureReported = false;
 
 async function getStore() {
   if (storeInstance) return storeInstance;
   try {
     const { load } = await import("@tauri-apps/plugin-store");
     storeInstance = await load("preferences.json", { autoSave: false, defaults: {} });
+    storeLoadFailureReported = false;
     console.debug("[PREFERENCES] Loaded Tauri store instance.");
     return storeInstance;
   } catch (err) {
     console.warn("[PREFERENCES] Failed to load Tauri store instance:", err);
+    if (!storeLoadFailureReported) {
+      storeLoadFailureReported = true;
+      toast.error(t("toast.preferencesLoadFailedTitle"));
+    }
     return null;
   }
 }

@@ -357,6 +357,14 @@ pub fn start_watcher() {
                             tokio::time::interval_at(tokio::time::Instant::now() + period, period);
                     }
 
+                    // Cooperative shutdown: the desktop app requests this on
+                    // Tauri RunEvent::Exit so the watcher thread (and the
+                    // runtime hosting it) ends with the process instead of
+                    // being aborted mid-tick by termination.
+                    if crate::shutdown::shutdown_requested() {
+                        break;
+                    }
+
                     // Wrap tick body in catch_unwind so a transient panic
                     // (e.g. in network sampling or rules evaluation) doesn't
                     // kill the watcher thread and freeze all metrics forever.

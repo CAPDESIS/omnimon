@@ -166,24 +166,39 @@
 
   async function handleKillAll() {
     if (zombies.length === 0 || killingAllLock) return;
+    // Snapshot the confirmed set before the dialog: the list can refresh
+    // while it is open, and kill-all must act only on what was confirmed.
+    const confirmedZombies = [...zombies];
+    const confirmedTargets = confirmedZombies.map((z) => ({
+      pid: z.pid,
+      startTime: z.startTime,
+    }));
     const confirmed = await confirmAction(
-      t("processes.confirmKillSelected", { count: zombies.length }),
-      zombies.map((z) => ({ label: z.name, detail: `PID ${z.pid}` })),
+      confirmedZombies.length === 1
+        ? t("processes.confirmKillSelectedSingle")
+        : t("processes.confirmKillSelected", { count: confirmedZombies.length }),
+      confirmedZombies.map((z) => ({ label: z.name, detail: `PID ${z.pid}` })),
     );
     if (!confirmed) return;
     killingAllLock = true;
     killingAll = true;
     error = null;
     try {
-      const results = await invoke<Array<{ pid: number; killed?: boolean }> | null>("kill_all_zombies");
+      const results = await invoke<Array<{ pid: number; killed?: boolean }> | null>(
+        "kill_all_zombies",
+        { targets: confirmedTargets },
+      );
       const killedPids = new Set(
         (results ?? []).filter((r) => r.killed !== false).map((r) => r.pid),
       );
-      const beforeCount = zombies.length;
-      zombies = zombies.filter((z) => !killedPids.has(z.pid));
-      if (zombies.length > 0) {
+      const confirmedKeys = new Set(confirmedTargets.map((tg) => `${tg.pid}:${tg.startTime}`));
+      const isConfirmed = (z: ZombieCandidate) => confirmedKeys.has(`${z.pid}:${z.startTime}`);
+      zombies = zombies.filter((z) => !(isConfirmed(z) && killedPids.has(z.pid)));
+      // Only confirmed targets count as failures: a zombie that appeared
+      // while the dialog was open was never meant to be killed.
+      if (zombies.some(isConfirmed)) {
         const msg = t("zombieKiller.errorKillAll", {
-          error: `${killedPids.size}/${beforeCount}`,
+          error: `${killedPids.size}/${confirmedZombies.length}`,
         });
         error = msg;
         toast.error(t("processes.killErrorTitle"), msg);

@@ -6,8 +6,12 @@ use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const CN_KEYRING_SERVICE: &str = "omnimon";
-const CN_KEYRING_ACCOUNT: &str = "crabnebula_api_key";
+/// OS keyring entry for the CrabNebula API key. Single source of truth:
+/// every writer/reader (core, CLI, desktop) must use this pair via
+/// `macmon_core::cloud` so the surfaces can never split-brain again (#354).
+pub const CN_KEYRING_SERVICE: &str = "omnimon";
+/// See [`CN_KEYRING_SERVICE`].
+pub const CN_KEYRING_ACCOUNT: &str = "crabnebula_api_key";
 const CN_API_BASE: &str = "https://api.crabnebula.dev/v1";
 
 /// Optional override for tests (and rare staging setups). Production leaves this unset.
@@ -419,6 +423,12 @@ fn detect_tier_from_response(body: &serde_json::Value) -> CloudTier {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloud_keyring_entry_is_the_shared_pair() {
+        assert_eq!(CN_KEYRING_SERVICE, "omnimon");
+        assert_eq!(CN_KEYRING_ACCOUNT, "crabnebula_api_key");
+    }
+
     #[test]
     fn save_cloud_key_rejects_malformed_keys_before_keyring() {
         let too_long = "a".repeat(513);

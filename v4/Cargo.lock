@@ -3708,6 +3708,7 @@ dependencies = [
  "keyring",
  "mimalloc",
  "mlua",
+ "regex",
  "serde",
  "serde_json",
  "tauri",

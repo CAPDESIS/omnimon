@@ -85,7 +85,7 @@
     layoutModeStore,
     dashboardLayout,
   } from "./stores/preferences";
-  import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache } from "./lib/ipc";
+  import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache, ipcGetWindowVisible } from "./lib/ipc";
   import { resolveConfirmDialog } from "./lib/confirm";
   import { listen } from "@tauri-apps/api/event";
   import { t, locale, initI18n, resolvedLocale } from "./lib/i18n";
@@ -491,11 +491,29 @@
     console.debug(`[APP] Platform detected: ${platform}`);
     document.documentElement.setAttribute("data-platform", platform);
 
+    // Polling only runs while the window is visible. `null` until the first
+    // visibility event or the initial query answers.
+    let windowVisible: boolean | null = null;
+    const setWindowVisible = (visible: boolean) => {
+      windowVisible = visible;
+      if (visible) {
+        startPolling($refreshInterval);
+      } else {
+        stopPolling();
+      }
+    };
+    // A focused window is on screen even if no visibility event was emitted
+    // (for example, macOS unhiding the app with Cmd+Tab).
+    const onWindowFocus = () => {
+      if (windowVisible === false) setWindowVisible(true);
+    };
+    window.addEventListener("focus", onWindowFocus);
+
     loadPreferences().then(() => {
       if (disposed) return;
       console.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
-      startPolling($refreshInterval);
+      if (windowVisible !== false) startPolling($refreshInterval);
     });
     loadAutostartState();
     const unsubPrefs = initPreferenceSubscriptions();
@@ -508,20 +526,28 @@
       if (val !== lastInterval) {
         lastInterval = val;
         stopPolling();
-        startPolling(val);
+        if (windowVisible !== false) startPolling(val);
       }
     });
 
     registerUnlistener(initSecurityAlertListener());
     registerUnlistener(
       listen<boolean>("window-visibility", (event: { payload: boolean }) => {
-        if (event.payload) {
-          startPolling($refreshInterval);
-        } else {
-          stopPolling();
-        }
+        setWindowVisible(event.payload);
       }),
     );
+
+    // Reconcile the initial visibility: the listener above only fires on
+    // change, so a window that starts hidden would keep polling until the
+    // first visibility event arrives.
+    void ipcGetWindowVisible()
+      .then((visible) => {
+        // A visibility event that already arrived is newer than this answer.
+        if (!disposed && windowVisible === null && !visible) setWindowVisible(false);
+      })
+      .catch(() => {
+        // Keep the current polling state if the query fails.
+      });
 
     registerUnlistener(
       listen("navigate-dashboard", () => {
@@ -551,6 +577,7 @@
       console.debug("[APP] onMount cleanup (disposed)");
       disposed = true;
       document.removeEventListener("click", handleMarkdownLinkClick, true);
+      window.removeEventListener("focus", onWindowFocus);
       stopPolling();
       clearTimeout(debounceTimer);
       window.removeEventListener("mousemove", onDividerMousemove);

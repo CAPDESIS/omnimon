@@ -1314,9 +1314,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                                                 if let Ok(json) =
                                                     serde_json::to_string_pretty(&re_enc)
                                                 {
-                                                    if let Err(e) =
-                                                        std::fs::write(&report_path, json)
-                                                    {
+                                                    if let Err(e) = core::secure_fs::write_atomic(
+                                                        &report_path,
+                                                        json.as_bytes(),
+                                                    ) {
                                                         eprintln!(
                                                             "Error: failed to write re-encrypted report: {}",
                                                             e

@@ -102,12 +102,19 @@ describe("ZombieKiller", () => {
         return { pid, processName: "x", killed: true };
       }
       if (command === "kill_all_zombies") {
-        const killed = zombies.map((z) => ({
+        const targets = (payload as { targets?: Array<{ pid: number; startTime: number }> } | undefined)
+          ?.targets;
+        const pool = targets
+          ? zombies.filter((z) =>
+              targets.some((t) => t.pid === z.pid && t.startTime === z.startTime),
+            )
+          : zombies;
+        const killed = pool.map((z) => ({
           pid: z.pid,
           processName: z.name,
           killed: true,
         }));
-        zombies = [];
+        zombies = targets ? zombies.filter((z) => !pool.includes(z)) : [];
         return killed;
       }
       throw new Error(`Unexpected command: ${String(command)}`);
@@ -174,7 +181,12 @@ describe("ZombieKiller", () => {
     await fireEvent.click(screen.getByRole("button", { name: /Kill all/ }));
 
     await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith("kill_all_zombies");
+      expect(mockInvoke).toHaveBeenCalledWith("kill_all_zombies", {
+        targets: [
+          { pid: 100, startTime: 1_700_000_000 },
+          { pid: 200, startTime: 1_700_000_000 },
+        ],
+      });
       expect(screen.queryByText("proc-a")).not.toBeInTheDocument();
       expect(screen.queryByText("proc-b")).not.toBeInTheDocument();
     });
@@ -470,7 +482,7 @@ describe("ZombieKiller", () => {
     await fireEvent.click(killAllBtn);
 
     await waitFor(() => expect(vi.mocked(confirmAction)).toHaveBeenCalledTimes(1));
-    expect(mockInvoke).not.toHaveBeenCalledWith("kill_all_zombies");
+    expect(mockInvoke.mock.calls.map(([command]) => command)).not.toContain("kill_all_zombies");
   });
 
   it("uses valid en/es locale keys across modified Wave 2 Svelte components", () => {
@@ -510,5 +522,77 @@ describe("ZombieKiller", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Never kill (by name):")).toBeInTheDocument();
     });
+  });
+
+  it("usa copy singular al confirmar kill-all con un solo zombie (#297)", async () => {
+    zombies = [makeCandidate({ pid: 100, name: "proc-a" })];
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+
+    await waitFor(() => {
+      expect(screen.getByText("proc-a")).toBeInTheDocument();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Kill all/ }));
+
+    await waitFor(() => expect(mockConfirmAction).toHaveBeenCalled());
+    const message = (mockConfirmAction.mock.calls[0] as unknown[])[0] as string;
+    expect(message).toBe(enLocale.processes.confirmKillSelectedSingle);
+    expect(message).not.toContain("1 processes");
+  });
+
+  it("kill-all actúa solo sobre el conjunto confirmado aunque la lista cambie durante el diálogo (#297)", async () => {
+    zombies = [
+      makeCandidate({ pid: 100, name: "proc-a", startTime: 1_700_000_000 }),
+      makeCandidate({ pid: 200, name: "proc-b", startTime: 1_700_000_100 }),
+    ];
+    // The backend list grows while the confirm dialog is open.
+    mockConfirmAction.mockImplementation(async () => {
+      zombies = [
+        ...zombies,
+        makeCandidate({ pid: 300, name: "proc-c", startTime: 1_700_000_200 }),
+      ];
+      return true;
+    });
+
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Detected processes \(2\)/)).toBeInTheDocument();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /Kill all/ }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("kill_all_zombies", {
+        targets: [
+          { pid: 100, startTime: 1_700_000_000 },
+          { pid: 200, startTime: 1_700_000_100 },
+        ],
+      });
+    });
+  });
+
+  it("does not report a failure for a zombie that appeared during the dialog (#297)", async () => {
+    zombies = [makeCandidate({ pid: 100, name: "proc-a" })];
+    let pushUpdate: ((list: ZombieCandidate[]) => void) | undefined;
+    mockListen.mockImplementation(async (_event, handler) => {
+      pushUpdate = (list) => handler({ event: "zombie-killer-update", id: 1, payload: list } as never);
+      return () => {};
+    });
+    mockConfirmAction.mockImplementation(async () => {
+      zombies = [...zombies, makeCandidate({ pid: 300, name: "proc-c", startTime: 1_700_000_200 })];
+      pushUpdate?.([...zombies]);
+      return true;
+    });
+
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+    await screen.findByText("proc-a");
+    await waitFor(() => expect(pushUpdate).toBeDefined());
+
+    await fireEvent.click(screen.getByRole("button", { name: /Kill all/ }));
+
+    await waitFor(() => expect(screen.queryByText("proc-a")).not.toBeInTheDocument());
+    expect(screen.getByText("proc-c")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

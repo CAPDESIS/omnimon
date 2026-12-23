@@ -179,7 +179,6 @@ list and the selection set.
 | `kill_processes` | `{ pids: u32[] }` | `u32[]` | Batch; returns killed PIDs |
 | `save_ai_config` | `{ provider, model, key }` | `()` | Keychain storage |
 | `apply_ai_rules` | `{ payload: string }` | `number` | Loads versioned AI rules JSON |
-| `get_ai_rules_schema` | none | `string` | Returns schema contract JSON |
 | `analyze_processes` | `{ profile: string }` | `ProcessSuggestion[]` | AI analysis |
 
 Most IPC is **one-shot** (`invoke()` returns a Promise). The app also consumes

@@ -44,19 +44,84 @@ fn detect_system_locale() -> UiLocale {
     UiLocale::En
 }
 
-fn read_ui_locale(app: &AppHandle) -> UiLocale {
-    if let Ok(store) = app.store("preferences.json") {
-        if let Some(value) = store.get("localePreference") {
-            if let Some(locale) = value.as_str() {
-                return match locale {
-                    "es" => UiLocale::Es,
-                    "en" => UiLocale::En,
-                    _ => detect_system_locale(),
-                };
-            }
-        }
+/// Text of the `preferences.json` stored in `dir`, if it can be read.
+fn read_preferences_in(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("preferences.json")).ok()
+}
+
+/// Read the saved preferences WITHOUT going through tauri-plugin-store.
+/// `app.store("preferences.json")` would register the shared store instance
+/// with the plugin's default autoSave (100 ms) before the frontend loads it
+/// with `autoSave: false`. The plugin returns the already-registered instance
+/// and discards the frontend builder's options, so every `set` would save
+/// twice (autosave debounce plus the explicit save) on a non-atomic write
+/// (#230). Reading the small JSON file directly keeps a single store owner:
+/// the frontend. The directory must be `app_data_dir`, where the plugin
+/// resolves its stores; `app_config_dir` is a different one on Linux.
+fn read_saved_preferences(app: &AppHandle) -> Option<String> {
+    read_preferences_in(&app.path().app_data_dir().ok()?)
+}
+
+/// String preference `key` out of a `preferences.json` payload. `None` when
+/// the payload is invalid, or the key is absent or not a string.
+fn string_preference(contents: &str, key: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(contents).ok()?;
+    Some(value.get(key)?.as_str()?.to_string())
+}
+
+/// Saved `localePreference`. `None` when absent or unrecognized: callers
+/// fall back to system detection.
+fn locale_preference_from_contents(contents: &str) -> Option<UiLocale> {
+    match string_preference(contents, "localePreference")?.as_str() {
+        "es" => Some(UiLocale::Es),
+        "en" => Some(UiLocale::En),
+        _ => None,
     }
-    detect_system_locale()
+}
+
+fn read_ui_locale(app: &AppHandle) -> UiLocale {
+    read_saved_preferences(app)
+        .and_then(|contents| locale_preference_from_contents(&contents))
+        .unwrap_or_else(detect_system_locale)
+}
+
+/// User-selected OS-notification level, mirrored from the frontend
+/// `notificationLevel` preference (`preferences.json`), same pattern as
+/// `read_ui_locale` (#190). Unknown/missing values fall back to `All`,
+/// matching the frontend default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotificationLevel {
+    Off,
+    Critical,
+    All,
+}
+
+fn parse_notification_level(raw: Option<&str>) -> NotificationLevel {
+    match raw {
+        Some("off") => NotificationLevel::Off,
+        Some("critical") => NotificationLevel::Critical,
+        _ => NotificationLevel::All,
+    }
+}
+
+/// Whether an OS notification may be shown under `level`. `critical`
+/// notifications (kills, kill failures) pass `Critical`; routine alerts
+/// only pass `All`.
+fn os_notification_allowed(level: NotificationLevel, critical: bool) -> bool {
+    match level {
+        NotificationLevel::Off => false,
+        NotificationLevel::Critical => critical,
+        NotificationLevel::All => true,
+    }
+}
+
+fn notification_level_from_contents(contents: Option<&str>) -> NotificationLevel {
+    let saved = contents.and_then(|contents| string_preference(contents, "notificationLevel"));
+    parse_notification_level(saved.as_deref())
+}
+
+fn read_notification_level(app: &AppHandle) -> NotificationLevel {
+    notification_level_from_contents(read_saved_preferences(app).as_deref())
 }
 
 fn tr(locale: UiLocale, key: &str) -> &'static str {
@@ -704,13 +769,6 @@ fn apply_ai_rules(payload: String) -> Result<usize, String> {
     )
 }
 
-/// IPC: Return JSON schema contract for AI rules payload.
-#[tauri::command]
-#[tracing::instrument(skip_all)]
-fn get_ai_rules_schema() -> String {
-    macmon_core::rules_engine::ai_rules_schema_json()
-}
-
 /// Effective per-UTC-day AI call ceiling for the current user.
 ///
 /// All remote AI commands (`ai_chat`, `analyze_processes`, `analyze_context`,
@@ -921,8 +979,9 @@ fn save_cloud_key(key: String) -> Result<(), String> {
         "save_cloud_key",
         &macmon_core::rate_limit::profiles::CONFIG,
     )?;
-    let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").map_err(|e| e.to_string())?;
-    entry.set_password(&key).map_err(|e| e.to_string())
+    // Delegate to core: same validation (format/length/ASCII) and the same
+    // keyring entry as the CLI, so a malformed key never reaches the keyring.
+    macmon_core::cloud::save_cloud_key(&key)
 }
 
 /// Map a keyring read to key presence (#340): the secret itself must
@@ -941,7 +1000,11 @@ fn cloud_key_present(result: Result<String, keyring::Error>) -> Result<bool, Str
 #[tracing::instrument(skip_all)]
 #[allow(dead_code)]
 fn has_cloud_key() -> Result<bool, String> {
-    let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").map_err(|e| e.to_string())?;
+    let entry = keyring::Entry::new(
+        macmon_core::cloud::CN_KEYRING_SERVICE,
+        macmon_core::cloud::CN_KEYRING_ACCOUNT,
+    )
+    .map_err(|e| e.to_string())?;
     cloud_key_present(entry.get_password())
 }
 
@@ -1215,6 +1278,32 @@ fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::SeqCst)
 }
 
+/// How long quitting waits for an engine tick that is already running (a kill
+/// plus its audit entry, a plugin write). Bounded so quit never hangs.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether a Tauri run event means the app is exiting for good, so the
+/// detached background loops must stop cooperatively.
+///
+/// Only [`tauri::RunEvent::Exit`] qualifies. `ExitRequested` deliberately
+/// does not: that exit can still be prevented, and the engines must keep
+/// running while the app lives in the tray (issue #317).
+fn run_event_requests_shutdown(event: &tauri::RunEvent) -> bool {
+    matches!(event, tauri::RunEvent::Exit)
+}
+
+/// Whether a macOS Dock reopen should bring the main window back.
+///
+/// After close-to-tray the main window is hidden but the app stays in the
+/// Dock; clicking the Dock icon (or `open -a OmniMon`) yields
+/// `RunEvent::Reopen`. When no window is visible we must show the main one
+/// ourselves: macOS does not unhide it. When some window is already
+/// visible, leave the user's windows alone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_show_window_on_reopen(has_visible_windows: bool) -> bool {
+    !has_visible_windows
+}
+
 fn tray_monotonic_ms() -> u64 {
     let start = TRAY_EPOCH.get_or_init(Instant::now);
     (start.elapsed().as_millis() as u64).saturating_add(1)
@@ -1340,7 +1429,11 @@ pub fn run() {
                 std::thread::spawn(move || {
                     let mut dedupe = HashMap::<String, Instant>::new();
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(900));
+                        if macmon_core::shutdown::sleep_interruptible(
+                            std::time::Duration::from_millis(900),
+                        ) {
+                            break;
+                        }
                         let (dynamic_rule_alerts, network_alerts) =
                             macmon_core::watcher::get_cached_alerts();
                         if dynamic_rule_alerts.is_empty() && network_alerts.is_empty() {
@@ -1384,7 +1477,11 @@ pub fn run() {
                 let app_for_metrics = app.handle().clone();
                 std::thread::spawn(move || loop {
                     // Same cadence as the watcher that produces the data (#240).
-                    std::thread::sleep(macmon_core::watcher::configured_tick_duration());
+                    if macmon_core::shutdown::sleep_interruptible(
+                        macmon_core::watcher::configured_tick_duration(),
+                    ) {
+                        break;
+                    }
                     if let Ok(metrics) = get_metrics(Some(1.0)) {
                         let _ = app_for_metrics.emit("metrics-update", metrics);
                     }
@@ -1393,7 +1490,11 @@ pub fn run() {
                 // Emit network-update events when new snapshots are available
                 let app_for_network = app.handle().clone();
                 std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(5000));
+                    if macmon_core::shutdown::sleep_interruptible(std::time::Duration::from_millis(
+                        5000,
+                    )) {
+                        break;
+                    }
                     if let Some(snapshot) = macmon_core::watcher::get_network_snapshot() {
                         let _ = app_for_network.emit("network-update", &snapshot);
                     }
@@ -1471,7 +1572,9 @@ pub fn run() {
             let tray_for_tooltip = tray_icon.clone();
             let app_for_tooltip = app.handle().clone();
             std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(5));
+                if macmon_core::shutdown::sleep_interruptible(std::time::Duration::from_secs(5)) {
+                    break;
+                }
                 let summary = macmon_core::watcher::get_system_health_summary();
                 let cpu_pct = (summary.cpu_usage_percent as f64 * 10.0).round() / 10.0;
                 let ram_total_gb =
@@ -1566,7 +1669,6 @@ pub fn run() {
             save_ai_config,
             check_api_key,
             apply_ai_rules,
-            get_ai_rules_schema,
             validate_api_key,
             analyze_processes,
             analyze_context,
@@ -1595,15 +1697,121 @@ pub fn run() {
             zombie_killer::kill_all_zombies,
             get_ai_daily_usage,
         ])
-        .run(context)
+        .build(context)
         .unwrap_or_else(|e| {
             eprintln!("[omnimon] fatal: tauri application failed to start: {e}");
             std::process::exit(1);
+        })
+        .run(|app_handle, event| {
+            if run_event_requests_shutdown(&event) {
+                macmon_core::shutdown::request_shutdown();
+                if !macmon_core::shutdown::wait_for_workers(SHUTDOWN_GRACE) {
+                    eprintln!("[omnimon] background engines still busy at exit");
+                }
+            }
+            // macOS Dock reopen after close-to-tray (#317): the main window
+            // was hidden, not closed, and macOS does not restore it on its
+            // own when the Dock icon is clicked again.
+            #[cfg(target_os = "macos")]
+            {
+                if let tauri::RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } = event
+                {
+                    if should_show_window_on_reopen(has_visible_windows) {
+                        show_main_window(app_handle);
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
         });
 }
 
 #[cfg(test)]
 mod tests {
+    /// Hermetic keychain for tests: installs keyring's in-memory mock once
+    /// per test process so no test touches the live OS keyring.
+    fn hermetic_keychain() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+        });
+    }
+
+    #[test]
+    fn save_cloud_key_command_rejects_malformed_keys_before_keyring() {
+        hermetic_keychain();
+        for bad in ["has space inside", ""] {
+            let err = save_cloud_key(bad.to_string())
+                .expect_err("malformed key must be rejected before the keyring");
+            assert!(
+                err.contains("invalid characters") || err.contains("empty"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_event_exit_requests_shutdown_334() {
+        assert!(super::run_event_requests_shutdown(&tauri::RunEvent::Exit));
+    }
+
+    #[test]
+    fn run_event_ready_does_not_request_shutdown_334() {
+        assert!(!super::run_event_requests_shutdown(&tauri::RunEvent::Ready));
+    }
+
+    #[test]
+    fn reopen_with_no_visible_windows_shows_main_window_317() {
+        assert!(super::should_show_window_on_reopen(false));
+    }
+
+    #[test]
+    fn reopen_with_visible_windows_leaves_them_alone_317() {
+        assert!(!super::should_show_window_on_reopen(true));
+    }
+
+    #[test]
+    fn os_notification_gating_respects_level() {
+        assert!(!os_notification_allowed(NotificationLevel::Off, true));
+        assert!(!os_notification_allowed(NotificationLevel::Off, false));
+        assert!(os_notification_allowed(NotificationLevel::Critical, true));
+        assert!(!os_notification_allowed(NotificationLevel::Critical, false));
+        assert!(os_notification_allowed(NotificationLevel::All, true));
+        assert!(os_notification_allowed(NotificationLevel::All, false));
+    }
+
+    #[test]
+    fn parse_notification_level_defaults_to_all_for_unknown_values() {
+        assert_eq!(
+            parse_notification_level(Some("off")),
+            NotificationLevel::Off
+        );
+        assert_eq!(
+            parse_notification_level(Some("critical")),
+            NotificationLevel::Critical
+        );
+        assert_eq!(
+            parse_notification_level(Some("all")),
+            NotificationLevel::All
+        );
+        assert_eq!(
+            parse_notification_level(Some("bogus")),
+            NotificationLevel::All
+        );
+        assert_eq!(parse_notification_level(None), NotificationLevel::All);
+        assert_eq!(
+            notification_level_from_contents(Some("not json")),
+            NotificationLevel::All
+        );
+        assert_eq!(
+            notification_level_from_contents(None),
+            NotificationLevel::All
+        );
+    }
+
     #[test]
     fn instant_ago_never_panics_on_max_offset() {
         // Duration::MAX desborda cualquier época: la resta directa entra
@@ -1707,6 +1915,31 @@ mod tests {
             conf.pointer("/app/trayIcon").is_none(),
             "app.trayIcon must stay unset: run() builds the only tray icon"
         );
+    }
+
+    #[test]
+    fn shell_open_scope_allows_frontend_safe_schemes() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        let pattern = conf
+            .pointer("/plugins/shell/open")
+            .and_then(|v| v.as_str())
+            .expect("plugins.shell.open scope");
+        // tauri-plugin-shell anchors the configured pattern as ^<pattern>$
+        let re = regex::Regex::new(&format!("^{pattern}$")).expect("valid scope regex");
+        for url in [
+            "https://example.com/a",
+            "http://example.com/a?x=1",
+            "https://EXAMPLE.com:8443/p?q=1",
+            "HTTPS://example.com/a",
+            "mailto:soporte@example.com",
+            "https://github.com/CAPDESIS/omnimon/releases/latest",
+        ] {
+            assert!(re.is_match(url), "{url} must match plugins.shell.open");
+        }
+        for url in ["file:///etc/passwd", "javascript:alert(1)"] {
+            assert!(!re.is_match(url), "{url} must not match plugins.shell.open");
+        }
     }
 
     #[test]
@@ -1924,6 +2157,54 @@ mod tests {
     }
 
     #[test]
+    fn locale_preference_parses_saved_values_230() {
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":"es","theme":"dark"}"#),
+            Some(UiLocale::Es)
+        );
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":"en"}"#),
+            Some(UiLocale::En)
+        );
+    }
+
+    #[test]
+    fn locale_preference_falls_back_on_missing_or_unknown_230() {
+        assert_eq!(locale_preference_from_contents("{}"), None);
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":"fr"}"#),
+            None
+        );
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":3}"#),
+            None
+        );
+        assert_eq!(locale_preference_from_contents("not json"), None);
+    }
+
+    #[test]
+    fn saved_preferences_are_read_from_file_230() {
+        let dir = std::env::temp_dir().join(format!("omnimon-prefs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        assert_eq!(read_preferences_in(&dir), None);
+        std::fs::write(
+            dir.join("preferences.json"),
+            r#"{"localePreference":"es","notificationLevel":"off"}"#,
+        )
+        .expect("write prefs");
+        let contents = read_preferences_in(&dir).expect("read prefs");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            locale_preference_from_contents(&contents),
+            Some(UiLocale::Es)
+        );
+        assert_eq!(
+            notification_level_from_contents(Some(&contents)),
+            NotificationLevel::Off
+        );
+    }
+
+    #[test]
     fn tr_covers_known_keys_for_both_locales() {
         for locale in [UiLocale::En, UiLocale::Es] {
             assert!(!tr(locale, "about.more_info").is_empty());
@@ -1966,12 +2247,6 @@ mod tests {
             metrics.stats.total_processes,
             metrics.processes.len() as u32
         );
-    }
-
-    #[test]
-    fn get_ai_rules_schema_contains_schema_version() {
-        let schema = get_ai_rules_schema();
-        assert!(schema.contains("schema_version"));
     }
 
     #[test]
