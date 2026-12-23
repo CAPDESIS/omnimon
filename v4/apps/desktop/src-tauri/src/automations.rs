@@ -184,7 +184,19 @@ where
     persist(value)
 }
 
+/// The automations store lives in the app data dir; keep that directory
+/// private (0700) so other local users cannot read the rules file (#149).
+/// Best-effort: a permission failure must not block rule loading/saving.
+fn ensure_private_store_dir() {
+    if let Err(e) =
+        macmon_core::secure_fs::ensure_private_dir(&macmon_core::settings::omnimon_data_dir())
+    {
+        tracing::warn!(error = %e, "automations data dir could not be made private");
+    }
+}
+
 fn save_rules(app: &AppHandle, rules: &[AutomationRule]) -> Result<(), String> {
+    ensure_private_store_dir();
     save_rules_with(rules, |value| {
         let store = app
             .store("automations.json")
@@ -249,18 +261,36 @@ pub fn get_automation_rules(app: AppHandle) -> Vec<AutomationRule> {
     let init_flag = RULES_INITIALIZED.get_or_init(|| Arc::new(RwLock::new(false)));
     let mut is_init = write_lock_or_recover(init_flag);
     if !*is_init {
+        ensure_private_store_dir();
         match app.store("automations.json") {
             Ok(store) => {
                 if let Some(val) = store.get("rules") {
-                    if let Ok(stored_rules) = serde_json::from_value::<Vec<AutomationRule>>(val) {
-                        let arc = get_rules();
-                        let mut rules = write_lock_or_recover(&arc);
-                        *rules = stored_rules.into_iter().map(sanitize_rule).collect();
+                    match serde_json::from_value::<Vec<AutomationRule>>(val) {
+                        Ok(stored_rules) => {
+                            let arc = get_rules();
+                            let mut rules = write_lock_or_recover(&arc);
+                            *rules = stored_rules.into_iter().map(sanitize_rule).collect();
+                        }
+                        Err(e) => {
+                            // Never silently drop rules (#149): preserve the
+                            // corrupt store bytes aside, then start empty.
+                            // The store instance keeps serving from memory;
+                            // the next save recreates a fresh file.
+                            let store_path =
+                                macmon_core::settings::omnimon_data_dir().join("automations.json");
+                            let backup =
+                                macmon_core::secure_fs::quarantine_corrupt(&store_path).ok();
+                            tracing::error!(
+                                error = %e,
+                                backup = ?backup,
+                                "automations store is corrupt; moved aside and starting with no rules"
+                            );
+                        }
                     }
                 }
             }
             Err(e) => {
-                eprintln!("[automations] failed to open store for rule loading: {e}");
+                tracing::error!(error = %e, "failed to open automations store for rule loading");
             }
         }
         *is_init = true;

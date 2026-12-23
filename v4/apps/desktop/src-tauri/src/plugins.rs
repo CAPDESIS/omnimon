@@ -203,12 +203,17 @@ fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_,
 }
 
 fn plugin_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let root = app
+    let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|err| format!("plugin data dir unavailable: {err}"))?
-        .join("plugins");
-    fs::create_dir_all(root.join("scripts")).map_err(|err| err.to_string())?;
+        .map_err(|err| format!("plugin data dir unavailable: {err}"))?;
+    // Private dirs (#149): tighten the app-owned tree to 0700 even when a
+    // looser directory already existed (e.g. created by the store plugin).
+    macmon_core::secure_fs::ensure_private_dir(&data_dir).map_err(|err| err.to_string())?;
+    let root = data_dir.join("plugins");
+    macmon_core::secure_fs::ensure_private_dir(&root).map_err(|err| err.to_string())?;
+    macmon_core::secure_fs::ensure_private_dir(&root.join("scripts"))
+        .map_err(|err| err.to_string())?;
     Ok(root)
 }
 

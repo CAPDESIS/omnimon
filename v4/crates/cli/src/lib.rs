@@ -100,6 +100,16 @@ enum Commands {
     },
     /// Run system health and native driver checks
     Doctor,
+    /// Export a local backup bundle (settings, automation rules, plugin manifest)
+    ExportBackup {
+        /// Destination bundle path (JSON)
+        path: std::path::PathBuf,
+    },
+    /// Import a local backup bundle, backing up replaced files first
+    ImportBackup {
+        /// Bundle path (JSON) produced by export-backup
+        path: std::path::PathBuf,
+    },
     /// Launch the real-time terminal UI (htop-style)
     Tui,
     /// Show real-time network telemetry (throughput per process, connections)
@@ -1534,6 +1544,26 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 return Err(EXIT_IO);
             }
         }
+        Commands::ExportBackup { path } => {
+            let data_dir = core::settings::omnimon_data_dir();
+            match core::backup::export_backup(&data_dir, path) {
+                Ok(written) => println!("Backup exported to {}", written.display()),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    return Err(EXIT_IO);
+                }
+            }
+        }
+        Commands::ImportBackup { path } => {
+            let data_dir = core::settings::omnimon_data_dir();
+            match core::backup::import_backup(path, &data_dir) {
+                Ok(()) => println!("Backup imported into {}", data_dir.display()),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    return Err(EXIT_IO);
+                }
+            }
+        }
         Commands::Doctor => {
             run_doctor_with(|| {
                 let entry = keyring::Entry::new("omnimon_crabnebula", "doctor_probe")
@@ -2266,6 +2296,14 @@ mod tests {
             detect_platform_arch("omnimon-universal.dmg"),
             ("macos".into(), "universal".into())
         );
+    }
+
+    #[test]
+    fn backup_subcommands_parse() {
+        let cli = Cli::parse_from(["omnimon", "export-backup", "/tmp/bundle.json"]);
+        assert!(matches!(cli.command, Commands::ExportBackup { .. }));
+        let cli = Cli::parse_from(["omnimon", "import-backup", "/tmp/bundle.json"]);
+        assert!(matches!(cli.command, Commands::ImportBackup { .. }));
     }
 
     #[test]

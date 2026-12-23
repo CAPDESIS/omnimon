@@ -4,6 +4,7 @@ pub mod ai;
 pub mod app_icons;
 pub mod audit;
 pub mod audit_trail;
+pub mod backup;
 pub mod browser;
 pub mod cloud;
 pub mod crypto;

@@ -61,7 +61,7 @@ Strict CSP in `v4/apps/desktop/src-tauri/tauri.conf.json`:
 
 All AI provider calls (OpenRouter, Anthropic, Gemini, and local Ollama at `http://localhost:11434` / `http://127.0.0.1:11434`) and CrabNebula Cloud uploads (`https://api.crabnebula.dev/v1`) originate from native Rust (`core::ai` / `core::cloud`) via Tauri IPC rather than browser `fetch`, so the webview `connect-src` stays restricted to `'self'`. `img-src 'self' data:` permits native process icons and inline SVG UI icons.
 
-Cloud sync is a one-way encrypted telemetry upload: it is **not** a backup and cannot restore settings, rules, or preferences on another machine. Back up the local app data directory yourself if you need portability.
+Cloud sync is a one-way encrypted telemetry upload: it is **not** a backup and cannot restore settings, rules, or preferences on another machine. Back up the local app data directory yourself if you need portability. For a local restore path, use `omnimon export-backup <path>` / `omnimon import-backup <path>` (settings, automation rules and plugin manifest in one JSON bundle; plugin scripts are not included).
 
 ### 9. Lua plugins (restricted stdlib, not a sandbox)
 Embedded Lua 5.4 plugins load only `coroutine`/`table`/`string`/`utf8`/`math`. `io`, `os`, `package`, and `debug` are not loaded; `load`/`loadfile`/`dofile` are nilled. Memory (1 MiB) and instruction-budget (150 ms) limits apply. This is **not** a process/seccomp sandbox. Only install scripts you trust.
@@ -146,7 +146,7 @@ CSP estricto en `v4/apps/desktop/src-tauri/tauri.conf.json`:
 
 Todas las llamadas a proveedores de IA (OpenRouter, Anthropic, Gemini y Ollama local en `http://localhost:11434` / `http://127.0.0.1:11434`) y CrabNebula Cloud (`https://api.crabnebula.dev/v1`) se originan en Rust nativo (`core::ai` / `core::cloud`) vía IPC de Tauri y no mediante `fetch` del webview, manteniendo `connect-src` acotado a `'self'`. `img-src 'self' data:` habilita los iconos nativos de procesos y SVG en línea.
 
-La sincronización cloud es una subida de telemetría cifrada en un solo sentido: **no** es una copia de seguridad y no puede restaurar ajustes, reglas ni preferencias en otra máquina. Haz tu propia copia del directorio de datos local si necesitas portabilidad.
+La sincronización cloud es una subida de telemetría cifrada en un solo sentido: **no** es una copia de seguridad y no puede restaurar ajustes, reglas ni preferencias en otra máquina. Haz tu propia copia del directorio de datos local si necesitas portabilidad. Como ruta local de restauración usa `omnimon export-backup <ruta>` / `omnimon import-backup <ruta>` (ajustes, reglas de automatización y manifiesto de plugins en un único bundle JSON; los scripts de plugins no se incluyen).
 
 ### 9. Plugins Lua (stdlib restringida, no es sandbox)
 Los plugins Lua 5.4 embebidos cargan solo `coroutine`/`table`/`string`/`utf8`/`math`. No se cargan `io`, `os`, `package` ni `debug`; `load`/`loadfile`/`dofile` se anulan. Hay tope de memoria (1 MiB) y presupuesto de instrucciones (150 ms). **No** es un sandbox de proceso/seccomp. Solo instala scripts de confianza.

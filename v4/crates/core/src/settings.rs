@@ -196,11 +196,27 @@ pub fn sanitize_settings(settings: &mut Settings) {
     }
 }
 
-pub fn get_settings_path() -> PathBuf {
-    let mut path = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+/// Single resolver for the app data directory (#149; also added by #489,
+/// dedupe at integration).
+///
+/// Order: `OMNIMON_DATA_DIR` env override (support/portable runs) >
+/// `dirs::data_dir()` (honors `XDG_DATA_HOME` on Linux) + identifier.
+/// Settings, the plugin engine and the backup module resolve through here
+/// so the override moves every writable store together.
+pub fn omnimon_data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("OMNIMON_DATA_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let mut path = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     path.push("com.omnimon.desktop");
-    path.push("preferences.json");
     path
+}
+
+pub fn get_settings_path() -> PathBuf {
+    omnimon_data_dir().join("preferences.json")
 }
 
 pub fn read_settings() -> Settings {
@@ -498,5 +514,51 @@ mod tests {
 
         let serialized = serde_json::to_string(&from_legacy_cli).unwrap();
         assert!(serialized.contains("\"localePreference\":\"es\""));
+    }
+}
+
+#[cfg(test)]
+mod concurrent_write_tests {
+    use super::*;
+
+    /// #149 acceptance: 8 threads x 50 atomic writes to one settings file;
+    /// every concurrent read must observe complete, parseable JSON (never a
+    /// torn file) and the final file must be `0600` on Unix.
+    #[test]
+    fn concurrent_settings_writes_always_parse() {
+        let dir =
+            std::env::temp_dir().join(format!("omnimon-settings-conc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            let p = path.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..50u64 {
+                    let s = Settings {
+                        poll_interval_ms: Some(1000 + t * 1000 + i),
+                        ..Settings::default()
+                    };
+                    write_settings_to(&p, &s).expect("write_settings_to");
+                    let bytes = std::fs::read(&p).expect("read during writes");
+                    let parsed: Settings =
+                        serde_json::from_slice(&bytes).expect("concurrent write left torn JSON");
+                    assert!(parsed.poll_interval_ms.is_some());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
