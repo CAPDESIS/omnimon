@@ -1995,84 +1995,113 @@ where
     Ok((full_text, tool_call))
 }
 
-/// Decoder UTF-8 incremental para streams SSE (#305): los chunks TCP
-/// pueden partir un carácter multibyte entre dos lecturas; decodificar
-/// chunk a chunk con pérdida lo convertía en U+FFFD. Aquí solo se emite
-/// el prefijo UTF-8 completo y la cola incompleta se conserva para el
-/// siguiente chunk. Byte realmente inválido (error_len presente) ⇒
-/// lossy inmediato, sin quedarse atascado.
-struct Utf8ChunkDecoder {
+/// Upper bound for one SSE line. A server that never sends a line break must
+/// not grow the buffer without limit (#305).
+const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+
+/// Reassembles SSE lines from raw network chunks (#305).
+///
+/// Chunks are not aligned to UTF-8 boundaries, so bytes are buffered and only
+/// complete lines are decoded: a multibyte character split between two chunks
+/// never turns into U+FFFD.
+#[derive(Default)]
+struct SseLineBuffer {
     pending: Vec<u8>,
 }
 
-impl Utf8ChunkDecoder {
-    fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, chunk: &[u8]) -> String {
+impl SseLineBuffer {
+    /// Appends `chunk` and hands every complete line to `on_line`. Returns
+    /// `Ok(true)` as soon as the handler asks to stop.
+    fn push(
+        &mut self,
+        chunk: &[u8],
+        on_line: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<bool, String> {
+        // Bytes that were already pending hold no line break.
+        let mut scan_from = self.pending.len();
         self.pending.extend_from_slice(chunk);
-        match std::str::from_utf8(&self.pending) {
-            Ok(valid) => {
-                let out = valid.to_string();
-                self.pending.clear();
-                out
-            }
-            Err(err) if err.error_len().is_some() => {
-                let out = String::from_utf8_lossy(&self.pending).into_owned();
-                self.pending.clear();
-                out
-            }
-            Err(err) => {
-                let valid_up_to = err.valid_up_to();
-                let out = String::from_utf8_lossy(&self.pending[..valid_up_to]).into_owned();
-                self.pending.drain(..valid_up_to);
-                out
+
+        let mut line_start = 0;
+        let mut stop = false;
+        while let Some(offset) = self.pending[scan_from..].iter().position(|b| *b == b'\n') {
+            let line_end = scan_from + offset;
+            stop = deliver_sse_line(&self.pending[line_start..line_end], on_line);
+            line_start = line_end + 1;
+            scan_from = line_start;
+            if stop {
+                break;
             }
         }
+        self.pending.drain(..line_start);
+
+        if !stop && self.pending.len() > MAX_SSE_LINE_BYTES {
+            return Err(format!(
+                "AI stream line exceeds {MAX_SSE_LINE_BYTES} bytes without a line break"
+            ));
+        }
+        Ok(stop)
     }
 
-    /// Cola al cerrar el stream: lo que quede sale con pérdida (un
-    /// carácter truncado al EOF solo puede ser U+FFFD).
-    fn finish(&mut self) -> String {
-        let out = String::from_utf8_lossy(&self.pending).into_owned();
-        self.pending.clear();
-        out
+    /// Delivers the unterminated last line once the stream reaches EOF.
+    fn finish(&mut self, on_line: &mut dyn FnMut(&str) -> bool) {
+        let rest = std::mem::take(&mut self.pending);
+        deliver_sse_line(&rest, on_line);
     }
 }
 
-/// Drena líneas completas (`\n`) de `buffer` hacia `on_line`; si el
-/// handler devuelve true se para (señal `[DONE]`). Con `flush` la última
-/// línea sin terminar también se entrega al EOF en vez de descartarla
-/// (#305). Devuelve true si el handler pidió parar.
-fn drain_sse_lines(
-    buffer: &mut String,
-    flush: bool,
-    on_line: &mut dyn FnMut(&str) -> bool,
-) -> bool {
-    loop {
-        match buffer.find('\n') {
-            Some(pos) => {
-                let line = buffer[..pos].trim_end().to_string();
-                buffer.drain(..=pos);
-                if !line.is_empty() && on_line(&line) {
-                    return true;
-                }
-            }
-            None => {
-                if flush && !buffer.is_empty() {
-                    let line = buffer.trim_end().to_string();
-                    buffer.clear();
-                    if !line.is_empty() && on_line(&line) {
-                        return true;
-                    }
-                }
-                return false;
+fn deliver_sse_line(raw: &[u8], on_line: &mut dyn FnMut(&str) -> bool) -> bool {
+    let line = String::from_utf8_lossy(raw);
+    let line = line.trim_end();
+    !line.is_empty() && on_line(line)
+}
+
+/// Payload of a `data` field. The space after the colon is optional in SSE.
+fn sse_data(line: &str) -> Option<&str> {
+    let data = line.strip_prefix("data:")?;
+    Some(data.strip_prefix(' ').unwrap_or(data))
+}
+
+/// Handles one line of an OpenAI-compatible stream; returns true on `[DONE]`.
+fn handle_openai_sse_line(line: &str, full_text: &mut String, on_token: &dyn Fn(&str)) -> bool {
+    let Some(data) = sse_data(line) else {
+        return false;
+    };
+    if data == "[DONE]" {
+        return true;
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+        if let Some(content) = parsed
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("delta"))
+            .and_then(|d| d.get("content"))
+            .and_then(|c| c.as_str())
+        {
+            full_text.push_str(content);
+            on_token(content);
+        }
+    }
+    false
+}
+
+/// Handles one line of an Anthropic stream. It never asks to stop.
+fn handle_anthropic_sse_line(line: &str, full_text: &mut String, on_token: &dyn Fn(&str)) -> bool {
+    let Some(data) = sse_data(line) else {
+        return false;
+    };
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+        if parsed.get("type").and_then(|t| t.as_str()) == Some("content_block_delta") {
+            if let Some(text) = parsed
+                .get("delta")
+                .and_then(|d| d.get("text"))
+                .and_then(|t| t.as_str())
+            {
+                full_text.push_str(text);
+                on_token(text);
             }
         }
     }
+    false
 }
 
 /// Reads an OpenAI-compatible SSE stream and emits tokens via the callback.
@@ -2085,42 +2114,19 @@ where
     F: Fn(&str) + Send + Sync,
 {
     let mut full_text = String::new();
-    let mut buffer = String::new();
-    let mut decoder = Utf8ChunkDecoder::new();
+    let mut lines = SseLineBuffer::default();
     let mut stream = resp.bytes_stream();
-
-    let mut handle_line = |line: &str| -> bool {
-        if let Some(data) = line.strip_prefix("data: ") {
-            if data == "[DONE]" {
-                return true;
-            }
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
-                if let Some(content) = parsed
-                    .get("choices")
-                    .and_then(|c| c.get(0))
-                    .and_then(|c| c.get("delta"))
-                    .and_then(|d| d.get("content"))
-                    .and_then(|c| c.as_str())
-                {
-                    full_text.push_str(content);
-                    on_token(content);
-                }
-            }
-        }
-        false
-    };
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        buffer.push_str(&decoder.push(&chunk));
-        if drain_sse_lines(&mut buffer, false, &mut handle_line) {
+        let done = lines.push(&chunk, &mut |line| {
+            handle_openai_sse_line(line, &mut full_text, on_token)
+        })?;
+        if done {
             return Ok(full_text);
         }
     }
-    // EOF: entregar la cola decodificada y la última línea sin '\n'
-    // en vez de descartar el frame final (#305).
-    buffer.push_str(&decoder.finish());
-    drain_sse_lines(&mut buffer, true, &mut handle_line);
+    lines.finish(&mut |line| handle_openai_sse_line(line, &mut full_text, on_token));
     Ok(full_text)
 }
 
@@ -2134,36 +2140,16 @@ where
     F: Fn(&str) + Send + Sync,
 {
     let mut full_text = String::new();
-    let mut buffer = String::new();
-    let mut decoder = Utf8ChunkDecoder::new();
+    let mut lines = SseLineBuffer::default();
     let mut stream = resp.bytes_stream();
-
-    let mut handle_line = |line: &str| -> bool {
-        if let Some(data) = line.strip_prefix("data: ") {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
-                let event_type = parsed.get("type").and_then(|t| t.as_str());
-                if event_type == Some("content_block_delta") {
-                    if let Some(text) = parsed
-                        .get("delta")
-                        .and_then(|d| d.get("text"))
-                        .and_then(|t| t.as_str())
-                    {
-                        full_text.push_str(text);
-                        on_token(text);
-                    }
-                }
-            }
-        }
-        false
-    };
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        buffer.push_str(&decoder.push(&chunk));
-        drain_sse_lines(&mut buffer, false, &mut handle_line);
+        lines.push(&chunk, &mut |line| {
+            handle_anthropic_sse_line(line, &mut full_text, on_token)
+        })?;
     }
-    buffer.push_str(&decoder.finish());
-    drain_sse_lines(&mut buffer, true, &mut handle_line);
+    lines.finish(&mut |line| handle_anthropic_sse_line(line, &mut full_text, on_token));
     Ok(full_text)
 }
 
@@ -2597,69 +2583,97 @@ mod tests {
         assert_eq!(truncate_bytes(&over, 500).len(), 500);
     }
 
-    // --- Utf8ChunkDecoder + drain_sse_lines (#305) ---
+    // --- SSE reassembly from raw chunks (#305) ---
 
-    #[test]
-    fn utf8_decoder_reassembles_multibyte_split_across_chunks() {
-        let mut decoder = Utf8ChunkDecoder::new();
-        // 'á' (C3 A1) y '🦀' (F0 9F A6 80) partidos entre chunks.
-        assert_eq!(decoder.push(b"hola \xc3"), "hola ");
-        assert_eq!(decoder.push(b"\xa1 \xf0\x9f"), "á ");
-        assert_eq!(decoder.push(b"\xa6\x80 fin"), "🦀 fin");
-        assert_eq!(decoder.finish(), "");
+    type SseLineHandler = fn(&str, &mut String, &dyn Fn(&str)) -> bool;
+
+    /// Feeds `chunks` through the production line buffer and `handler`;
+    /// returns the assembled text and the emitted tokens.
+    fn run_sse(handler: SseLineHandler, chunks: &[&[u8]]) -> Result<(String, Vec<String>), String> {
+        let tokens = std::cell::RefCell::new(Vec::new());
+        let on_token = |token: &str| tokens.borrow_mut().push(token.to_string());
+        let mut full_text = String::new();
+        let mut lines = SseLineBuffer::default();
+        let mut done = false;
+        for chunk in chunks {
+            done = lines.push(chunk, &mut |line| handler(line, &mut full_text, &on_token))?;
+            if done {
+                break;
+            }
+        }
+        if !done {
+            lines.finish(&mut |line| handler(line, &mut full_text, &on_token));
+        }
+        Ok((full_text, tokens.into_inner()))
+    }
+
+    const SSE_TEXT: &str = "diagn\u{f3}stico \u{2014} \u{f1}and\u{fa} \u{1F680}";
+
+    fn sse_frames() -> [(SseLineHandler, String); 2] {
+        [
+            (
+                handle_openai_sse_line,
+                format!(r#"data: {{"choices":[{{"delta":{{"content":"{SSE_TEXT}"}}}}]}}"#),
+            ),
+            (
+                handle_anthropic_sse_line,
+                format!(
+                    r#"data: {{"type":"content_block_delta","delta":{{"text":"{SSE_TEXT}"}}}}"#
+                ),
+            ),
+        ]
     }
 
     #[test]
-    fn utf8_decoder_lossy_on_invalid_bytes_without_sticking() {
-        let mut decoder = Utf8ChunkDecoder::new();
-        let out = decoder.push(b"a\xffb");
-        assert!(out.contains('\u{FFFD}'), "salida: {out:?}");
-        // No queda nada retenido: el siguiente chunk sale limpio.
-        assert_eq!(decoder.push(b"ok"), "ok");
+    fn sse_multibyte_text_survives_every_possible_chunk_split() {
+        for (handler, frame) in sse_frames() {
+            let stream = format!("{frame}\n\n");
+            let bytes = stream.as_bytes();
+            for cut in 0..=bytes.len() {
+                let (text, tokens) =
+                    run_sse(handler, &[&bytes[..cut], &bytes[cut..]]).expect("stream");
+                assert_eq!(text, SSE_TEXT, "cut at byte {cut}");
+                assert_eq!(tokens, [SSE_TEXT], "cut at byte {cut}");
+            }
+        }
     }
 
     #[test]
-    fn utf8_decoder_finish_flushes_truncated_tail() {
-        let mut decoder = Utf8ChunkDecoder::new();
-        assert_eq!(decoder.push(b"\xc3"), "");
-        assert_eq!(decoder.finish(), "\u{FFFD}");
+    fn sse_last_frame_without_line_break_is_delivered_at_eof() {
+        for (handler, frame) in sse_frames() {
+            let (text, tokens) = run_sse(handler, &[frame.as_bytes()]).expect("stream");
+            assert_eq!(text, SSE_TEXT);
+            assert_eq!(tokens, [SSE_TEXT]);
+        }
     }
 
     #[test]
-    fn drain_sse_lines_flush_delivers_unterminated_last_line() {
-        let mut buffer = "data: one\ndata: two".to_string();
-        let mut seen: Vec<String> = Vec::new();
-        let stopped = drain_sse_lines(&mut buffer, true, &mut |line| {
-            seen.push(line.to_string());
-            false
-        });
-        assert!(!stopped);
-        assert_eq!(seen, ["data: one", "data: two"]);
-        assert!(buffer.is_empty());
+    fn sse_accepts_data_field_without_space_and_crlf() {
+        for (handler, frame) in sse_frames() {
+            let stream = format!("{}\r\n\r\n", frame.replacen("data: ", "data:", 1));
+            let (text, _) = run_sse(handler, &[stream.as_bytes()]).expect("stream");
+            assert_eq!(text, SSE_TEXT);
+        }
     }
 
     #[test]
-    fn drain_sse_lines_without_flush_keeps_partial_line() {
-        let mut buffer = "data: one\ndata: tw".to_string();
-        let mut seen: Vec<String> = Vec::new();
-        drain_sse_lines(&mut buffer, false, &mut |line| {
-            seen.push(line.to_string());
-            false
-        });
-        assert_eq!(seen, ["data: one"]);
-        assert_eq!(buffer, "data: tw");
+    fn sse_done_marker_stops_the_openai_stream() {
+        let stream = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+            "data: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n",
+        );
+        let (text, _) = run_sse(handle_openai_sse_line, &[stream.as_bytes()]).expect("stream");
+        assert_eq!(text, "a");
     }
 
     #[test]
-    fn drain_sse_lines_stops_when_handler_asks() {
-        let mut buffer = "data: [DONE]\ndata: never".to_string();
-        let mut seen: Vec<String> = Vec::new();
-        let stopped = drain_sse_lines(&mut buffer, true, &mut |line| {
-            seen.push(line.to_string());
-            line.ends_with("[DONE]")
-        });
-        assert!(stopped);
-        assert_eq!(seen, ["data: [DONE]"]);
+    fn sse_line_without_break_is_bounded() {
+        let half = vec![b'x'; MAX_SSE_LINE_BYTES / 2];
+        assert!(run_sse(handle_openai_sse_line, &[&half, &half]).is_ok());
+        let err = run_sse(handle_openai_sse_line, &[&half, &half, b"x"])
+            .expect_err("oversized line must fail");
+        assert!(err.contains("without a line break"), "{err}");
     }
 
     // --- Env URL override validation (#341) ---
