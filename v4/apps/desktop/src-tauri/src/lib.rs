@@ -246,11 +246,16 @@ static TAB_CACHE: OnceLock<Mutex<(Arc<Vec<BrowserTab>>, Instant)>> = OnceLock::n
 /// How often to actually run AppleScript/CDP (seconds).
 const TAB_CACHE_TTL_SECS: u64 = 5;
 
+/// `Instant::now() - d` sin pánico por underflow con uptime corto (#310).
+fn instant_ago(d: std::time::Duration) -> Instant {
+    Instant::now().checked_sub(d).unwrap_or_else(Instant::now)
+}
+
 fn tab_cache() -> &'static Mutex<(Arc<Vec<BrowserTab>>, Instant)> {
     TAB_CACHE.get_or_init(|| {
         Mutex::new((
             Arc::new(Vec::new()),
-            Instant::now() - std::time::Duration::from_secs(TAB_CACHE_TTL_SECS + 1),
+            instant_ago(std::time::Duration::from_secs(TAB_CACHE_TTL_SECS + 1)),
         ))
     })
 }
@@ -1599,6 +1604,15 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn instant_ago_never_panics_on_max_offset() {
+        // Duration::MAX desborda cualquier época: la resta directa entra
+        // en panic ("overflow when subtracting duration from instant");
+        // checked_sub cae al instante actual (#310).
+        let got = super::instant_ago(std::time::Duration::from_secs(u64::MAX));
+        assert!(got.elapsed() < std::time::Duration::from_secs(60));
+    }
+
     #[test]
     fn system_stats_reports_real_total_processes_not_truncated_list() {
         let snapshot = macmon_core::telemetry::TelemetrySnapshot {

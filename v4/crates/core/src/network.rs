@@ -15,6 +15,15 @@ const CAPTURE_QUEUE_DEPTH: usize = 8;
 const CAPTURE_BACKOFF_MIN_MS: u64 = 15;
 const CAPTURE_BACKOFF_MAX_MS: u64 = 250;
 
+/// `Instant::now() - d` sin pánico por underflow: con uptime del proceso
+/// menor que `d` la resta directa entra en panic/abort (#310). Si no hay
+/// instante previo válido se usa el actual, perdiendo solo el marcado
+/// "stale" inicial en ese arranque temprano.
+#[allow(dead_code)] // los colectores que lo usan van tras cfg de plataforma/feature
+fn instant_ago(d: Duration) -> Instant {
+    Instant::now().checked_sub(d).unwrap_or_else(Instant::now)
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NetworkCaptureBackend {
     Ebpf,
@@ -550,9 +559,9 @@ fn parse_lsof_socket_line(net_raw: &str) -> Option<ParsedLsofSocket> {
 #[cfg(all(target_os = "macos", feature = "network-capture"))]
 mod macos {
     use super::{
-        parse_lsof_socket_line, pcap_stat_total_drops, CollectorWindow, NativeCollector,
-        ProcessConnectionEvent, ProcessTrafficAcc, SocketAttributionTable, TrafficDirection,
-        TransportProtocol,
+        instant_ago, parse_lsof_socket_line, pcap_stat_total_drops, CollectorWindow,
+        NativeCollector, ProcessConnectionEvent, ProcessTrafficAcc, SocketAttributionTable,
+        TrafficDirection, TransportProtocol,
     };
     use pcap::{Active, Capture, Device};
     use std::collections::HashMap;
@@ -616,7 +625,7 @@ mod macos {
                 cap: Some(open_default_capture()?),
                 active_flag: Arc::new(AtomicBool::new(true)),
                 sockets: SocketAttributionTable::default(),
-                map_refreshed_at: Instant::now() - Duration::from_secs(10),
+                map_refreshed_at: instant_ago(Duration::from_secs(10)),
             })
         }
 
@@ -1073,9 +1082,9 @@ impl WinDivertAddress {
 #[cfg(all(target_os = "windows", feature = "network-capture"))]
 mod windows_collector {
     use super::{
-        parse_endpoint_token, CollectorWindow, NativeCollector, ProcessConnectionEvent,
-        ProcessTrafficAcc, SocketAttributionTable, TrafficDirection, TransportProtocol,
-        WinDivertAddress,
+        instant_ago, parse_endpoint_token, CollectorWindow, NativeCollector,
+        ProcessConnectionEvent, ProcessTrafficAcc, SocketAttributionTable, TrafficDirection,
+        TransportProtocol, WinDivertAddress,
     };
     use std::collections::HashMap;
     use std::process::Command;
@@ -1116,7 +1125,7 @@ mod windows_collector {
             Ok(Self {
                 handle: Some(handle),
                 sockets: SocketAttributionTable::default(),
-                map_refreshed_at: Instant::now() - Duration::from_secs(10),
+                map_refreshed_at: instant_ago(Duration::from_secs(10)),
             })
         }
 
@@ -1364,6 +1373,24 @@ fn parse_ipv4_transport_inner(frame: &[u8], ip_offset: usize) -> Option<ParsedTr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- instant_ago: sin underflow con uptime corto (#310) ---
+
+    #[test]
+    fn instant_ago_never_panics_on_max_offset() {
+        // Duration::MAX desborda cualquier época: la resta directa entra
+        // en panic ("overflow when subtracting duration from instant");
+        // checked_sub cae al instante actual (#310).
+        let got = instant_ago(Duration::from_secs(u64::MAX));
+        assert!(got.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn instant_ago_small_offset_is_in_the_past() {
+        let before = Instant::now();
+        let got = instant_ago(Duration::from_secs(1));
+        assert!(got <= before);
+    }
 
     // --- per-interface delta aggregation (#314) ---
 
