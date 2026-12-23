@@ -1,13 +1,11 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { ipcHasCloudKey, ipcSaveCloudKey, ipcSyncCloud } from "../lib/ipc";
   import { onMount } from "svelte";
   import { t } from "../lib/i18n";
   import { localizeBackendError } from "../lib/localizedUi";
   import { cloudSyncEnabled, savePreferences } from "../stores/preferences";
 
   import Button from "./Button.svelte";
-
-  type CloudSyncResult = { uploaded_bytes: number; sha256: string };
 
   let key = $state("");
   // #340: the stored key never crosses into the webview. The backend
@@ -25,7 +23,7 @@
     const loadKey = async () => {
       loadingKey = true;
       try {
-        const stored = await invoke<boolean>("has_cloud_key");
+        const stored = await ipcHasCloudKey();
         if (!mounted) return;
         hasStoredKey = stored;
       } catch (e) {
@@ -53,7 +51,7 @@
     status = "";
     syncState = "idle";
     try {
-      await invoke<void>("save_cloud_key", { key });
+      await ipcSaveCloudKey(key);
       // Secret handled: drop it from webview state (#340) and flip to
       // the saved placeholder so the input renders empty again.
       key = "";
@@ -82,7 +80,7 @@
     syncState = "idle";
     try {
       await savePreferences();
-      const result = await invoke<CloudSyncResult>("sync_cloud");
+      const result = await ipcSyncCloud();
       syncState = "success";
       status = t("cloudSync.syncSuccess", { bytes: result.uploaded_bytes });
     } catch (e) {

@@ -158,7 +158,7 @@
     "webContentProcess": "web content process"
   },
   "settings": {
-    "title": "OmniMon Settings",
+    "aiTitle": "AI Settings",
     "closeSettings": "Close settings",
     "provider": "Provider",
     "model": "Model",
@@ -314,6 +314,7 @@
     "aiKillQuestion": "Is it safe to terminate these processes? {processes}. Analyze if any are critical to the system or if closing them could cause data loss.",
     "metricsFetchFailedTitle": "Metrics fetch failed",
     "metricsFetchFailedMessage": "Repeated errors ({count}x): {error}",
+    "metricsUnavailable": "Metrics unavailable: {error}",
     "partialKillTitle": "Some processes could not be killed",
     "killErrorTitle": "Kill failed",
     "killMissingIdentity": "Cannot kill: process start time is unknown, so a recycled PID would be at risk."
@@ -493,7 +494,7 @@
     "upload": "Upload",
     "peak": "Peak",
     "processes": "Processes",
-    "inbound": "Inbound (KB/s)",
+    "inbound": "Inbound",
     "outbound": "Outbound",
     "process": "Process",
     "destination": "Destination",
@@ -518,7 +519,7 @@
     "hosts": "Active hosts",
     "mapReady": "Topology ready",
     "enableAlerts": "Enable download alerts",
-    "heavyDownloaders": "{count} process(es) consuming high bandwidth (e.g. {name}).",
+    "heavyDownloaders": "{count} process(es) with high total downloads (e.g. {name}).",
     "captureBackendUnknown": "Unknown backend",
     "captureNeedsBpf": "Packet capture needs BPF permissions (ChmodBPF or sudo): showing fallback data",
     "captureBackendUnavailable": "eBPF capture unavailable (needs a BPF object, not bundled, and CAP_BPF/CAP_PERFMON): showing fallback data",

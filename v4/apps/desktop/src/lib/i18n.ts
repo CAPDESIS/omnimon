@@ -58,7 +58,7 @@ export function modKey(): string {
 // the old language after a locale switch while <html lang> already changed.
 // Calling this inside t() makes every template or $derived expression that
 // uses t() re-run when the resolved locale changes (no-op outside effects).
-const trackLocale = createSubscriber((update) => {
+export const trackLocale = createSubscriber((update) => {
   let initial = true;
   return resolvedLocale.subscribe(() => {
     if (initial) {

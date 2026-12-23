@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
   import { theme } from "../stores/preferences";
   import { t } from "../lib/i18n";
+  import { formatRate, formatPercent } from "../lib/formatting";
   import type { MetricPoint } from "../stores/metricsHistory";
   import {
     createChart,
@@ -65,14 +66,8 @@
     return hex + alpha;
   }
 
-  function fmtBytes(v: number): string {
-    if (v >= 1_048_576) return (v / 1_048_576).toFixed(1) + " MB/s";
-    if (v >= 1024) return (v / 1024).toFixed(1) + " KB/s";
-    return v.toFixed(0) + " B/s";
-  }
-
   function fmtPercent(v: number): string {
-    return v.toFixed(1) + "%";
+    return formatPercent(v);
   }
 
   function fmtMegabytes(v: number): string {
@@ -93,8 +88,9 @@
       return {
         type: "custom" as const,
         minMove: 1,
-        formatter: fmtBytes,
-        tickmarksFormatter: (vals: number[]) => vals.map(fmtBytes),
+        // Wrapped: map() would pass the index as formatRate's precision.
+        formatter: (v: number) => formatRate(v),
+        tickmarksFormatter: (vals: number[]) => vals.map((v) => formatRate(v)),
       };
     }
     if (priceFormat === "megabytes") {
@@ -268,8 +264,10 @@
             }
           }
         }
+      } else if (lastPt.time === prevTime) {
+        // Polls faster than 1s replace the sample of the current second (#166).
+        seriesApis[i].update({ time: lastPt.time as Time, value: lastPt.value });
       }
-      // else: lastPt.time === prevTime — no new data, skip entirely
 
       lastSyncedTime[i] = lastPt.time;
       lastSyncedLen[i] = data.length;

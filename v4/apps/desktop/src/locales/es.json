@@ -158,7 +158,7 @@
     "webContentProcess": "proceso de contenido web"
   },
   "settings": {
-    "title": "Ajustes de OmniMon",
+    "aiTitle": "Ajustes de IA",
     "closeSettings": "Cerrar ajustes",
     "provider": "Proveedor",
     "model": "Modelo",
@@ -314,6 +314,7 @@
     "aiKillQuestion": "¿Es seguro terminar estos procesos? {processes}. Analiza si alguno es crítico para el sistema o si cerrarlos podría causar pérdida de datos.",
     "metricsFetchFailedTitle": "Falló la carga de métricas",
     "metricsFetchFailedMessage": "Errores repetidos ({count}x): {error}",
+    "metricsUnavailable": "Métricas no disponibles: {error}",
     "partialKillTitle": "No se pudieron terminar algunos procesos",
     "killErrorTitle": "Falló la terminación",
     "killMissingIdentity": "No se puede terminar: falta la hora de inicio, y un PID reciclado podría recibir la señal."
@@ -493,7 +494,7 @@
     "upload": "Subida",
     "peak": "Pico",
     "processes": "Procesos",
-    "inbound": "Entrada (KB/s)",
+    "inbound": "Entrada",
     "outbound": "Salida",
     "process": "Proceso",
     "destination": "Destino",
@@ -518,7 +519,7 @@
     "hosts": "Hosts activos",
     "mapReady": "Topología lista",
     "enableAlerts": "Activar alertas de descarga",
-    "heavyDownloaders": "{count} proceso(s) consumiendo mucho ancho de banda (ej. {name}).",
+    "heavyDownloaders": "{count} proceso(s) con descargas totales altas (ej. {name}).",
     "captureNeedsBpf": "La captura de paquetes requiere permisos BPF (ChmodBPF o sudo): mostrando datos alternativos",
     "captureBackendUnknown": "Motor desconocido",
     "captureBackendUnavailable": "Captura eBPF no disponible (requiere un objeto BPF, no incluido, y CAP_BPF/CAP_PERFMON): mostrando datos alternativos",

@@ -43,7 +43,7 @@ describe("CloudSync", () => {
     // The key stays in the Rust keyring: the input must be empty, with
     // only the saved-state placeholder hinting that a key exists.
     expect(input).toHaveValue("");
-    expect(input).toHaveAttribute("placeholder", PLACEHOLDER_SAVED);
+    await waitFor(() => expect(input).toHaveAttribute("placeholder", PLACEHOLDER_SAVED));
     expect(mockInvoke).not.toHaveBeenCalledWith("get_cloud_key");
 
     await fireEvent.click(screen.getByText("Sync now"));
