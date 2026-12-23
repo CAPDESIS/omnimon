@@ -39,7 +39,9 @@ jobs:
     # Public repo: GitHub-hosted runners only, never the CAPDESIS fleet
     # runners (same policy as omnimon-ci.yml).
     # Linux runner: without --online the audit reads only the cask source, and
-    # --os=macos evaluates it as macOS would, so no macOS machine is needed.
+    # --os=tahoe evaluates it as that macOS would, so no macOS machine is needed.
+    # Name a release: the generic --os=macos asks for API data that Homebrew
+    # does not publish (404).
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -56,4 +58,4 @@ jobs:
           brew trust local/omnimon
           # Keep the Homebrew API enabled: disabling it clones homebrew/core
           # (1.5 GB) only to compare the cask name with formula names.
-          brew audit --cask --strict --os=macos --arch=all local/omnimon/omnimon
+          brew audit --cask --strict --os=tahoe --arch=all local/omnimon/omnimon
