@@ -63,6 +63,9 @@ describe("metricsHistory", () => {
 
   it("dedupes snapshots within the same second by replacing the latest sample (#166)", () => {
     vi.useFakeTimers();
+    // Start on a whole second: the fake clock inherits the real one, and a
+    // start in the last 100 ms would put both samples in different seconds.
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
     try {
       pushMetrics(makeStats({ ram_used_pct: 40 }), 10);
       vi.advanceTimersByTime(100);
