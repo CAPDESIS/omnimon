@@ -538,14 +538,28 @@ fn check_new_external_connection(
     exclude_known: bool,
     state: &EvaluatorState,
 ) -> Option<RuleCandidate> {
+    // Con exclude_known hay que mirar TODAS las externas, no solo la
+    // primera: si la primera es un destino ya conocido sin debounce en
+    // curso no debe tapar a una conexión nueva posterior. Y un destino
+    // conocido que YA está en debounce para esta regla debe seguir
+    // contando: se recuerda al final de su primer tick, así que sin esta
+    // excepción el contador se borra en el segundo tick y la alerta
+    // nunca alcanza REQUIRED_CONSECUTIVE_MATCHES (#320).
     let event = snapshot
         .recent_connections
         .iter()
-        .find(|event| is_external_ip(&event.dst_ip))?;
+        .filter(|event| is_external_ip(&event.dst_ip))
+        .find(|event| {
+            if !exclude_known {
+                return true;
+            }
+            let destination = destination_key(event);
+            !state.known_destinations.contains(&destination)
+                || state
+                    .consecutive_matches
+                    .contains_key(&format!("{}:{}", rule.id, destination))
+        })?;
     let destination = destination_key(event);
-    if exclude_known && state.known_destinations.contains(&destination) {
-        return None;
-    }
 
     Some(RuleCandidate {
         debounce_key: format!("{}:{}", rule.id, destination),
@@ -1116,6 +1130,49 @@ mod tests {
         snapshot.captured_at_unix_ms += 2_000;
         let second = evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state);
         assert!(second.is_empty());
+    }
+
+    #[test]
+    fn new_external_connection_exclude_known_fires_on_third_tick() {
+        // #320: con exclude_known=true, el destino se recuerda al final
+        // del primer tick; sin la excepción de debounce, el segundo tick
+        // lo ve "conocido", aborta y borra el contador — la alerta nunca
+        // alcanza los 3 matches consecutivos.
+        let mut state = EvaluatorState::new();
+        let rules = vec![NetworkAlertRule {
+            id: "external-new".to_string(),
+            name: "Destinos nuevos".to_string(),
+            enabled: true,
+            condition: AlertCondition::NewExternalConnection {
+                exclude_known: true,
+            },
+            severity: AlertSeverity::Warning,
+            cooldown_seconds: 60,
+            notify_ai: false,
+        }];
+
+        let mut snapshot = sample();
+        snapshot.recent_connections = vec![ProcessConnectionEvent {
+            pid: 7,
+            protocol: TransportProtocol::Tcp,
+            direction: TrafficDirection::Outbound,
+            src_ip: "10.0.0.7".to_string(),
+            dst_ip: "1.1.1.1".to_string(),
+            src_port: 55_000,
+            dst_port: 443,
+            bytes: 256,
+        }];
+
+        assert!(evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state).is_empty());
+        snapshot.captured_at_unix_ms += 2_000;
+        assert!(evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state).is_empty());
+        snapshot.captured_at_unix_ms += 2_000;
+        let fired = evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state);
+        assert_eq!(fired.len(), 1, "la alerta debe disparar al tercer tick");
+        assert_eq!(fired[0].destination.as_deref(), Some("1.1.1.1:443"));
+        // Dentro del cooldown (60 s) no vuelve a disparar.
+        snapshot.captured_at_unix_ms += 2_000;
+        assert!(evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state).is_empty());
     }
 
     #[test]
