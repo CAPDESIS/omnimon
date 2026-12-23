@@ -192,13 +192,13 @@
         (results ?? []).filter((r) => r.killed !== false).map((r) => r.pid),
       );
       const confirmedKeys = new Set(confirmedTargets.map((tg) => `${tg.pid}:${tg.startTime}`));
-      const beforeCount = zombies.length;
-      zombies = zombies.filter(
-        (z) => !(confirmedKeys.has(`${z.pid}:${z.startTime}`) && killedPids.has(z.pid)),
-      );
-      if (zombies.length > 0) {
+      const isConfirmed = (z: ZombieCandidate) => confirmedKeys.has(`${z.pid}:${z.startTime}`);
+      zombies = zombies.filter((z) => !(isConfirmed(z) && killedPids.has(z.pid)));
+      // Only confirmed targets count as failures: a zombie that appeared
+      // while the dialog was open was never meant to be killed.
+      if (zombies.some(isConfirmed)) {
         const msg = t("zombieKiller.errorKillAll", {
-          error: `${killedPids.size}/${beforeCount}`,
+          error: `${killedPids.size}/${confirmedZombies.length}`,
         });
         error = msg;
         toast.error(t("processes.killErrorTitle"), msg);
