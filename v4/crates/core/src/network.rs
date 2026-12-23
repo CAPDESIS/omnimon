@@ -27,8 +27,8 @@ fn instant_ago(d: Duration) -> Instant {
 
 /// Validate a user-supplied eBPF object path before it reaches the loader
 /// (#153): the env override is operator-controlled input, so the object
-/// must exist, carry the `.bpf.o` suffix, and — after canonicalization
-/// (which collapses `..` and symlinks) — live under `allowed_dir`. Errors
+/// must exist, carry the `.bpf.o` suffix, and, after canonicalization
+/// (which collapses `..` and symlinks), live under `allowed_dir`. Errors
 /// are generic and never echo the resolved absolute path.
 pub fn validate_ebpf_object_path(raw: &str, allowed_dir: &Path) -> Result<PathBuf, String> {
     let canonical = Path::new(raw)
@@ -1458,16 +1458,18 @@ mod tests {
             .expect_err("outside allowed dir must be rejected");
         assert!(err.contains("outside"), "unexpected error: {err}");
 
+        // The intermediate directory must exist, otherwise canonicalization
+        // fails with "does not exist" and the containment check never runs.
+        std::fs::create_dir_all(allowed.join("sub")).expect("mkdir sub");
         let traversal = allowed
             .join("sub")
             .join("..")
             .join("..")
             .join(outside.file_name().unwrap())
             .join("prog.bpf.o");
-        assert!(
-            validate_ebpf_object_path(traversal.to_str().unwrap(), &allowed).is_err(),
-            "traversal escaping the allowed dir must be rejected"
-        );
+        let err = validate_ebpf_object_path(traversal.to_str().unwrap(), &allowed)
+            .expect_err("traversal escaping the allowed dir must be rejected");
+        assert!(err.contains("outside"), "unexpected error: {err}");
         let _ = std::fs::remove_dir_all(&allowed);
         let _ = std::fs::remove_dir_all(&outside);
     }
