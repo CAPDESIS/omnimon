@@ -196,18 +196,23 @@ pub fn sanitize_settings(settings: &mut Settings) {
     }
 }
 
+/// Environment override of the data directory, for the CLI and the TUI.
+pub const DATA_DIR_ENV: &str = "OMNIMON_DATA_DIR";
+
 /// Single resolver for the app data directory (#150).
 ///
-/// Order: `OMNIMON_DATA_DIR` env override (support/portable runs) >
-/// `dirs::data_dir()` (honors `XDG_DATA_HOME` on Linux) + identifier.
-/// Settings and the desktop plugin engine both resolve through here so
-/// the override moves every writable store together.
+/// Order: `OMNIMON_DATA_DIR` env override (support runs of the CLI/TUI) >
+/// `dirs::data_dir()` (honors `XDG_DATA_HOME` on Linux) + identifier. The
+/// desktop app drops the override at startup: its webview store always lives
+/// in Tauri's `app_data_dir`, so honoring it only on this side would split the
+/// preferences in two and silently ignore the saved privacy mode.
 pub fn omnimon_data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OMNIMON_DATA_DIR") {
-        let dir = dir.trim();
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    resolve_data_dir(std::env::var(DATA_DIR_ENV).ok().as_deref())
+}
+
+fn resolve_data_dir(override_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = override_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir);
     }
     let mut path = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     path.push("com.omnimon.desktop");
@@ -547,27 +552,30 @@ mod tests {
 }
 
 #[cfg(test)]
-mod data_dir_env_tests {
+mod data_dir_tests {
     use super::*;
 
+    // The override is passed in, not set in the environment: other tests read
+    // the settings path in parallel.
     #[test]
-    fn omnimon_data_dir_honors_env_override() {
-        let tmp = std::env::temp_dir().join("omnimon-data-dir-test");
-        std::env::set_var("OMNIMON_DATA_DIR", &tmp);
-        let resolved = omnimon_data_dir();
-        std::env::remove_var("OMNIMON_DATA_DIR");
-        assert_eq!(resolved, tmp);
+    fn data_dir_honors_the_override() {
         assert_eq!(
-            get_settings_path(),
-            omnimon_data_dir().join("preferences.json")
+            resolve_data_dir(Some(" /tmp/omnimon-support ")),
+            PathBuf::from("/tmp/omnimon-support")
         );
     }
 
     #[test]
-    fn omnimon_data_dir_ignores_blank_env_override() {
-        std::env::set_var("OMNIMON_DATA_DIR", "  ");
-        let resolved = omnimon_data_dir();
-        std::env::remove_var("OMNIMON_DATA_DIR");
-        assert!(resolved.ends_with("com.omnimon.desktop"));
+    fn data_dir_ignores_a_blank_override() {
+        assert_eq!(resolve_data_dir(Some("  ")), resolve_data_dir(None));
+        assert!(resolve_data_dir(None).ends_with("com.omnimon.desktop"));
+    }
+
+    #[test]
+    fn settings_live_in_the_data_dir() {
+        assert_eq!(
+            get_settings_path(),
+            omnimon_data_dir().join("preferences.json")
+        );
     }
 }

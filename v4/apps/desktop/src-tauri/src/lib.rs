@@ -1414,8 +1414,20 @@ fn toggle_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// The webview store always resolves to Tauri's `app_data_dir`. Honoring
+/// `OMNIMON_DATA_DIR` only in the core would read other preferences than the
+/// ones the user saves here, privacy mode included.
+fn drop_data_dir_override() {
+    let key = macmon_core::settings::DATA_DIR_ENV;
+    if std::env::var_os(key).is_some() {
+        tracing::warn!("{key} only applies to the CLI and the TUI; ignoring it");
+        std::env::remove_var(key);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    drop_data_dir_override();
     let context = tauri::generate_context!();
     #[cfg(debug_assertions)]
     if demo_mode::enabled(std::env::var_os("OMNIMON_DEMO").as_deref()) {
@@ -1975,6 +1987,14 @@ mod tests {
         let failure =
             keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
         assert!(super::cloud_key_present(Err(failure)).is_err());
+    }
+
+    #[test]
+    fn desktop_drops_the_data_dir_override() {
+        let key = macmon_core::settings::DATA_DIR_ENV;
+        std::env::set_var(key, "/tmp/omnimon-elsewhere");
+        super::drop_data_dir_override();
+        assert!(std::env::var_os(key).is_none());
     }
 
     #[test]
