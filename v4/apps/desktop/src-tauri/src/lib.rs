@@ -916,8 +916,9 @@ fn save_cloud_key(key: String) -> Result<(), String> {
         "save_cloud_key",
         &macmon_core::rate_limit::profiles::CONFIG,
     )?;
-    let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").map_err(|e| e.to_string())?;
-    entry.set_password(&key).map_err(|e| e.to_string())
+    // Delegate to core: same validation (format/length/ASCII) and the same
+    // keyring entry as the CLI, so a malformed key never reaches the keyring.
+    macmon_core::cloud::save_cloud_key(&key)
 }
 
 /// Map a keyring read to key presence (#340): the secret itself must
@@ -936,7 +937,11 @@ fn cloud_key_present(result: Result<String, keyring::Error>) -> Result<bool, Str
 #[tracing::instrument(skip_all)]
 #[allow(dead_code)]
 fn has_cloud_key() -> Result<bool, String> {
-    let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").map_err(|e| e.to_string())?;
+    let entry = keyring::Entry::new(
+        macmon_core::cloud::CN_KEYRING_SERVICE,
+        macmon_core::cloud::CN_KEYRING_ACCOUNT,
+    )
+    .map_err(|e| e.to_string())?;
     cloud_key_present(entry.get_password())
 }
 
@@ -1599,6 +1604,33 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+
+    /// Hermetic keychain for tests: installs keyring's in-memory mock once
+    /// per test process so no test touches the live OS keyring.
+    fn hermetic_keychain() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+        });
+    }
+
+    #[test]
+    fn save_cloud_key_command_rejects_malformed_keys_before_keyring() {
+        hermetic_keychain();
+        for bad in ["has space inside", ""] {
+            let err = save_cloud_key(bad.to_string())
+                .expect_err("malformed key must be rejected before the keyring");
+            assert!(
+                err.contains("invalid characters") || err.contains("empty"),
+                "unexpected error: {err}"
+            );
+        }
+        let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").expect("entry");
+        assert!(
+            entry.get_password().is_err(),
+            "rejected keys must not reach the keyring"
+        );
+    }
     #[test]
     fn system_stats_reports_real_total_processes_not_truncated_list() {
         let snapshot = macmon_core::telemetry::TelemetrySnapshot {
