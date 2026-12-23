@@ -421,10 +421,15 @@ impl DnsCache {
             }
         }
 
-        // Schedule background resolution
+        // Schedule background resolution. Acquire the concurrency slot
+        // BEFORE spawning (#165 H6): a saturated limiter must not spawn a
+        // thread per distinct IP only for it to exit immediately.
+        if !try_acquire_dns_slot() {
+            return None;
+        }
         let ip_owned = *ip;
         std::thread::spawn(move || {
-            resolve_and_cache(ip_owned);
+            resolve_and_cache_counted(ip_owned);
         });
 
         None
@@ -460,14 +465,35 @@ fn dns_cache() -> &'static DnsCache {
 /// Counter for active concurrent DNS lookups.
 static DNS_ACTIVE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 
+/// Tries to reserve one DNS concurrency slot without ever overshooting
+/// the cap. Returns false when saturated (caller must not spawn work).
+fn try_acquire_dns_slot() -> bool {
+    let mut current = DNS_ACTIVE_LOOKUPS.load(Ordering::SeqCst);
+    loop {
+        if current >= DNS_MAX_CONCURRENT {
+            return false;
+        }
+        match DNS_ACTIVE_LOOKUPS.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 fn resolve_and_cache(ip: IpAddr) {
-    // Simple concurrency limiter via atomic counter
-    let current = DNS_ACTIVE_LOOKUPS.fetch_add(1, Ordering::SeqCst);
-    if current >= DNS_MAX_CONCURRENT {
-        DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+    if !try_acquire_dns_slot() {
         return;
     }
+    resolve_and_cache_counted(ip);
+}
 
+/// Runs the lookup assuming a slot is already held; always releases it.
+fn resolve_and_cache_counted(ip: IpAddr) {
     let hostname = resolve_hostname_blocking(&ip);
     dns_cache().insert(ip, hostname);
     DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
@@ -2760,6 +2786,23 @@ short line
             dns_cache().insert(ip, Some("must-not-surface.example".to_string()));
             assert_eq!(dns_cache().lookup(&ip), None, "{ip}");
         }
+        clear_dns_cache();
+    }
+
+    #[test]
+    fn try_acquire_dns_slot_refuses_at_cap_without_overshoot() {
+        let _guard = dns_test_guard();
+        DNS_ACTIVE_LOOKUPS.store(DNS_MAX_CONCURRENT, Ordering::SeqCst);
+        assert!(!try_acquire_dns_slot());
+        assert_eq!(
+            DNS_ACTIVE_LOOKUPS.load(Ordering::SeqCst),
+            DNS_MAX_CONCURRENT
+        );
+
+        DNS_ACTIVE_LOOKUPS.store(0, Ordering::SeqCst);
+        assert!(try_acquire_dns_slot());
+        assert_eq!(DNS_ACTIVE_LOOKUPS.load(Ordering::SeqCst), 1);
+        DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
         clear_dns_cache();
     }
 

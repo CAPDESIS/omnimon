@@ -261,6 +261,38 @@ pub fn cdp_is_available(base_url: &str) -> bool {
     })
 }
 
+async fn cdp_list_attempt(
+    client: &reqwest::Client,
+    base_url: &str,
+) -> Result<Vec<CdpTabTarget>, reqwest::Error> {
+    let response = client
+        .get(format!("{}/json/list", base_url))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+
+    let parsed = response.json::<Vec<CdpTabTarget>>().await?;
+    Ok(parsed)
+}
+
+async fn cdp_close_attempt(
+    client: &reqwest::Client,
+    base_url: &str,
+    tab_id: &str,
+) -> Result<bool, reqwest::Error> {
+    let endpoint = format!("{}/json/close/{}", base_url, tab_id);
+    let response = client
+        .get(endpoint)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await?;
+    Ok(response.status().is_success())
+}
+
 /// Lists open tabs via the Chrome DevTools Protocol, defaulting to [`BrowserKind::Chrome`].
 pub fn cdp_list_tabs(base_url: &str) -> Result<Vec<BrowserTab>, String> {
     cdp_list_tabs_for(base_url, BrowserKind::Chrome)
@@ -271,23 +303,21 @@ pub fn cdp_list_tabs_for(base_url: &str, browser: BrowserKind) -> Result<Vec<Bro
     validate_cdp_url(base_url)?;
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
-    let targets_result = runtime.block_on(async {
-        let response = client
-            .get(format!("{}/json/list", base_url))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Ok::<Vec<CdpTabTarget>, reqwest::Error>(Vec::new());
+    // One retry on timeout (#165 H3): a timed-out probe must not be
+    // reported as "no tabs". Connection-refused keeps the historical
+    // empty-list result (status/truthy errors stay best-effort).
+    let targets_result = runtime.block_on(cdp_list_attempt(client, base_url));
+    let targets_result = match targets_result {
+        Err(e) if e.is_timeout() => {
+            std::thread::sleep(Duration::from_millis(200));
+            runtime.block_on(cdp_list_attempt(client, base_url))
         }
-
-        let parsed = response.json::<Vec<CdpTabTarget>>().await?;
-        Ok::<Vec<CdpTabTarget>, reqwest::Error>(parsed)
-    });
+        other => other,
+    };
 
     let targets = match targets_result {
         Ok(v) => v,
+        Err(e) if e.is_timeout() => return Err("error_cdp_timeout".to_string()),
         Err(_) => return Ok(Vec::new()),
     };
 
@@ -309,18 +339,20 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
 
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
-    let close_result = runtime.block_on(async {
-        let endpoint = format!("{}/json/close/{}", base_url, tab_id);
-        let response = client
-            .get(endpoint)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await?;
-        Ok::<bool, reqwest::Error>(response.status().is_success())
-    });
+    // One retry on timeout (#165 H3): closing twice is a no-op, so a
+    // transient timeout gets a second chance before reporting failure.
+    let close_result = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
+    let close_result = match close_result {
+        Err(e) if e.is_timeout() => {
+            std::thread::sleep(Duration::from_millis(200));
+            runtime.block_on(cdp_close_attempt(client, base_url, tab_id))
+        }
+        other => other,
+    };
 
     match close_result {
         Ok(closed) => Ok(closed),
+        Err(e) if e.is_timeout() => Err("error_cdp_timeout".to_string()),
         Err(_) => Ok(false),
     }
 }
@@ -334,6 +366,7 @@ impl NativeTabProvider {
     const OSASCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     fn run_osascript(script: &str, args: &[&str]) -> Result<String, String> {
+        use std::io::Read;
         use std::process::{Command, Stdio};
 
         let mut child = Command::new("osascript")
@@ -345,29 +378,36 @@ impl NativeTabProvider {
             .spawn()
             .map_err(|e| format!("osascript spawn failed: {e}"))?;
 
+        // Drain both pipes concurrently (#165 H4): with many tabs the
+        // output exceeds the 64 KiB pipe buffer, and a parent that only
+        // polls try_wait deadlocks the child until the timeout fires,
+        // losing all output. Reader threads collect while we wait.
+        let stdout_handle = child.stdout.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let drain = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| -> String {
+            let bytes = handle.and_then(|h| h.join().ok()).unwrap_or_default();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+
         // Poll for completion with a timeout to avoid indefinite hangs.
         let deadline = std::time::Instant::now() + Self::OSASCRIPT_TIMEOUT;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    let stdout = child
-                        .stdout
-                        .take()
-                        .map(|mut r| {
-                            let mut s = String::new();
-                            std::io::Read::read_to_string(&mut r, &mut s).ok();
-                            s
-                        })
-                        .unwrap_or_default();
-                    let stderr = child
-                        .stderr
-                        .take()
-                        .map(|mut r| {
-                            let mut s = String::new();
-                            std::io::Read::read_to_string(&mut r, &mut s).ok();
-                            s
-                        })
-                        .unwrap_or_default();
+                    let stdout = drain(stdout_handle);
+                    let stderr = drain(stderr_handle);
 
                     if !status.success() {
                         let msg = stderr.trim().to_string();
@@ -383,6 +423,8 @@ impl NativeTabProvider {
                     if std::time::Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
+                        let _ = drain(stdout_handle);
+                        let _ = drain(stderr_handle);
                         return Err("osascript timed out (5s)".to_string());
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -847,6 +889,62 @@ mod tests {
         assert!(ok);
         assert!(!missing);
         assert!(!conn_refused);
+    }
+
+    /// Starts a loopback server that accepts connections but never
+    /// responds, so every client request runs into its 2s timeout (#165 H3).
+    /// Returns the base URL; accepted sockets are held open briefly on
+    /// detached threads and die with the test process.
+    fn start_silent_server() -> String {
+        use std::io::Read;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind silent server");
+        let port = listener.local_addr().expect("local addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut sock = stream;
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf);
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn cdp_close_tab_reports_timeout_as_error_not_false() {
+        let base = start_silent_server();
+        let err = cdp_close_tab(&base, "tab-any").expect_err("persistent timeout must error");
+        assert_eq!(err, "error_cdp_timeout");
+    }
+
+    #[test]
+    fn cdp_list_tabs_reports_timeout_as_error_not_empty() {
+        let base = start_silent_server();
+        let err = cdp_list_tabs(&base).expect_err("persistent timeout must error");
+        assert_eq!(err, "error_cdp_timeout");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn run_osascript_drains_output_larger_than_pipe_buffer() {
+        // >64 KiB of stdout: without concurrent draining the child blocks
+        // on a full pipe and the 5s timeout fires, losing all output (#165 H4).
+        let script = "set out to \"\"\nrepeat 7000 times\nset out to out & \"0123456789\"\nend repeat\nreturn out";
+        let start = std::time::Instant::now();
+        let out = NativeTabProvider::run_osascript(script, &[])
+            .expect("large output must be drained, not timed out");
+        assert!(
+            out.len() > 65_536,
+            "expected >64KiB drained, got {}",
+            out.len()
+        );
+        assert!(
+            start.elapsed() < NativeTabProvider::OSASCRIPT_TIMEOUT,
+            "draining must finish before the timeout"
+        );
     }
 
     #[test]

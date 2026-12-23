@@ -138,6 +138,39 @@ pub fn validate_key_format(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One bounded retry for cloud requests (#165 H2), mirroring the AI
+/// layer's policy: transient transport errors (timeout/connect) and
+/// retryable statuses (5xx, 429, 408) get a second attempt after 500ms.
+/// The final response (even an error status) is returned to the caller,
+/// which keeps its existing status/error mapping.
+async fn send_cloud_with_retry<F>(build_request: F) -> Result<reqwest::Response, reqwest::Error>
+where
+    F: Fn() -> reqwest::RequestBuilder,
+{
+    const MAX_ATTEMPTS: u32 = 2;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match build_request().send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let retryable = status.is_server_error()
+                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status == reqwest::StatusCode::REQUEST_TIMEOUT;
+                if !retryable || attempt == MAX_ATTEMPTS {
+                    return Ok(resp);
+                }
+            }
+            Err(e) => {
+                let retryable = e.is_timeout() || e.is_connect();
+                if !retryable || attempt == MAX_ATTEMPTS {
+                    return Err(e);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    unreachable!("retry loop always returns on its last attempt")
+}
+
 /// Validate the CrabNebula API key by making a lightweight authenticated request.
 ///
 /// Returns a [`CloudValidation`] result. On network failure or API errors,
@@ -156,12 +189,13 @@ pub async fn validate_cloud_key(key: &str) -> CloudValidation {
     };
 
     let url = format!("{}/account", cloud_api_base());
-    let response = match client
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", key.trim()))
-        .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
-        .send()
-        .await
+    let response = match send_cloud_with_retry(|| {
+        client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", key.trim()))
+            .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
+    })
+    .await
     {
         Ok(r) => r,
         Err(e) => {
@@ -319,27 +353,30 @@ pub async fn sync_payload_to_cloud(
         .map_err(|e| format!("http client: {e}"))?;
 
     let url = format!("{}/sync", cloud_api_base());
-    let response = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {key}"))
-        .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
-        .json(&serde_json::json!({
-            "algorithm": encrypted.algorithm,
-            "nonce_b64": encrypted.nonce_b64,
-            "ciphertext_b64": encrypted.ciphertext_b64,
-            "sha256": sha256,
-        }))
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                "request timed out".to_string()
-            } else if e.is_connect() {
-                "could not connect to CrabNebula API".to_string()
-            } else {
-                format!("network error: {e}")
-            }
-        })?;
+    // The payload was encrypted once above; a retry re-sends the same
+    // ciphertext/sha256, so no new nonce is minted per attempt (#165 H2).
+    let response = send_cloud_with_retry(|| {
+        client
+            .post(&url)
+            .header("Authorization", format!("Bearer {key}"))
+            .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
+            .json(&serde_json::json!({
+                "algorithm": encrypted.algorithm,
+                "nonce_b64": encrypted.nonce_b64,
+                "ciphertext_b64": encrypted.ciphertext_b64,
+                "sha256": sha256,
+            }))
+    })
+    .await
+    .map_err(|e| {
+        if e.is_timeout() {
+            "request timed out".to_string()
+        } else if e.is_connect() {
+            "could not connect to CrabNebula API".to_string()
+        } else {
+            format!("network error: {e}")
+        }
+    })?;
 
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -596,6 +633,34 @@ mod tests {
         let result = validate_stored_cloud_key().await;
         // Either fails because no key or because no network — both are valid
         assert!(!result.valid || result.tier != CloudTier::Unknown);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_cloud_key_retries_transient_server_error() {
+        let _cn_api_env_guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        // FIFO sequencing verified against the retry: first request sees
+        // the transient 500, the retry sees 200.
+        let _transient = server
+            .mock("GET", "/account")
+            .with_status(500)
+            .with_body("internal error")
+            .expect(1)
+            .create_async()
+            .await;
+        let _ok = server
+            .mock("GET", "/account")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"plan":"premium","organization":"Acme"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let result = validate_cloud_key("sk-test-key-1234567890").await;
+        std::env::remove_var("OMNIMON_CN_API_BASE");
+        assert!(result.valid, "transient 500 must be retried: {result:?}");
     }
 
     #[tokio::test]

@@ -627,13 +627,44 @@ fn render_network_view(
     }
 }
 
+const DEFAULT_CLI_STARTUP_WAIT_MS: u64 = 2500;
+const CLI_STARTUP_POLL_MS: u64 = 100;
+
+/// Parses the startup-wait budget. An invalid value warns instead of
+/// silently falling back (#165 H5).
+fn parse_cli_startup_wait_ms(raw: Option<String>) -> u64 {
+    match raw {
+        None => DEFAULT_CLI_STARTUP_WAIT_MS,
+        Some(v) => match v.trim().parse::<u64>() {
+            Ok(ms) => ms,
+            Err(_) => {
+                eprintln!(
+                    "[cli] ignoring invalid OMNIMON_CLI_STARTUP_WAIT_MS={v:?}; using {DEFAULT_CLI_STARTUP_WAIT_MS}ms"
+                );
+                DEFAULT_CLI_STARTUP_WAIT_MS
+            }
+        },
+    }
+}
+
+/// Waits for the watcher to publish its first state, polling every 100ms
+/// until the budget expires (#165 H5). Exits as soon as the cache has been
+/// populated instead of always sleeping the full fixed delay; with no
+/// state published the total wait is still bounded by the budget.
 fn cli_startup_wait() {
-    let ms = std::env::var("OMNIMON_CLI_STARTUP_WAIT_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2500);
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    let budget_ms = parse_cli_startup_wait_ms(std::env::var("OMNIMON_CLI_STARTUP_WAIT_MS").ok());
+    if budget_ms == 0 {
+        return;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+    loop {
+        if core::watcher::get_cached_state().updated_at_unix_ms > 0 {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(CLI_STARTUP_POLL_MS));
     }
 }
 
@@ -2173,6 +2204,30 @@ mod tests {
         ONCE.call_once(|| {
             keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
         });
+    }
+
+    #[test]
+    fn parse_cli_startup_wait_ms_defaults_and_warns_on_invalid() {
+        assert_eq!(parse_cli_startup_wait_ms(None), 2500);
+        assert_eq!(parse_cli_startup_wait_ms(Some("150".to_string())), 150);
+        assert_eq!(parse_cli_startup_wait_ms(Some(" 42 ".to_string())), 42);
+        assert_eq!(parse_cli_startup_wait_ms(Some("0".to_string())), 0);
+        // Invalid values fall back to the default instead of silently
+        // becoming a different budget via parse failure (#165 H5).
+        assert_eq!(parse_cli_startup_wait_ms(Some("abc".to_string())), 2500);
+        assert_eq!(parse_cli_startup_wait_ms(Some("-5".to_string())), 2500);
+    }
+
+    #[test]
+    fn cli_startup_wait_with_zero_budget_returns_immediately() {
+        std::env::set_var("OMNIMON_CLI_STARTUP_WAIT_MS", "0");
+        let start = std::time::Instant::now();
+        cli_startup_wait();
+        std::env::remove_var("OMNIMON_CLI_STARTUP_WAIT_MS");
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "zero budget must not sleep"
+        );
     }
 
     #[test]
