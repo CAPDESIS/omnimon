@@ -495,8 +495,21 @@ fn resolve_hostname_blocking(ip: &IpAddr) -> Option<String> {
 /// Check if an IP is in a private/reserved range (no PTR records expected).
 fn is_private_ip(ip: &IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback(),
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.octets()[0] == 0 // 0.0.0.0/8 (incluye la wildcard 0.0.0.0)
+        }
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified() // ::
+                || v6.is_multicast() // ff00::/8
+                || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                || (segs[0] & 0xffc0) == 0xfe80 // fe80::/10 link local
+        }
     }
 }
 
@@ -2241,7 +2254,25 @@ Address:  93.184.216.34\n";
         assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1))));
         assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1))));
         assert!(is_private_ip(&IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        // Rangos sin PTR que el predicado omitía (#362): sin esto se
+        // disparaban reverse DNS contra wildcards LISTEN y link-local.
+        assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::new(0, 1, 2, 3))));
+        assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1))));
+        assert!(is_private_ip(&IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
+        assert!(is_private_ip(&IpAddr::V6(Ipv6Addr::new(
+            0xfe80, 0, 0, 0, 0, 0, 0, 1
+        ))));
+        assert!(is_private_ip(&IpAddr::V6(Ipv6Addr::new(
+            0xfd00, 0, 0, 0, 0, 0, 0, 1
+        ))));
+        assert!(is_private_ip(&IpAddr::V6(Ipv6Addr::new(
+            0xff02, 0, 0, 0, 0, 0, 0, 1
+        ))));
         assert!(!is_private_ip(&IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+        assert!(!is_private_ip(&IpAddr::V6(Ipv6Addr::new(
+            0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888
+        ))));
         assert!(!is_private_ip(&IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
     }
 
