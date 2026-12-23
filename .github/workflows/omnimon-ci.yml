@@ -608,6 +608,10 @@ jobs:
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Empty until the updater is enabled (#196/#229): tauri-action only
+          # consumes these when createUpdaterArtifacts is on. Do not enable
+          # updater artifacts before provisioning the secrets (see
+          # v4/docs/RELEASE_SIGNING.md).
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
