@@ -63,21 +63,41 @@ const NAME_TO_CATEGORY: Array<{ pattern: RegExp; category: string }> = [
 
 export type ProcessCategory = keyof typeof CATEGORY_ICONS;
 
+// Memoized resolutions (#154): both lookups run per rendered row; the
+// name space is bounded by the live process list, and the maps evict
+// least-recently-used entries beyond 512 keys.
+const CATEGORY_CACHE_LIMIT = 512;
+const categoryCache = new Map<string, ProcessCategory>();
+const componentCache = new Map<string, ComponentType>();
+
+function cacheSet<K, V>(cache: Map<K, V>, key: K, value: V): V {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > CATEGORY_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  return value;
+}
+
 /** Resolve category for a process by name/group. */
 export function getProcessCategory(name: string, group?: string): ProcessCategory {
+  const cacheKey = `${group ?? ""}\0${name}`;
+  const cached = categoryCache.get(cacheKey);
+  if (cached !== undefined) return cacheSet(categoryCache, cacheKey, cached);
   // Check by group first
   if (group) {
     const g = group.toLowerCase();
-    if (g === "browser") return "browser";
-    if (g === "system" || g === "os") return "system";
+    if (g === "browser") return cacheSet(categoryCache, cacheKey, "browser");
+    if (g === "system" || g === "os") return cacheSet(categoryCache, cacheKey, "system");
   }
 
   // Match by name
   for (const rule of NAME_TO_CATEGORY) {
-    if (rule.pattern.test(name)) return rule.category;
+    if (rule.pattern.test(name)) return cacheSet(categoryCache, cacheKey, rule.category);
   }
 
-  return "default";
+  return cacheSet(categoryCache, cacheKey, "default");
 }
 
 /** Get the SVG path data for a process category icon. */
@@ -136,9 +156,11 @@ const PROCESS_ICON_COMPONENTS: Record<string, ComponentType> = {
 
 export function getProcessIconComponent(name: string): ComponentType {
   if (!name) return Cog;
+  const cached = componentCache.get(name);
+  if (cached !== undefined) return cacheSet(componentCache, name, cached);
   const lower = name.toLowerCase();
   for (const [key, icon] of Object.entries(PROCESS_ICON_COMPONENTS)) {
-    if (lower.includes(key)) return icon;
+    if (lower.includes(key)) return cacheSet(componentCache, name, icon);
   }
-  return Cog; // Default
+  return cacheSet(componentCache, name, Cog); // Default
 }

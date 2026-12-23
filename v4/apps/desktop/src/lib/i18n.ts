@@ -69,9 +69,23 @@ export const trackLocale = createSubscriber((update) => {
   });
 });
 
+// Resolved-template memo for param-less lookups (#154): resolve() walks
+// the nested locale object on every call and t() runs per row/card.
+// Parametric calls skip the cache (interpolation stays per-call).
+const templateCache = new Map<string, string>();
+
 export function t(key: string, params?: Record<string, string | number>): string {
   trackLocale();
   const lang = get(resolvedLocale);
+  if (!params) {
+    const cacheKey = `${lang}\0${key}`;
+    const cached = templateCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const value = resolve(translations[lang], key) ?? resolve(translations.en, key) ?? key;
+    if (templateCache.size >= 4096) templateCache.clear();
+    templateCache.set(cacheKey, value);
+    return value;
+  }
   const value = resolve(translations[lang], key) ?? resolve(translations.en, key) ?? key;
   return interpolate(value, params);
 }
