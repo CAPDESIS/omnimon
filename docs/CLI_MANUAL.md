@@ -143,8 +143,10 @@ omnimon auth login "cn_live_..."
 Sync encrypted security reports to CrabNebula Cloud.
 
 ```bash
-omnimon cloud sync --report-path <PATH>
+omnimon cloud sync --report-path <PATH> [--delete-report]
 ```
+
+The local report stays on disk unless you pass `--delete-report`, which removes it after a successful upload.
 
 **Examples:**
 ```bash

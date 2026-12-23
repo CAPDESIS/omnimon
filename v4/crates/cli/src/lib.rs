@@ -160,10 +160,10 @@ enum CloudCommands {
         /// Path to the encrypted report to upload
         #[arg(long)]
         report_path: String,
-        /// Keep the local report file after a successful upload
-        /// (default: delete it, #160)
+        /// Delete the local report file after a successful upload
+        /// (default: keep it, #160)
         #[arg(long)]
-        keep_report: bool,
+        delete_report: bool,
     },
 }
 
@@ -405,18 +405,20 @@ where
     })
 }
 
-/// After a successful cloud sync, delete the local encrypted report
-/// unless the user asked to keep it (#160). A failed delete only warns:
-/// the upload already succeeded, so it must not flip the exit code.
-fn delete_report_after_successful_upload(report_path: &str, keep_report: bool) {
-    if keep_report {
+/// After a successful cloud sync, delete the local report only if the user
+/// asked for it (#160): the path is theirs and the upload cannot be downloaded
+/// again. A failed delete only warns: the upload already succeeded, so it must
+/// not flip the exit code.
+fn delete_report_after_successful_upload(report_path: &str, delete_report: bool) {
+    if !delete_report {
         return;
     }
-    if let Err(e) = std::fs::remove_file(report_path) {
-        eprintln!(
+    match std::fs::remove_file(report_path) {
+        Ok(()) => println!("Local report {} deleted.", report_path),
+        Err(e) => eprintln!(
             "Warning: uploaded, but could not delete local report {}: {}",
             report_path, e
-        );
+        ),
     }
 }
 
@@ -1437,7 +1439,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
         Commands::Cloud { command } => match command {
             CloudCommands::Sync {
                 report_path,
-                keep_report,
+                delete_report,
             } => {
                 println!(
                     "Syncing security report {} to CrabNebula Cloud...",
@@ -1466,7 +1468,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                             "Report uploaded to CrabNebula Cloud ({} bytes, sha256: {}).",
                             result.uploaded_bytes, result.sha256
                         );
-                        delete_report_after_successful_upload(report_path, *keep_report);
+                        delete_report_after_successful_upload(report_path, *delete_report);
                     }
                     Err(e) => {
                         eprintln!("Error: failed to sync report to CrabNebula Cloud: {}", e);
@@ -2041,7 +2043,7 @@ where
     println!("Architecture:   {}", std::env::consts::ARCH);
     println!("CLI Version:    {}", env!("CARGO_PKG_VERSION"));
     // Resolved data dir (#150): OMNIMON_DATA_DIR override > XDG/dirs, so
-    // support reports match where settings/plugins actually live.
+    // support reports show which settings this command reads.
     println!(
         "Data directory: {}",
         core::settings::omnimon_data_dir().display()
@@ -3026,7 +3028,7 @@ mod tests {
     }
 
     #[test]
-    fn cloud_sync_deletes_report_after_upload_unless_keep_report() {
+    fn cloud_sync_keeps_report_unless_delete_report() {
         // The hermetic keyring mock does not share state between Entry
         // instances, so a full successful sync cannot be driven through
         // run_cli in-process; the delete decision is exercised via the
@@ -3042,22 +3044,23 @@ mod tests {
             "sync",
             "--report-path",
             deleted_path.to_str().unwrap(),
+            "--delete-report",
         ]);
         let Commands::Cloud {
             command:
                 CloudCommands::Sync {
                     report_path,
-                    keep_report,
+                    delete_report,
                 },
         } = cli.command
         else {
             panic!("expected cloud sync command");
         };
-        assert!(!keep_report);
-        delete_report_after_successful_upload(&report_path, keep_report);
+        assert!(delete_report);
+        delete_report_after_successful_upload(&report_path, delete_report);
         assert!(
             !deleted_path.exists(),
-            "report must be deleted after a successful sync by default (#160)"
+            "--delete-report must delete the uploaded report (#160)"
         );
 
         let kept_path = std::env::temp_dir().join(format!(
@@ -3071,23 +3074,22 @@ mod tests {
             "sync",
             "--report-path",
             kept_path.to_str().unwrap(),
-            "--keep-report",
         ]);
         let Commands::Cloud {
             command:
                 CloudCommands::Sync {
                     report_path,
-                    keep_report,
+                    delete_report,
                 },
         } = cli.command
         else {
             panic!("expected cloud sync command");
         };
-        assert!(keep_report);
-        delete_report_after_successful_upload(&report_path, keep_report);
+        assert!(!delete_report);
+        delete_report_after_successful_upload(&report_path, delete_report);
         assert!(
             kept_path.exists(),
-            "--keep-report must preserve the local report (#160)"
+            "a report the user did not ask to delete must stay (#160)"
         );
         let _ = std::fs::remove_file(&kept_path);
     }
