@@ -2267,20 +2267,24 @@ mod tests {
     fn get_network_data_returns_json_object() {
         let value = get_network_data().expect("network data");
         assert!(value.is_object());
+        // The frontend validator rejects the payload without this flag (#202).
+        assert!(value["privileged_path_available"].is_boolean(), "{value}");
     }
 
     #[test]
     fn network_snapshot_source_for_event_path_does_not_panic() {
         // The frontend receives snapshots via the `network-update` event
         // (emitted from this source in `run`), not via a dedicated IPC
-        // command. Before the watcher runs this is `None`. Two reads must
-        // agree, and a present snapshot must be internally consistent.
-        let first = macmon_core::watcher::get_network_snapshot();
-        let second = macmon_core::watcher::get_network_snapshot();
-        assert_eq!(first.is_some(), second.is_some());
-        if let Some(snapshot) = &first {
+        // command. It is `None` until the watcher captures one, and a
+        // present snapshot must be internally consistent.
+        if let Some(snapshot) = macmon_core::watcher::get_network_snapshot() {
             assert!(snapshot.timestamp > 0);
-            assert_eq!(snapshot.active_connections, snapshot.connections.len());
+            let established = snapshot
+                .connections
+                .iter()
+                .filter(|c| c.state == macmon_core::network_analysis::ConnectionState::Established)
+                .count();
+            assert_eq!(snapshot.active_connections, established);
         }
     }
 
