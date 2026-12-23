@@ -48,8 +48,15 @@ const IDLE_KEYWORDS = ["inact", "idle", "inactivo", "inactive", "inactivos"];
 let lastFilterQuery = "";
 let lastFilterMeta: Array<{ pid: number; name: string; group: string; idle: boolean }> = [];
 let lastFilterMatches: number[] = [];
+/** Search normalization (#155): NFKC + trim + lowercase, mirroring
+ * `normalizeTextInput` in lib/ipc.ts so accented/compatibility input
+ * ("café" composed vs decomposed) matches the same way everywhere. */
+function normalizeSearchText(value: string): string {
+  return value.normalize("NFKC").trim().toLowerCase();
+}
+
 export const filtered = derived([processes, search], ([$processes, $search]) => {
-  const q = $search.trim().toLowerCase();
+  const q = normalizeSearchText($search).slice(0, 256);
   if (!q) {
     lastFilterQuery = "";
     lastFilterMeta = [];
@@ -77,9 +84,9 @@ export const filtered = derived([processes, search], ([$processes, $search]) => 
   const next = $processes.filter((proc, index) => {
     const included = isIdleFilter
       ? proc.idle
-      : proc.name.toLowerCase().includes(q) ||
+      : normalizeSearchText(proc.name).includes(q) ||
         String(proc.pid).includes(q) ||
-        proc.group.toLowerCase().includes(q);
+        normalizeSearchText(proc.group).includes(q);
     if (included) matches.push(index);
     return included;
   });
@@ -357,7 +364,9 @@ export function toggleSelect(pid: number): void {
 /** Selects all non-system processes currently visible in the filtered list. */
 export function selectAllVisible(): void {
   const visible = get(filtered);
-  selectedPids.set(new Set(visible.filter((p) => !p.is_system).map((p) => p.pid)));
+  // Cap mirrors the backend batch-kill limit (50 targets, ipcKillProcesses):
+  // selecting beyond it only guaranteed a partial failure (#155).
+  selectedPids.set(new Set(visible.filter((p) => !p.is_system).slice(0, 50).map((p) => p.pid)));
 }
 
 /** Clears all process selections. */

@@ -448,6 +448,15 @@ describe("toggleSelect", () => {
 
 // --- selectAllVisible / selectNone ---
 describe("selectAllVisible", () => {
+  it("caps selection at the 50-target batch-kill limit (#155)", () => {
+    processes.set(
+      Array.from({ length: 80 }, (_, i) => makeProc({ pid: 1000 + i, name: `bulk-${i}` })),
+    );
+    search.set("");
+    selectAllVisible();
+    expect(get(selectedPids).size).toBe(50);
+  });
+
   it("selects all non-system visible processes", () => {
     processes.set([
       makeProc({ pid: 1, is_system: false }),
@@ -512,6 +521,15 @@ describe("derived stores", () => {
     const second = get(filtered);
     expect(first).toEqual(second);
     expect(first[0].pid).toBe(10);
+  });
+
+  it("filtered matches accented names across Unicode normalization forms (#155)", () => {
+    // Stored name uses composed é (U+00E9); the query uses decomposed
+    // e + combining acute (U+0301). NFKC must make them match.
+    processes.set([makeProc({ pid: 7, name: "café-agent" })]);
+    search.set("cafe\u0301");
+    expect(get(filtered)).toHaveLength(1);
+    expect(get(filtered)[0].pid).toBe(7);
   });
 
   it("filtered supports special characters and emoji names", () => {

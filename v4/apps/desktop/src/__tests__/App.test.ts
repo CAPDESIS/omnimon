@@ -6,7 +6,7 @@ import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext, ipcGetWindowVisible } from "../lib/ipc";
 import { startPolling, stopPolling } from "../stores/processes";
-import { loadPreferences } from "../stores/preferences";
+import { loadPreferences, initPreferenceSubscriptions } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -441,6 +441,30 @@ describe("App AI Command Bar", () => {
     await fireEvent.click(networkTab);
     await waitFor(() => {
       expect(screen.getAllByText(/unlock Network Map, deep diagnostics/i).length).toBeGreaterThan(0);
+    });
+  });
+
+  it("subscribes to preferences only after they load (#155)", async () => {
+    vi.mocked(initPreferenceSubscriptions).mockClear();
+    let resolvePrefs: (() => void) | undefined;
+    vi.mocked(loadPreferences).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrefs = resolve;
+        }),
+    );
+
+    render(App);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Stores fire immediately on subscribe: subscribing before the load
+    // would debounced-save defaults over the persisted store.
+    expect(initPreferenceSubscriptions).not.toHaveBeenCalled();
+
+    resolvePrefs!();
+    await waitFor(() => {
+      expect(initPreferenceSubscriptions).toHaveBeenCalledTimes(1);
     });
   });
 

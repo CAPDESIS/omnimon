@@ -46,7 +46,7 @@
 
   async function addRule() {
     if (busyLock || busy) return;
-    const trimmedPattern = process_pattern.trim();
+    const trimmedPattern = process_pattern.trim().slice(0, 128);
     if (!trimmedPattern) {
       error = t("automations.ruleMissingFields");
       return;

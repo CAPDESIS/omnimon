@@ -231,7 +231,27 @@
         });
       }
     }
-    return [...map.values()].sort((a, b) => b.totalRam - a.totalRam);
+    const groupSortValue = (g: ProcessGroup): number | string => {
+      switch (sortKey) {
+        case "ram_mb":
+          return g.totalRam;
+        case "cpu_pct":
+          return g.totalCpu;
+        case "energy_metric":
+          return g.totalEnergy;
+        case "network_metric":
+          return g.totalNetwork;
+        default:
+          return g.name;
+      }
+    };
+    return [...map.values()].sort((a, b) => {
+      const va = groupSortValue(a);
+      const vb = groupSortValue(b);
+      const cmp =
+        typeof va === "string" ? va.localeCompare(vb as string) : (va as number) - (vb as number);
+      return sortAsc ? cmp : -cmp;
+    });
   });
 
   // --- Flat row model for virtual scroll ---
