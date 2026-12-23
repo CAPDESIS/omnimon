@@ -256,6 +256,10 @@ fn system_stats_from(snapshot: &macmon_core::telemetry::TelemetrySnapshot) -> Sy
 #[tauri::command]
 #[tracing::instrument(skip_all)]
 fn get_metrics(idle_threshold: Option<f64>) -> Result<Metrics, String> {
+    // Validate once (#134): non-finite or out-of-range thresholds are
+    // clamped to the settings bounds instead of corrupting every idle
+    // classification (NaN comparisons are always false).
+    let threshold = macmon_core::settings::validated_idle_threshold(idle_threshold);
     let snapshot = macmon_core::telemetry::telemetry_snapshot(Some(100));
 
     let now = SystemTime::now()
@@ -275,7 +279,6 @@ fn get_metrics(idle_threshold: Option<f64>) -> Result<Metrics, String> {
             let disk_read_mb = entry.disk_read_bytes as f64 / 1_048_576.0;
             let disk_write_mb = entry.disk_write_bytes as f64 / 1_048_576.0;
             let is_system = entry.is_system;
-            let threshold = idle_threshold.unwrap_or(1.0);
             // Idle = no CPU activity AND no network activity AND not a system process.
             // This prevents marking apps with active connections (Chrome, WhatsApp,
             // Slack, etc.) as inactive even when their CPU is momentarily 0%.
@@ -527,7 +530,7 @@ fn kill_process(pid: u32, start_time: Option<u64>) -> Result<bool, String> {
     match result {
         Ok(_) => Ok(true),
         Err(macmon_core::killer::KillError::ProcessNotFound(_)) => Ok(false),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(kill_error_code(&e, pid)),
     }
 }
 
@@ -538,21 +541,49 @@ pub struct KillProcessesResult {
     pub failed: Vec<(u32, String)>,
 }
 
-#[cfg(test)]
-fn kill_processes_with<F>(pids: Vec<u32>, mut kill_one: F) -> Result<KillProcessesResult, String>
+/// Stable machine-readable code for a kill failure (#134). The IPC
+/// boundary is `Result<_, String>`, so failures carry `error_<kind>:<pid>`
+/// instead of free-form Display text the frontend would have to guess at.
+fn kill_error_code(err: &macmon_core::killer::KillError, pid: u32) -> String {
+    use macmon_core::killer::KillError;
+    match err {
+        KillError::InvalidPid(_) => format!("error_invalid_pid:{pid}"),
+        KillError::ProcessNotFound(_) => format!("error_process_not_found:{pid}"),
+        KillError::Blocked(name) => format!("error_blocked:{pid}:{name}"),
+        KillError::KillFailed(_) => format!("error_kill_failed:{pid}"),
+        KillError::IdentityMismatch { .. } => format!("error_identity_mismatch:{pid}"),
+    }
+}
+
+/// Production batch-kill core (#134): the former `#[cfg(test)]` helper
+/// over bare PIDs became the single path `kill_processes_blocking`
+/// delegates to, so tests exercise the exact collect/limit/identity
+/// logic that ships. Targets without `start_time` are failed with
+/// `error_identity_mismatch` without ever invoking the killer.
+fn kill_processes_with<F>(
+    targets: Vec<KillTarget>,
+    mut kill_one: F,
+) -> Result<KillProcessesResult, String>
 where
-    F: FnMut(u32) -> Result<(), String>,
+    F: FnMut(&KillTarget) -> Result<(), String>,
 {
-    if pids.len() > MAX_KILL_BATCH {
+    if targets.len() > MAX_KILL_BATCH {
         return Err(format!("error_batch_limit:{}", MAX_KILL_BATCH));
     }
 
     let mut killed = Vec::new();
     let mut failed = Vec::new();
-    for pid in pids {
-        match kill_one(pid) {
-            Ok(()) => killed.push(pid),
-            Err(err) => failed.push((pid, err)),
+    for target in targets {
+        if target.start_time == 0 {
+            failed.push((
+                target.pid,
+                format!("error_identity_mismatch:{}", target.pid),
+            ));
+            continue;
+        }
+        match kill_one(&target) {
+            Ok(()) => killed.push(target.pid),
+            Err(err) => failed.push((target.pid, err)),
         }
     }
     Ok(KillProcessesResult { killed, failed })
@@ -582,34 +613,17 @@ fn kill_processes_blocking(targets: Vec<KillTarget>) -> Result<KillProcessesResu
         "kill_processes",
         &macmon_core::rate_limit::profiles::KILL,
     )?;
-    if targets.len() > MAX_KILL_BATCH {
-        return Err(format!("error_batch_limit:{MAX_KILL_BATCH}"));
-    }
-    let mut killed = Vec::new();
-    let mut failed = Vec::new();
-    for target in targets {
-        if target.start_time == 0 {
-            failed.push((
-                target.pid,
-                "kill_processes requires start_time so a recycled PID is not killed".to_string(),
-            ));
-            continue;
-        }
+    kill_processes_with(targets, |target| {
         let expected = macmon_core::killer::KillIdentity {
             pid: target.pid,
             start_time: Some(target.start_time),
             name: None,
             exe_path: None,
         };
-        match macmon_core::killer::kill_process_identified(expected, &[]) {
-            Ok(_) => killed.push(target.pid),
-            Err(macmon_core::killer::KillError::ProcessNotFound(_)) => {
-                failed.push((target.pid, "process not found".to_string()))
-            }
-            Err(e) => failed.push((target.pid, e.to_string())),
-        }
-    }
-    Ok(KillProcessesResult { killed, failed })
+        macmon_core::killer::kill_process_identified(expected, &[])
+            .map(|_| ())
+            .map_err(|e| kill_error_code(&e, target.pid))
+    })
 }
 
 /// Legacy store filename — only used for migrating existing plain-text keys.
@@ -1986,9 +2000,16 @@ mod tests {
 
     #[test]
     fn kill_processes_with_rejects_batches_above_limit() {
-        let err = kill_processes_with(vec![42; MAX_KILL_BATCH + 1], |_| {
-            panic!("kill callback must not run when batch is rejected")
-        })
+        let err = kill_processes_with(
+            vec![
+                KillTarget {
+                    pid: 42,
+                    start_time: 1,
+                };
+                MAX_KILL_BATCH + 1
+            ],
+            |_| panic!("kill callback must not run when batch is rejected"),
+        )
         .unwrap_err();
 
         assert_eq!(err, format!("error_batch_limit:{MAX_KILL_BATCH}"));
@@ -1996,14 +2017,67 @@ mod tests {
 
     #[test]
     fn kill_processes_with_collects_success_and_failure_per_pid() {
-        let result = kill_processes_with(vec![101, 202, 303], |pid| match pid {
-            202 => Err("permission_denied".to_string()),
-            _ => Ok(()),
-        })
-        .unwrap();
+        let target = |pid| KillTarget { pid, start_time: 1 };
+        let result =
+            kill_processes_with(
+                vec![target(101), target(202), target(303)],
+                |target| match target.pid {
+                    202 => Err("permission_denied".to_string()),
+                    _ => Ok(()),
+                },
+            )
+            .unwrap();
 
         assert_eq!(result.killed, vec![101, 303]);
         assert_eq!(result.failed, vec![(202, "permission_denied".to_string())]);
+    }
+
+    #[test]
+    fn kill_processes_with_zero_start_time_fails_without_killing() {
+        let result = kill_processes_with(
+            vec![
+                KillTarget {
+                    pid: 42,
+                    start_time: 0,
+                },
+                KillTarget {
+                    pid: 43,
+                    start_time: 1,
+                },
+            ],
+            |target| {
+                assert_ne!(target.pid, 42, "killer must not run without identity");
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(result.killed, vec![43]);
+        assert_eq!(
+            result.failed,
+            vec![(42, "error_identity_mismatch:42".to_string())]
+        );
+    }
+
+    #[test]
+    fn kill_processes_blocking_missing_pid_reports_stable_code() {
+        let pid = u32::MAX - 7;
+        let result = kill_processes_blocking(vec![KillTarget { pid, start_time: 1 }])
+            .expect("batch kill is not a transport error");
+        assert!(result.killed.is_empty());
+        assert_eq!(
+            result.failed,
+            vec![(pid, format!("error_process_not_found:{pid}"))]
+        );
+    }
+
+    #[test]
+    fn get_metrics_clamps_invalid_idle_thresholds() {
+        // #134: NaN/Infinity/out-of-range must not poison idle flags; the
+        // command clamps through core settings bounds and still succeeds.
+        assert!(get_metrics(Some(f64::NAN)).is_ok());
+        assert!(get_metrics(Some(f64::INFINITY)).is_ok());
+        assert!(get_metrics(Some(-3.0)).is_ok());
     }
 
     #[test]
@@ -2386,11 +2460,7 @@ mod tests {
         assert!(result.killed.is_empty());
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].0, 42);
-        assert!(
-            result.failed[0].1.contains("start_time"),
-            "{}",
-            result.failed[0].1
-        );
+        assert_eq!(result.failed[0].1, "error_identity_mismatch:42");
     }
 
     #[test]
