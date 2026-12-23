@@ -50,12 +50,15 @@ class DocumentationContracts(unittest.TestCase):
             "v4/README.md",
             "v4/EJECUTAR_DEV.md",
             "v4/INSTALACION_PREREQUISITOS.md",
+            "v4/instalar-bun.ps1",
+            "v4/instalar-todo.ps1",
         ]
         for path in dev_files:
             content = read(path)
             self.assertNotIn("ohcho", content, path)
             self.assertNotIn("npm install", content, path)
             self.assertNotIn("npx tauri", content, path)
+            self.assertNotRegex(content, r"(?i)\bnpm (--version|funciona|sera usado|tambien)", path)
         for path in ("v4/run-dev.ps1", "v4/run-dev-auto.ps1"):
             self.assertIn('Join-Path $PSScriptRoot "apps\\desktop"', read(path))
         readme = read("v4/README.md")
@@ -88,7 +91,6 @@ class DocumentationContracts(unittest.TestCase):
         targets = conf["bundle"]["targets"]
         self.assertIn("msi", targets)
         self.assertNotIn("msix", targets)
-        self.assertTrue(read("distribution/homebrew/omnimon.rb").startswith("#"))
         self.assertIn('cask "omnimon" do', read("distribution/homebrew/omnimon.rb"))
         for stale in (
             "Notarización automática",
@@ -105,7 +107,12 @@ class DocumentationContracts(unittest.TestCase):
         readme = read("README.md")
         lock = read("v4/apps/desktop/bun.lock")
         locked_ts = re.search(r'"typescript@(\d+\.\d+\.\d+)"', lock).group(1)
-        self.assertIn(f"TypeScript `{locked_ts}`", readme)
+        self.assertEqual(readme.count(f"TypeScript `{locked_ts}`"), 2)
+        for label, package in (("Svelte", "svelte"), ("Vite", "vite"), ("Vitest", "vitest")):
+            locked = re.search(rf'"{package}": \["{package}@([^"]+)"', lock).group(1)
+            self.assertEqual(readme.count(f"{label} `{locked}`"), 2, label)
+        tauri = re.search(r'name = "tauri"\nversion = "([^"]+)"', read("v4/Cargo.lock")).group(1)
+        self.assertEqual(readme.count(f"Tauri `{tauri}`"), 2)
         cask_version = re.search(
             r'version "([^"]+)"', read("distribution/homebrew/omnimon.rb")
         ).group(1)

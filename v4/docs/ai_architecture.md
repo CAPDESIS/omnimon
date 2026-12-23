@@ -81,7 +81,7 @@ Respond with EITHER:
 - Tool calls are validated against a hardcoded allowlist
 - Protected processes (kernel, launchd, etc.) cannot be killed
 - PIDs are verified against current process list before action
-- All actions are logged to audit trail
+- Actions are not written to the encrypted audit trail yet: the primitive exists but has no production writer (issue #231)
 - Prompt injection detection runs on user input (existing `detectPromptInjection`)
 
 ## 5. IPC Contract

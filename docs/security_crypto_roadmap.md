@@ -91,7 +91,7 @@
 |------|---------|
 | `v4/crates/core/src/crypto.rs` | Ed25519 signatures, SHA-256, AES-256-GCM |
 | `v4/crates/core/src/security.rs` | MITRE ATT&CK mapping, threat labeling |
-| `v4/crates/core/src/audit_trail.rs` | Encrypted forensic audit trail |
+| `v4/crates/core/src/audit_trail.rs` | Encrypted forensic audit trail primitive (exercised by tests only, no production writer yet) |
 | `.github/workflows/omnimon-ci.yml` | CI/CD with signing, coverage, CVE scan |
 | `scripts/sign-release.sh` | Release signing utility |
 | `scripts/cve-report.sh` | CVE vulnerability report generator |
