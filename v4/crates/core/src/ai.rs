@@ -328,7 +328,10 @@ async fn check_response_status(
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
     let status = resp.status();
     if !status.is_success() {
-        let body_text = resp.text().await.unwrap_or_default();
+        let body_text = resp
+            .text()
+            .await
+            .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
         return Err(format!(
             "AI request failed (status {}): {}",
             status.as_u16(),
@@ -367,34 +370,40 @@ pub async fn validate_api_key(
                 r#"{{"model":"{}","max_tokens":{},"messages":[{{"role":"user","content":"hi"}}]}}"#,
                 VALIDATION_MODEL_ANTHROPIC, MAX_TOKENS_VALIDATION
             );
-            add_anthropic_headers(client.post(url), key)
-                .body(body)
-                .send()
-                .await?
+            // Shared retry layer (#165 H2): a transient 5xx/timeout on key
+            // validation no longer fails the save outright.
+            send_with_retry(|| {
+                add_anthropic_headers(client.post(url.as_str()), key).body(body.clone())
+            })
+            .await?
         }
         AiProvider::OpenRouter => {
             let body = format!(
                 r#"{{"model":"{}","max_tokens":{},"messages":[{{"role":"user","content":"hi"}}]}}"#,
                 VALIDATION_MODEL_OPENROUTER, MAX_TOKENS_VALIDATION
             );
-            let req = client
-                .post(url)
-                .header("Authorization", format!("Bearer {}", key))
-                .header("Content-Type", "application/json");
-            add_openrouter_headers(req).body(body).send().await?
+            send_with_retry(|| {
+                let req = client
+                    .post(url.as_str())
+                    .header("Authorization", format!("Bearer {}", key))
+                    .header("Content-Type", "application/json");
+                add_openrouter_headers(req).body(body.clone())
+            })
+            .await?
         }
         AiProvider::Gemini => {
             let body = format!(
                 r#"{{"model":"{}","max_tokens":{},"messages":[{{"role":"user","content":"hi"}}]}}"#,
                 VALIDATION_MODEL_GEMINI, MAX_TOKENS_VALIDATION
             );
-            client
-                .post(url)
-                .header("Authorization", format!("Bearer {}", key))
-                .header("Content-Type", "application/json")
-                .body(body)
-                .send()
-                .await?
+            send_with_retry(|| {
+                client
+                    .post(url.as_str())
+                    .header("Authorization", format!("Bearer {}", key))
+                    .header("Content-Type", "application/json")
+                    .body(body.clone())
+            })
+            .await?
         }
         AiProvider::Ollama => {
             // Unreachable: Ollama returns early above (no key to validate).
@@ -1752,7 +1761,10 @@ pub async fn chat_with_tools(
         let status = resp.status();
         eprintln!("[ai-chat] anthropic response status={}", status.as_u16());
         if !status.is_success() {
-            let body_text = resp.text().await.unwrap_or_default();
+            let body_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             eprintln!(
                 "[ai-chat] ERROR body: {}",
                 &body_text[..body_text.len().min(500)]
@@ -1797,7 +1809,10 @@ pub async fn chat_with_tools(
             status.as_u16()
         );
         if !status.is_success() {
-            let body_text = resp.text().await.unwrap_or_default();
+            let body_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             eprintln!(
                 "[ai-chat] ERROR body: {}",
                 &body_text[..body_text.len().min(500)]
@@ -1885,7 +1900,10 @@ where
                 .await?;
         let status = resp.status();
         if !status.is_success() {
-            let body_text = resp.text().await.unwrap_or_default();
+            let body_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1913,7 +1931,10 @@ where
         let resp = req.json(&body).send().await?;
         let status = resp.status();
         if !status.is_success() {
-            let body_text = resp.text().await.unwrap_or_default();
+            let body_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -3843,6 +3864,37 @@ mod tests {
         let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
         std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_retries_transient_server_error() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        // FIFO sequencing verified against the retry: the first request
+        // must see the transient 500, the retry must see 200. If the
+        // retry layer is removed this test goes red on the 500.
+        let _transient = server
+            .mock("POST", "/v1/chat/completions")
+            .with_status(500)
+            .with_body("internal error")
+            .expect(1)
+            .create_async()
+            .await;
+        let _ok = server
+            .mock("POST", "/v1/chat/completions")
+            .with_status(200)
+            .with_body(r#"{"candidates":[]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "OMNIMON_GEMINI_API_URL",
+            format!("{}/v1/chat/completions", server.url()),
+        );
+        let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        assert!(result.is_ok(), "transient 500 must be retried: {result:?}");
     }
 
     #[tokio::test]
