@@ -118,19 +118,22 @@ class WorkflowGraphTests(unittest.TestCase):
 
     def test_other_os_compile_check_gates_pull_requests(self) -> None:
         # #203: cfg(windows)/cfg(macos) code must compile on every PR, not
-        # only at release-build time. The job is check-only and carries no
-        # continue-on-error at job or step level, so a deliberate compile
-        # error in OS-specific code turns the PR red.
+        # only at release-build time. No `if` may skip the job or a step and
+        # nothing may carry continue-on-error, so a deliberate compile error
+        # in OS-specific code turns the PR red.
         self.assertIn("compile-check-other-os", self.jobs)
         job = self.jobs["compile-check-other-os"]
         self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("if", job)
+        self.assertEqual(job["runs-on"], "${{ matrix.os }}")
         legs = job["strategy"]["matrix"]["include"]
         self.assertEqual({leg["os"] for leg in legs}, {"macos-latest", "windows-latest"})
         self.assertIn("lint", self.needs("compile-check-other-os"))
-        runs = [str(s.get("run", "")) for s in job["steps"]]
-        self.assertTrue(any("cargo check --workspace --all-targets" in r for r in runs))
+        runs = [str(s.get("run", "")).strip() for s in job["steps"]]
+        self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", runs)
         for step in job["steps"]:
             self.assertNotIn("continue-on-error", step, step.get("name"))
+            self.assertNotIn("if", step, step.get("name"))
 
     def test_no_dead_nsis_asset_branch(self) -> None:
         # tauri.conf.json bundles msi/appimage/deb/rpm/dmg only; an NSIS
