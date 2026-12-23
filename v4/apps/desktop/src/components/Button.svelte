@@ -150,8 +150,8 @@
   }
 
   .ui-button--primary {
-    --button-bg: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, white 10%), var(--accent));
-    --button-bg-hover: linear-gradient(180deg, color-mix(in srgb, var(--accent-hover, var(--accent)) 90%, white 8%), var(--accent-hover, var(--accent)));
+    --button-bg: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, black 14%), color-mix(in srgb, var(--accent) 76%, black 24%));
+    --button-bg-hover: linear-gradient(180deg, color-mix(in srgb, var(--accent-hover, var(--accent)) 86%, black 14%), color-mix(in srgb, var(--accent-hover, var(--accent)) 76%, black 24%));
     --button-border: color-mix(in srgb, var(--accent) 78%, black 12%);
     --button-color: white;
     --button-shadow: 0 14px 26px color-mix(in srgb, var(--accent) 28%, var(--bg));
@@ -163,8 +163,8 @@
   }
 
   .ui-button--danger {
-    --button-bg: linear-gradient(180deg, color-mix(in srgb, var(--danger) 88%, white 8%), var(--danger));
-    --button-bg-hover: linear-gradient(180deg, color-mix(in srgb, var(--danger-hover, var(--danger)) 90%, white 8%), var(--danger-hover, var(--danger)));
+    --button-bg: linear-gradient(180deg, color-mix(in srgb, var(--danger) 86%, black 14%), color-mix(in srgb, var(--danger) 76%, black 24%));
+    --button-bg-hover: linear-gradient(180deg, color-mix(in srgb, var(--danger-hover, var(--danger)) 86%, black 14%), color-mix(in srgb, var(--danger-hover, var(--danger)) 76%, black 24%));
     --button-border: color-mix(in srgb, var(--danger) 82%, black 10%);
     --button-color: white;
     --button-shadow: 0 14px 26px color-mix(in srgb, var(--danger) 22%, var(--bg));
