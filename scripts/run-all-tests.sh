@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 STRICT_FLAG="${1:-}"
 if [[ "${STRICT_FLAG}" == "--strict-e2e" ]]; then
@@ -18,11 +18,11 @@ cargo clippy --workspace --all-targets --manifest-path "${ROOT_DIR}/v4/Cargo.tom
 echo "[3/8] cargo test"
 cargo test --manifest-path "${ROOT_DIR}/v4/Cargo.toml"
 
-echo "[4/8] npm run test (frontend)"
-npm run test --prefix "${ROOT_DIR}/v4/apps/desktop"
+echo "[4/8] bun run test (frontend)"
+(cd "${ROOT_DIR}/v4/apps/desktop" && bun run test)
 
-echo "[5/8] npm run test:e2e"
-npm run test:e2e --prefix "${ROOT_DIR}/v4/apps/desktop"
+echo "[5/8] bun run test:e2e"
+(cd "${ROOT_DIR}/v4/apps/desktop" && bun run test:e2e)
 
 echo "[6/8] demo-mode gate (debug-assertions on/off)"
 bash "${ROOT_DIR}/scripts/test-demo-mode.sh"

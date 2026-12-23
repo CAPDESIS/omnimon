@@ -167,6 +167,32 @@ class WorkflowGraphTests(unittest.TestCase):
         for step in job.get("steps", []):
             self.assertNotIn("continue-on-error", step, str(step.get("name")))
 
+    def test_security_audit_denies_yanked_crates(self) -> None:
+        job = next(j for j in self.jobs.values() if j.get("name") == "Security Audit")
+        step = next(s for s in job["steps"] if s.get("name") == "Cargo Audit (CVE Scan)")
+        self.assertIn("cargo audit --deny yanked", step["run"])
+        self.assertNotIn("continue-on-error", step)
+
+    def test_run_all_tests_resolves_the_repository_root(self) -> None:
+        script = (ROOT / "scripts" / "run-all-tests.sh").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "calls"
+            for tool in ("cargo", "bun", "bash", "python3"):
+                stub = Path(tmp) / tool
+                stub.write_text(f'#!/bin/sh\necho "{tool} $PWD $*" >> "{log}"\n', encoding="utf-8")
+                stub.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(
+                [shutil.which("bash"), str(ROOT / "scripts" / "run-all-tests.sh")],
+                env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = log.read_text(encoding="utf-8")
+        self.assertIn(f"--manifest-path {ROOT}/v4/Cargo.toml", calls)
+        self.assertIn(f"bun {ROOT}/v4/apps/desktop run test:e2e", calls)
+        self.assertIn(f"{ROOT}/scripts/test-demo-mode.sh", calls)
+        self.assertNotIn("npm", script)
+
     def test_release_matrix_has_no_experimental_legs(self) -> None:
         matrix = self.jobs["release"]["strategy"]["matrix"]["include"]
         self.assertEqual({leg["platform"] for leg in matrix}, {"linux", "macos-universal", "windows"})
