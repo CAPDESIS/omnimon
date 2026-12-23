@@ -1408,6 +1408,19 @@ pub fn execute_tool_call(
                     "tool_automation_rule_missing_fields",
                 );
             }
+            // El schema del rules_engine core no tiene kind de CPU
+            // (RuleKind no lo incluye): una regla "cpu" se persistiría como
+            // ProcessMemory sin umbral —que nunca dispara— reportando
+            // éxito. Fallo explícito en su lugar (#331); las reglas CPU
+            // viven en el AutomationRule del desktop, que intercepta esta
+            // tool antes de llegar aquí.
+            if args["metric"].as_str() == Some("cpu") {
+                return tool_result(
+                    "add_automation_rule",
+                    false,
+                    "tool_automation_rule_unsupported_metric",
+                );
+            }
             let call = RawToolCall {
                 tool: "add_automation_rule".to_string(),
                 args: args.clone(),
@@ -3074,6 +3087,33 @@ mod tests {
             "add_automation_rule must persist rule in rules_engine"
         );
         assert!(crate::rules_engine::remove_rule_by_id("ram-watch").unwrap());
+
+        // metric "cpu": el schema del rules_engine core no tiene kind de
+        // CPU; persistirla como ProcessMemory sin umbral crearía una
+        // regla que nunca dispara reportando éxito (#331). Debe fallar
+        // explícito y NO persistir.
+        let add_cpu = execute_tool_call(
+            "add_automation_rule",
+            &serde_json::json!({
+                "id": "cpu-watch",
+                "process_pattern": "Chrome",
+                "metric": "cpu",
+                "threshold": 90,
+                "duration_secs": 30,
+                "action": "alert"
+            }),
+            &state,
+        );
+        assert!(!add_cpu.success);
+        assert!(add_cpu
+            .details
+            .contains("tool_automation_rule_unsupported_metric"));
+        assert!(
+            !crate::rules_engine::active_rules()
+                .iter()
+                .any(|r| r.id == "cpu-watch"),
+            "cpu rule must not persist as a dead rule"
+        );
 
         let add_failure = execute_tool_call(
             "add_automation_rule",
