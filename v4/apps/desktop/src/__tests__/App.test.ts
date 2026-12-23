@@ -4,7 +4,7 @@ import { writable, derived, get } from "svelte/store";
 import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
-import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetWindowVisible } from "../lib/ipc";
+import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetApiKeyStatus, ipcGetWindowVisible } from "../lib/ipc";
 import { startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
 import { aiProviderConfig, loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
@@ -18,6 +18,7 @@ vi.mock("../lib/ipc", async (importOriginal) => {
     ipcAnalyzeContext: vi.fn(async () => ""),
     ipcValidateApiKey: vi.fn(async () => true),
     ipcCheckApiKey: vi.fn(async () => true),
+    ipcGetApiKeyStatus: vi.fn(async () => "missing"),
     ipcClearAiCache: vi.fn(async () => undefined),
     ipcGetWindowVisible: vi.fn(async () => true),
   };
@@ -530,6 +531,15 @@ describe("App AI Command Bar", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
+  });
+
+  it("blames the keyring, not a missing key, when it cannot be read (#150)", async () => {
+    vi.mocked(ipcCheckApiKey).mockImplementationOnce(async () => false);
+    vi.mocked(ipcGetApiKeyStatus).mockImplementationOnce(async () => "unavailable");
+    render(App);
+
+    expect(await screen.findByText(/system keyring is locked or unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/No API key found/)).not.toBeInTheDocument();
   });
 
   it("drops the missing-key banner when switching to a provider without key (#192)", async () => {

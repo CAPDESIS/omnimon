@@ -208,6 +208,7 @@
     "aiCache": "AI cache",
     "clearCache": "Clear cache",
     "apiKeyMissing": "No API key found. Open Settings to save one.",
+    "apiKeyUnavailable": "The system keyring is locked or unavailable, so the API key could not be read. Unlock it and restart OmniMon.",
     "providers": {
       "ollama": "Ollama (Local)",
       "openrouter": "OpenRouter",

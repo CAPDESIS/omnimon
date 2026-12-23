@@ -208,6 +208,7 @@
     "aiCache": "Caché IA",
     "clearCache": "Limpiar caché",
     "apiKeyMissing": "No se encontró una clave API. Abre Ajustes para guardarla.",
+    "apiKeyUnavailable": "El llavero del sistema está bloqueado o no disponible y no se pudo leer la clave API. Desbloquéalo y reinicia OmniMon.",
     "providers": {
       "ollama": "Ollama (Local)",
       "openrouter": "OpenRouter",

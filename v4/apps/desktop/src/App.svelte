@@ -87,7 +87,7 @@
     layoutModeStore,
     dashboardLayout,
   } from "./stores/preferences";
-  import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache, ipcGetWindowVisible } from "./lib/ipc";
+  import { ipcValidateApiKey, ipcCheckApiKey, ipcGetApiKeyStatus, ipcClearAiCache, ipcGetWindowVisible } from "./lib/ipc";
   import { resolveConfirmDialog } from "./lib/confirm";
   import { listen } from "@tauri-apps/api/event";
   import { t, locale, initI18n, resolvedLocale } from "./lib/i18n";
@@ -329,6 +329,7 @@
   let settingsError = $state<string | null>(null);
   let settingsSaved = $state(false);
   let apiKeyMissing = $state(false);
+  let keyringUnavailable = $state(false);
   let autostartEnabled = $state(false);
   let autostartLoading = $state(true);
   let autostartError = $state<string | null>(null);
@@ -341,13 +342,19 @@
       return;
     }
     let missing = true;
+    let unavailable = false;
     try {
       missing = !(await ipcCheckApiKey(provider));
+      // A locked keyring is not a missing key: saving again would not help (#150).
+      if (missing) unavailable = (await ipcGetApiKeyStatus(provider)) === "unavailable";
     } catch (err) {
       console.warn("[APP] API key check failed:", err);
     }
     // The provider may have changed while the keyring was being read.
-    if (provider === $aiProviderConfig.provider) apiKeyMissing = missing;
+    if (provider === $aiProviderConfig.provider) {
+      apiKeyMissing = missing;
+      keyringUnavailable = unavailable;
+    }
   }
 
   // Runs once preferences are loaded and again whenever the provider changes:
@@ -838,7 +845,7 @@
 
     {#if apiKeyMissing}
       <div class="api-key-banner" role="status">
-        <span>{t("settings.apiKeyMissing")}</span>
+        <span>{t(keyringUnavailable ? "settings.apiKeyUnavailable" : "settings.apiKeyMissing")}</span>
         <Button variant="secondary" size="sm" onclick={() => { closeAllModals(); showSettings = true; }}>{t("settings.openAiSettings")}</Button>
       </div>
     {/if}
