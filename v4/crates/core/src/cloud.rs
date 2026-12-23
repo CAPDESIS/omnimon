@@ -422,12 +422,36 @@ mod tests {
     /// so the suite passes under `cargo test`'s default parallel execution.
     static CN_API_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// RAII env guard (#163 H4): restores the previous value on drop,
+    /// including during unwinding, so a panicking assert mid-test cannot
+    /// leak an `OMNIMON_CN_API_BASE` override into the next test.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn cloud_api_base_rejects_non_loopback_http_override() {
         let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("OMNIMON_CN_API_BASE", "http://192.0.2.10/v1");
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", "http://192.0.2.10/v1");
         let base = cloud_api_base();
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         assert_eq!(base, CN_API_BASE);
     }
 
@@ -546,6 +570,27 @@ mod tests {
         assert!(json.contains("\"Free\""));
     }
 
+    /// Manual OS-keyring roundtrip (#163 H3). Ignored by default because
+    /// it touches the real login keychain (may prompt/unlock); run with
+    /// `cargo test -p core keyring_roundtrip_real -- --ignored --nocapture`.
+    /// Restores any pre-existing key and deletes the entry it created.
+    #[test]
+    #[ignore = "manual: touches the real OS keyring"]
+    fn keyring_roundtrip_real() {
+        let previous = get_cloud_key().ok();
+        let probe = "cn_live_roundtrip_probe_key_163";
+        save_cloud_key(probe).expect("save to OS keyring");
+        assert_eq!(get_cloud_key().expect("get from OS keyring"), probe);
+        match &previous {
+            Some(prev) => save_cloud_key(prev).expect("restore previous key"),
+            None => {
+                if let Ok(entry) = keyring::Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT) {
+                    let _ = entry.delete_credential();
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn validate_cloud_key_rejects_empty() {
         let result = validate_cloud_key("").await;
@@ -582,9 +627,8 @@ mod tests {
             .await;
 
         // Env override is serialized via CN_API_ENV_LOCK (see mod tests).
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = validate_cloud_key("cn_live_test_key_ok").await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
 
         assert!(result.valid);
         assert_eq!(result.tier, CloudTier::Premium);
@@ -602,9 +646,8 @@ mod tests {
             .create_async()
             .await;
 
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = validate_cloud_key("cn_live_bad_key").await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
 
         assert!(!result.valid);
         assert!(result.error.unwrap().contains("invalid or expired"));
@@ -699,13 +742,12 @@ mod tests {
             .with_body(r#"{"ok":true}"#)
             .create_async()
             .await;
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = sync_payload_to_cloud(
             "cn_live_test_key_ok",
             &serde_json::json!({"kind": "telemetry_snapshot"}),
         )
         .await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         let result = result.expect("sync");
         assert!(result.uploaded_bytes > 0);
         assert_eq!(result.sha256.len(), 64);
@@ -721,14 +763,13 @@ mod tests {
             .with_status(401)
             .create_async()
             .await;
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let err = sync_payload_to_cloud(
             "cn_live_bad_key",
             &serde_json::json!({"kind": "telemetry_snapshot"}),
         )
         .await
         .unwrap_err();
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         assert!(err.contains("invalid or expired"));
     }
 
@@ -743,9 +784,8 @@ mod tests {
             .create_async()
             .await;
 
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = validate_cloud_key("cn_live_server_error").await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
 
         assert!(!result.valid);
         assert!(result.error.unwrap().contains("API returned status"));
