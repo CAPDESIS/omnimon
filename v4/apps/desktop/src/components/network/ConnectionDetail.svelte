@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { NetworkConnection } from "../../lib/types";
+  import { formatBytes } from "../../lib/formatting";
   import { fade } from "svelte/transition";
   import { t } from "../../lib/i18n";
   import Button from "../Button.svelte";
@@ -19,11 +20,6 @@
   let protocols = $derived([...new Set(connections.map(c => c.protocol.toUpperCase()))].join(", "));
   let ports = $derived([...new Set(connections.map(c => c.remote_port))].join(", "));
 
-  function formatBytes(bytes: number) {
-    if (bytes > 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + " MB";
-    if (bytes > 1024) return (bytes / 1024).toFixed(1) + " KB";
-    return bytes + " B";
-  }
 </script>
 
 <div class="connection-detail" transition:fade={{ duration: 150 }}>

@@ -224,7 +224,8 @@ describe("NetworkMap", () => {
 
     render(NetworkMap);
 
-    expect(screen.getByText(/1 process\(es\) consuming high bandwidth/i)).toBeInTheDocument();
+    // El criterio es acumulado total, no tasa actual (#166): el copy ya no afirma consumo presente.
+    expect(screen.getByText(/1 process\(es\) with high total downloads/i)).toBeInTheDocument();
     expect(screen.getByText(/showing browser-tab fallback because live socket telemetry/i)).toBeInTheDocument();
   });
 

@@ -492,7 +492,7 @@
     "upload": "Subida",
     "peak": "Pico",
     "processes": "Procesos",
-    "inbound": "Entrada (KB/s)",
+    "inbound": "Entrada",
     "outbound": "Salida",
     "process": "Proceso",
     "destination": "Destino",
@@ -517,7 +517,7 @@
     "hosts": "Hosts activos",
     "mapReady": "Topología lista",
     "enableAlerts": "Activar alertas de descarga",
-    "heavyDownloaders": "{count} proceso(s) consumiendo mucho ancho de banda (ej. {name}).",
+    "heavyDownloaders": "{count} proceso(s) con descargas totales altas (ej. {name}).",
     "captureBackendUnknown": "Motor desconocido",
     "captureBackends": {
       "ebpf": "eBPF",

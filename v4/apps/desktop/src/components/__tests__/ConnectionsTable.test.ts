@@ -97,7 +97,8 @@ describe("ConnectionsTable", () => {
     await fireEvent.click(screen.getByText(/Chrome/));
 
     expect(screen.getByText("Total subida:")).toBeInTheDocument();
-    expect(screen.getByText("4.00 KB")).toBeInTheDocument();
-    expect(screen.getByText("8.00 KB")).toBeInTheDocument();
+    // Formato central de bytes (#166): 1 decimal, unidad según magnitud.
+    expect(screen.getByText("4.0 KB")).toBeInTheDocument();
+    expect(screen.getByText("8.0 KB")).toBeInTheDocument();
   });
 });

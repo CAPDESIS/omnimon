@@ -20,15 +20,19 @@
       : 0,
   );
 
+  // System CPU from the OS-reported stats (same source as SystemDashboard),
+  // falling back to the process mean only while stats reports 0 (#166).
+  let cpuDisplay = $derived($stats && $stats.cpu_usage_pct > 0 ? $stats.cpu_usage_pct : avgCpu);
+
   let cpuColor = $derived(
-    avgCpu >= 50 ? "var(--danger)" : avgCpu >= 25 ? "var(--yellow)" : "var(--green)",
+    cpuDisplay >= 50 ? "var(--danger)" : cpuDisplay >= 25 ? "var(--yellow)" : "var(--green)",
   );
 
   let idleCount = $derived(
     $processes.filter((p) => p.idle).length,
   );
 
-  import { formatNetworkRate } from "../lib/formatting";
+  import { formatNetworkRate, formatPercent } from "../lib/formatting";
   const formatRate = formatNetworkRate;
 </script>
 
@@ -43,19 +47,19 @@
         ></div>
       </div>
       <span class="value" style="color: {ramColor}">
-        {$stats.ram_used_pct}% of {$stats.ram_total_gb.toFixed(0)}GB
+        {formatPercent($stats.ram_used_pct)} of {$stats.ram_total_gb.toFixed(0)}GB
       </span>
     </div>
     <div class="metric">
       <span class="label">{t("status.cpu")}</span>
-      <div class="bar-track" role="progressbar" aria-label={t("status.cpuUsage")} aria-valuenow={Math.round(avgCpu)} aria-valuemin={0} aria-valuemax={100}>
+      <div class="bar-track" role="progressbar" aria-label={t("status.cpuUsage")} aria-valuenow={Math.min(100, Math.max(0, Math.round(cpuDisplay)))} aria-valuemin={0} aria-valuemax={100}>
         <div
           class="bar-fill"
-          style="width: {Math.min(avgCpu, 100)}%; background: {cpuColor}"
+          style="width: {Math.min(cpuDisplay, 100)}%; background: {cpuColor}"
         ></div>
       </div>
       <span class="value" style="color: {cpuColor}">
-        {avgCpu.toFixed(1)}%
+        {formatPercent(cpuDisplay)}
       </span>
     </div>
     <div class="metric">

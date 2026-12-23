@@ -6,6 +6,7 @@ const { mockStats, mockFiltered, mockProcesses, mockNetworkTelemetryStatus } = v
   const { writable } = require("svelte/store") as typeof import("svelte/store");
   return {
     mockStats: writable({
+      cpu_usage_pct: 0,
       ram_used_pct: 40,
       ram_total_gb: 16,
       swap_used_mb: 256,
@@ -41,14 +42,39 @@ describe("StatusBar", () => {
     cleanup();
   });
 
+  it("prefiere el CPU del sistema de stats sobre la media de procesos (#166)", () => {
+    mockStats.set({
+      ram_used_pct: 40,
+      ram_total_gb: 16,
+      swap_used_mb: 256,
+      net_rx_bytes_per_sec: 1024,
+      net_tx_bytes_per_sec: 2048,
+      cpu_usage_pct: 66.6,
+    });
+    try {
+      render(StatusBar);
+      expect(screen.getByText("66.6%")).toBeInTheDocument();
+      expect(screen.queryByText("15.0%")).not.toBeInTheDocument();
+    } finally {
+      mockStats.set({
+        cpu_usage_pct: 0,
+        ram_used_pct: 40,
+        ram_total_gb: 16,
+        swap_used_mb: 256,
+        net_rx_bytes_per_sec: 1024,
+        net_tx_bytes_per_sec: 2048,
+      });
+    }
+  });
+
   it("renderiza metricas basicas de RAM, CPU, Swap y Procesos", () => {
     render(StatusBar);
 
     expect(screen.getByText("RAM")).toBeInTheDocument();
-    expect(screen.getByText("40% of 16GB")).toBeInTheDocument();
+    expect(screen.getByText("40.0% of 16GB")).toBeInTheDocument();
 
     expect(screen.getByText("CPU")).toBeInTheDocument();
-    // avgCpu = (10 + 20) / 2 = 15.0%
+    // Sin cpu_usage_pct en stats, fallback a la media: (10 + 20) / 2 = 15.0%
     expect(screen.getByText("15.0%")).toBeInTheDocument();
 
     expect(screen.getByText("Swap")).toBeInTheDocument();

@@ -79,9 +79,9 @@ end`;
     const deltaSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
     if (deltaSeconds < 5) return t("plugins.justNow");
     if (deltaSeconds < 60) return t("plugins.secondsAgo", { count: deltaSeconds });
-    const minutes = Math.round(deltaSeconds / 60);
+    const minutes = Math.floor(deltaSeconds / 60);
     if (minutes < 60) return t("plugins.minutesAgo", { count: minutes });
-    const hours = Math.round(minutes / 60);
+    const hours = Math.floor(minutes / 60);
     return t("plugins.hoursAgo", { count: hours });
   }
 

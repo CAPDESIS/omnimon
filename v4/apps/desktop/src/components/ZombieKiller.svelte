@@ -6,6 +6,7 @@
   import EmptyState from "./EmptyState.svelte";
   import { Skull } from "lucide-svelte";
   import { t } from "../lib/i18n";
+  import { formatBytes } from "../lib/formatting";
   import { confirmAction } from "../lib/confirm";
   import { toast } from "../stores/toasts";
 
@@ -77,12 +78,6 @@
     }
   }
 
-  function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1_048_576) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < 1_073_741_824) return `${(bytes / 1_048_576).toFixed(1)} MB`;
-    return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
-  }
 
   function formatAge(secs: number): string {
     const days = Math.floor(secs / SECONDS_IN_DAY);

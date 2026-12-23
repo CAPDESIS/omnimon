@@ -6,6 +6,7 @@
   import { toggleSelect, selectedPids, focusedPid, browserTabs } from "../stores/processes";
   import { fontSize, moveColumnToIndex, favoriteProcesses } from "../stores/preferences";
   import { t } from "../lib/i18n";
+  import { formatRate, compareStringsNumeric, compareDurations } from "../lib/formatting";
   import { formatProcessState, formatProcessUptime } from "../lib/localizedUi";
   import { detectBrowser } from "../lib/browser";
   import SecurityBadge from "./SecurityBadge.svelte";
@@ -20,8 +21,6 @@
     CPU_THRESHOLD_WARNING,
     ENERGY_THRESHOLD_DANGER,
     ENERGY_THRESHOLD_WARNING,
-    BYTES_PER_MB,
-    BYTES_PER_KB,
   } from "../lib/constants";
 
   interface Props {
@@ -135,7 +134,10 @@
       const va = sortValue(a, sortKey);
       const vb = sortValue(b, sortKey);
       if (typeof va === "string" && typeof vb === "string") {
-        return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+        // Uptimes order by real length ("59m" < "1h"); other text uses the
+        // numeric collator so embedded numbers sort naturally (#166).
+        const cmp = sortKey === "uptime" ? compareDurations(va, vb) : compareStringsNumeric(va, vb);
+        return sortAsc ? cmp : -cmp;
       }
       return sortAsc ? Number(va) - Number(vb) : Number(vb) - Number(va);
     });
@@ -331,14 +333,8 @@
     return "var(--text-primary)";
   }
 
-  function formatNetworkRate(bytesPerSec: number): string {
-    if (bytesPerSec >= BYTES_PER_MB) return `${(bytesPerSec / BYTES_PER_MB).toFixed(1)} MB/s`;
-    if (bytesPerSec >= BYTES_PER_KB) return `${(bytesPerSec / BYTES_PER_KB).toFixed(1)} KB/s`;
-    return `${bytesPerSec} B/s`;
-  }
-
   function groupRowNetworkRate(group: ProcessGroup): string {
-    return formatNetworkRate(group.totalNetwork);
+    return formatRate(group.totalNetwork);
   }
 
   function groupRowEnergy(group: ProcessGroup): string {
@@ -428,7 +424,7 @@
   {:else if key === "energy"}
     <td class="col-energy mono" style="color: {energyColor(proc.energy_impact_score)}">{(proc.energy_impact_score ?? 0).toFixed(1)}</td>
   {:else if key === "network"}
-    <td class="col-network mono" title={formatNetworkRate(networkMetric(proc))}>{formatNetworkRate(networkMetric(proc))}</td>
+    <td class="col-network mono" title={formatRate(networkMetric(proc))}>{formatRate(networkMetric(proc))}</td>
   {:else if key === "uptime"}
     <td class="col-uptime mono">{formatProcessUptime(proc.uptime)}</td>
   {:else if key === "pid"}

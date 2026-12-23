@@ -136,10 +136,12 @@ export function evaluateAlerts(
       // System-wide rule
       switch (rule.metric) {
         case "cpu": {
+          // Same source as the dashboard (#166): OS-reported system CPU,
+          // falling back to the process mean only while stats reports 0.
           const avg = processes.length > 0
             ? processes.reduce((s, p) => s + p.cpu_pct, 0) / processes.length
             : 0;
-          value = avg;
+          value = stats.cpu_usage_pct > 0 ? stats.cpu_usage_pct : avg;
           break;
         }
         case "ram": value = stats.ram_used_pct; break;

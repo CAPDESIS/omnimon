@@ -492,7 +492,7 @@
     "upload": "Upload",
     "peak": "Peak",
     "processes": "Processes",
-    "inbound": "Inbound (KB/s)",
+    "inbound": "Inbound",
     "outbound": "Outbound",
     "process": "Process",
     "destination": "Destination",
@@ -517,7 +517,7 @@
     "hosts": "Active hosts",
     "mapReady": "Topology ready",
     "enableAlerts": "Enable download alerts",
-    "heavyDownloaders": "{count} process(es) consuming high bandwidth (e.g. {name}).",
+    "heavyDownloaders": "{count} process(es) with high total downloads (e.g. {name}).",
     "captureBackendUnknown": "Unknown backend",
     "captureBackends": {
       "ebpf": "eBPF",
