@@ -132,7 +132,9 @@
           textColor: fg,
           fontSize: sparkline ? 9 : 11,
           fontFamily: "'SF Mono', 'Menlo', 'Consolas', monospace",
-          attributionLogo: true,
+          // Sparklines live inside dashboard buttons, where the logo link would
+          // be a nested control; Help Center carries their credit.
+          attributionLogo: !sparkline,
         },
         grid: {
           vertLines: { visible: !sparkline, color: grid },

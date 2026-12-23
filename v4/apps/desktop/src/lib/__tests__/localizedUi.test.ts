@@ -117,7 +117,7 @@ describe("localizeBackendError", () => {
       "Process 4242 has no recorded start time, so it cannot be analyzed.",
     );
     expect(localizeBackendError("no cloud key configured")).toBe(
-      "No API key found. Open Settings to save one.",
+      "No cloud key saved. Enter your CrabNebula API key and save it first.",
     );
   });
 

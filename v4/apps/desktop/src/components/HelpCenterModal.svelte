@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { invoke, isTauri } from "@tauri-apps/api/core";
+  import { isTauri } from "@tauri-apps/api/core";
   import { fade, scale } from "svelte/transition";
   import { fadeConfig, scaleConfig } from "../lib/transitions";
   import { onMount } from "svelte";
   import { t } from "../lib/i18n";
+  import { openAppUrl } from "../lib/externalLinks";
   import { focusFirstFocusable, trapFocus } from "../lib/focusTrap";
   import { APP_VERSION } from "../lib/constants";
   import Button from "./Button.svelte";
@@ -23,7 +24,7 @@
   async function openExternalLink(url: string) {
     failedLink = null;
     try {
-      await invoke("plugin:shell|open", { path: url });
+      await openAppUrl(url);
     } catch {
       failedLink = url;
     }

@@ -472,6 +472,17 @@ describe("selectAllVisible", () => {
     expect(get(selectedPids).size).toBe(50);
   });
 
+  it("keeps already marked processes when the cap applies (#155)", () => {
+    processes.set(
+      Array.from({ length: 80 }, (_, i) => makeProc({ pid: 1000 + i, name: `bulk-${i}` })),
+    );
+    search.set("");
+    selectedPids.set(new Set([1079]));
+    selectAllVisible();
+    expect(get(selectedPids).size).toBe(50);
+    expect(get(selectedPids).has(1079)).toBe(true);
+  });
+
   it("selects all non-system visible processes", () => {
     processes.set([
       makeProc({ pid: 1, is_system: false }),

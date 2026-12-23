@@ -65,7 +65,7 @@ The background watcher thread (`core::watcher`) is the heartbeat of OmniMon:
 2. **Evaluate security observations** — Map network events to MITRE ATT&CK techniques
 3. **Collect system state** — Memory, CPU, swap via `sysinfo` + native FFI
 4. **Aggregate processes** — Group by binary identity (bundle ID, exec name)
-5. **Network analysis** (every 3 ticks) — Full connection snapshot via lsof/proc/netstat
+5. **Network analysis** (every 3 ticks): full connection snapshot via lsof/proc/netstat
 6. **Evaluate AI rules** — Match against dynamic rule set
 7. **Evaluate network alert rules** — Check bandwidth, ports, spikes
 8. **Build security heartbeat** — NIST-compliant status
@@ -219,7 +219,7 @@ The frontend communicates with Rust through Tauri's IPC bus. All commands are de
 
 | Event | Interval | Payload |
 |-------|----------|---------|
-| `metrics-update` | Poll interval (`pollIntervalMs`, 500ms to 10s) | Full metrics snapshot |
+| `metrics-update` | Poll interval (`pollIntervalMs`, 1s to 10s) | Full metrics snapshot |
 | `network-update` | 5s | Network analysis snapshot |
 | `security-alert` | 900ms (deduped) | Dynamic rule alerts |
 | `network-alert` | 900ms (deduped) | Network threshold alerts |

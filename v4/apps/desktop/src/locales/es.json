@@ -315,6 +315,8 @@
     "metricsFetchFailedTitle": "Falló la carga de métricas",
     "metricsFetchFailedMessage": "Errores repetidos ({count}x): {error}",
     "metricsUnavailable": "Métricas no disponibles: {error}",
+    "selectionCappedTitle": "Selección limitada",
+    "selectionCappedMessage": "{count} de {total} procesos seleccionados. Acota la búsqueda para llegar al resto.",
     "partialKillTitle": "No se pudieron terminar algunos procesos",
     "killErrorTitle": "Falló la terminación",
     "killMissingIdentity": "No se puede terminar: falta la hora de inicio, y un PID reciclado podría recibir la señal."
@@ -932,6 +934,7 @@
     "syncSuccess": "Sincronización completada ({bytes} bytes subidos).",
     "saved": "¡Clave guardada correctamente!",
     "error": "Error: {error}",
+    "keyMissing": "No hay clave de nube guardada. Escribe tu clave API de CrabNebula y guárdala primero.",
     "consent": "Permitir sincronización en la nube (desactivado por defecto)",
     "fields": "Al sincronizar, OmniMon sube una captura de telemetría a CrabNebula: versión de la app, totales de CPU, memoria y swap, tasas de red y número total de procesos. De hasta 50 procesos envía además el PID, el nombre, la memoria, el % de CPU, las tasas de red y si es un proceso del sistema. Nunca se envían rutas ni iconos de procesos. Los datos se cifran con una clave derivada de tu clave API. CrabNebula recibe esa misma clave API, así que puede descifrarlos: el cifrado no los oculta a CrabNebula.",
     "consentRequired": "La sincronización en la nube ahora necesita tu permiso. Tu clave sigue guardada, pero no se sube nada hasta que marques esta casilla."

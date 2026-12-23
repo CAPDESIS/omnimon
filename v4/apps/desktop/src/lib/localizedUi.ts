@@ -158,7 +158,7 @@ export function localizeBackendError(message: string): string {
 
   if (/rate limited/i.test(trimmed)) return t("common.rateLimited");
   if (/^error_no_api_key:/i.test(trimmed) || /No API key found/i.test(trimmed)) return t("settings.apiKeyMissing");
-  if (/no cloud key configured/i.test(trimmed)) return t("settings.apiKeyMissing");
+  if (/no cloud key configured/i.test(trimmed)) return t("cloudSync.keyMissing");
   if (trimmed === "error_api_key_empty" || /API key cannot be empty/i.test(trimmed)) return t("settings.apiKeyEmpty");
   if (/Failed to save API key to OS keyring/i.test(trimmed)) return t("settings.apiKeyKeyringError");
   if (/payload exceeds/i.test(trimmed)) return t("errors.aiRulesPayloadTooLarge");

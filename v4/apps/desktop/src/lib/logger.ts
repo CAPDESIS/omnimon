@@ -22,6 +22,32 @@ export function createLogger(isDev: () => boolean): Logger {
 
 export const logger: Logger = createLogger(() => import.meta.env?.DEV ?? false);
 
+const SECRET_PATTERN =
+  /\b(?:sk-[\w-]{8,}|AIza[\w-]{10,}|cn_(?:live|test)_\w+)|\bBearer\s+\S+|([?&](?:api_?)?key=)[^&\s"]+/gi;
+
+/**
+ * One-line summary for release builds: no object dump (validation errors carry
+ * the rejected payload, such as tabs or processes) and no credentials.
+ */
+export function describeError(detail: unknown): string {
+  // IPC validation messages can embed the rejected value: name the field only.
+  const field = detail instanceof Error && "field" in detail ? detail.field : undefined;
+  const text =
+    detail instanceof Error
+      ? `${detail.name}: ${typeof field === "string" ? field : detail.message}`
+      : typeof detail === "string"
+        ? detail
+        : Object.prototype.toString.call(detail);
+  return text
+    .replace(SECRET_PATTERN, (_match, prefix?: string) => `${prefix ?? ""}[redacted]`)
+    .slice(0, 300);
+}
+
+/** Browsers report this through window.onerror although nothing failed. */
+export function isBenignWindowError(message: string): boolean {
+  return message.startsWith("ResizeObserver loop");
+}
+
 export interface GlobalErrorReporterDeps {
   /** Shows the user-visible toast. */
   showToast: (message: string) => void;

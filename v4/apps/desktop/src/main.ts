@@ -1,7 +1,7 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
 import { t } from "./lib/i18n";
-import { logger, createGlobalErrorReporter } from "./lib/logger";
+import { logger, createGlobalErrorReporter, describeError, isBenignWindowError } from "./lib/logger";
 import { toast } from "./stores/toasts";
 
 logger.debug("[main.ts] App initialization started");
@@ -15,12 +15,16 @@ const reportGlobalError = createGlobalErrorReporter({
   log: (...args: unknown[]) => logger.error(...args),
 });
 
+const errorDetail = (detail: unknown): unknown =>
+  import.meta.env.DEV ? detail : describeError(detail);
+
 window.addEventListener("error", (e) => {
-  reportGlobalError(t("errors.unexpectedBody"), e.error || e.message);
+  if (isBenignWindowError(e.message)) return;
+  reportGlobalError(t("errors.unexpectedBody"), errorDetail(e.error || e.message));
 });
 
 window.addEventListener("unhandledrejection", (e) => {
-  reportGlobalError(t("errors.unexpectedBody"), e.reason);
+  reportGlobalError(t("errors.unexpectedBody"), errorDetail(e.reason));
 });
 
 const app = mount(App, { target: document.getElementById("app")! });

@@ -14,10 +14,8 @@ const { mockStats, mockFiltered, mockProcesses, mockNetworkTelemetryStatus } = v
       net_rx_bytes_per_sec: 1024,
       net_tx_bytes_per_sec: 2048,
     }),
-    mockFiltered: writable([
-      { pid: 101 },
-      { pid: 102 },
-    ]),
+    // Narrower than the full list: Procs must keep showing the total (#156).
+    mockFiltered: writable([{ pid: 101 }]),
     mockProcesses: writable([
       { pid: 101, cpu_pct: 10.0, idle: false },
       { pid: 102, cpu_pct: 20.0, idle: true },

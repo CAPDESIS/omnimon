@@ -90,6 +90,8 @@ fn snapshot_fingerprint(processes: &[core::watcher::CachedProcessInfo]) -> u64 {
         proc.pid.hash(&mut hasher);
         proc.start_time.hash(&mut hasher);
         proc.name.hash(&mut hasher);
+        // The kill confirmation compares this path, so it must not go stale.
+        proc.exe_path.hash(&mut hasher);
         proc.cpu_pct.to_bits().hash(&mut hasher);
         proc.memory_bytes.hash(&mut hasher);
         (proc.net_rx_bytes_per_sec + proc.net_tx_bytes_per_sec).hash(&mut hasher);
@@ -443,6 +445,25 @@ mod tests {
         app.refresh_from_state(state3);
         let third: Vec<u32> = app.sorted_processes.iter().map(|p| p.pid).collect();
         assert_ne!(first.first(), third.first());
+    }
+
+    #[test]
+    fn refresh_picks_up_a_changed_executable_path() {
+        let mut procs = sample_processes_for_sort();
+        let mut app = App::new();
+        app.refresh_from_state(SystemState {
+            cached_process_info: procs.clone(),
+            ..Default::default()
+        });
+
+        procs[0].exe_path = Some("/opt/new/path".into());
+        let pid = procs[0].pid;
+        app.refresh_from_state(SystemState {
+            cached_process_info: procs,
+            ..Default::default()
+        });
+        let shown = app.sorted_processes.iter().find(|p| p.pid == pid).unwrap();
+        assert_eq!(shown.exe_path.as_deref(), Some("/opt/new/path"));
     }
 
     #[test]

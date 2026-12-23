@@ -251,7 +251,7 @@
       const va = groupSortValue(a);
       const vb = groupSortValue(b);
       const cmp =
-        typeof va === "string" ? va.localeCompare(vb as string) : (va as number) - (vb as number);
+        typeof va === "string" ? compareStringsNumeric(va, vb as string) : (va as number) - (vb as number);
       return sortAsc ? cmp : -cmp;
     });
   });

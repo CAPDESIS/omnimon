@@ -2,7 +2,7 @@
   import { isTauri } from "@tauri-apps/api/core";
   import { Settings } from "lucide-svelte";
   import { t, modKey } from "../lib/i18n";
-  import { openExternalUrl } from "../lib/externalLinks";
+  import { openAppUrl } from "../lib/externalLinks";
   import { toast } from "../stores/toasts";
   import AlertPanel from "./AlertPanel.svelte";
   import Button from "./Button.svelte";
@@ -16,7 +16,7 @@
   // plain anchor. Failures surface as a toast instead of a dead click.
   async function openSponsorLink() {
     try {
-      await openExternalUrl(sponsorUrl);
+      await openAppUrl(sponsorUrl);
     } catch {
       toast.error(t("toast.linkOpenFailedTitle"), sponsorUrl);
     }

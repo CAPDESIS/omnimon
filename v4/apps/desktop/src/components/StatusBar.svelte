@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { stats, filtered, processes } from "../stores/processes";
+  import { stats, processes } from "../stores/processes";
   import { networkTelemetryStatus } from "../stores/security";
   import { t } from "../lib/i18n";
   import { Radar } from "lucide-svelte";

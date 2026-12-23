@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { MAX_KILL_TARGETS } from "./constants";
 import type {
   ProcessEntry,
   SystemStats,
@@ -227,7 +228,7 @@ export type KillTarget = { pid: number; startTime: number };
 export async function ipcKillProcesses(targets: KillTarget[]): Promise<KillProcessesResult> {
   // Empty batch is aligned with the backend: it returns an empty
   // result instead of erroring (#134). The 50 cap mirrors MAX_KILL_BATCH.
-  if (!Array.isArray(targets) || targets.length > 50) {
+  if (!Array.isArray(targets) || targets.length > MAX_KILL_TARGETS) {
     throw new IPCValidationError("kill_processes args.targets", targets, "Expected 0-50 kill targets");
   }
   for (let i = 0; i < targets.length; i++) {

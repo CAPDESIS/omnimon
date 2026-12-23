@@ -1,4 +1,4 @@
-import { createLogger, createGlobalErrorReporter } from "../logger";
+import { createLogger, createGlobalErrorReporter, describeError, isBenignWindowError } from "../logger";
 
 describe("logger (#164)", () => {
   afterEach(() => {
@@ -68,5 +68,32 @@ describe("createGlobalErrorReporter (#164)", () => {
     });
     report("plain failure");
     expect(logged).toEqual([["[GLOBAL ERROR]", "plain failure"]]);
+  });
+});
+
+describe("describeError", () => {
+  it("removes credentials and keeps the reason", () => {
+    const text = describeError(
+      new Error("401 for https://api.test/v1?key=abc123secret with Bearer tok_abcdef and sk-or-v1-0123456789"),
+    );
+    expect(text).toContain("Error: 401");
+    expect(text).not.toMatch(/abc123secret|tok_abcdef|0123456789/);
+  });
+
+  it("names the field of a validation error but not its value", () => {
+    const error = Object.assign(new Error('failed for "tabs": https://private.example'), { field: "tabs" });
+    expect(describeError(error)).toBe("Error: tabs");
+  });
+
+  it("never dumps object contents and caps the length", () => {
+    expect(describeError({ url: "https://private.example" })).toBe("[object Object]");
+    expect(describeError("x".repeat(1000))).toHaveLength(300);
+  });
+});
+
+describe("isBenignWindowError", () => {
+  it("only ignores the ResizeObserver notice", () => {
+    expect(isBenignWindowError("ResizeObserver loop completed with undelivered notifications.")).toBe(true);
+    expect(isBenignWindowError("Uncaught TypeError: x is undefined")).toBe(false);
   });
 });

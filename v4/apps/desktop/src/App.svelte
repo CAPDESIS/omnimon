@@ -545,7 +545,11 @@
     // subscribing earlier debounced-saves the in-memory defaults over
     // the persisted store before the load lands.
     let unsubPrefs: (() => void) | undefined;
-    let unsubLocale: (() => void) | undefined;
+    // The locale never writes to the store by itself, so it can follow the
+    // preference from the start and the first paint uses the system language.
+    const unsubLocale = localePreference.subscribe((val) => {
+      locale.set(val);
+    });
     let unsubInterval: (() => void) | undefined;
     loadPreferences().then(() => {
       if (disposed) return;
@@ -554,9 +558,6 @@
       if (windowVisible !== false) startPolling($refreshInterval);
       preferencesReady = true;
       unsubPrefs = initPreferenceSubscriptions();
-      unsubLocale = localePreference.subscribe((val) => {
-        locale.set(val);
-      });
       // Restart polling when refreshInterval changes dynamically
       let lastInterval = $refreshInterval;
       unsubInterval = refreshInterval.subscribe((val) => {
@@ -624,7 +625,7 @@
       window.removeEventListener("mousemove", onAiChatDividerMousemove);
       window.removeEventListener("mouseup", onAiChatDividerMouseup);
       unsubPrefs?.();
-      unsubLocale?.();
+      unsubLocale();
       unsubInterval?.();
       for (const unlisten of unlistenFns) {
         unlisten();
