@@ -41,6 +41,22 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_architecture_and_e2e_docs_match_csp_and_ci_reality(self):
+        conf = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        csp = conf["app"]["security"]["csp"]
+        self.assertIn("connect-src 'self';", csp)
+        self.assertNotIn("openrouter", csp.lower())
+        self.assertNotIn("anthropic", csp.lower())
+        architecture = read("docs/ARCHITECTURE.md")
+        self.assertNotIn("explicitly allowed LLM API domains", architecture)
+        self.assertIn("connect-src 'self'", architecture)
+        workflow = read(".github/workflows/omnimon-ci.yml")
+        self.assertIn("bunx playwright install --with-deps chromium", workflow)
+        self.assertIn("bun run test:e2e", workflow)
+        e2e_readme = read("v4/apps/desktop/e2e/README.md")
+        self.assertNotIn("are not installed automatically in CI", e2e_readme)
+        self.assertIn("bunx playwright install --with-deps chromium", e2e_readme)
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)
