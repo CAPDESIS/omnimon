@@ -52,6 +52,16 @@ describe("markdown link interception", () => {
     expect(mockInvoke).toHaveBeenCalledWith("plugin:shell|open", { path: "https://example.com/raw" });
   });
 
+  it("sends the percent-encoded URL so quotes never reach the system handler", () => {
+    document.body.innerHTML = '<a data-md-link="1">x</a>';
+    const a = document.querySelector("a")!;
+    a.setAttribute("href", 'https://example.com/a "b"?q="c"');
+    click(a);
+    expect(mockInvoke).toHaveBeenCalledWith("plugin:shell|open", {
+      path: "https://example.com/a%20%22b%22?q=%22c%22",
+    });
+  });
+
   it("shows an error toast when opening the link fails", async () => {
     document.body.innerHTML = renderMarkdown("[x](https://example.com/a)");
     mockInvoke.mockRejectedValueOnce(new Error("Validation"));

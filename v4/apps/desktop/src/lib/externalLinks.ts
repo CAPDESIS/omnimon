@@ -6,12 +6,13 @@ import { toast } from "../stores/toasts";
 /** Attribute set by the markdown sanitizer on every rendered anchor. */
 export const MARKDOWN_LINK_ATTR = "data-md-link";
 
-function isSafeExternalUrl(href: string): boolean {
+/** Normalized (percent-encoded) URL when its scheme is safe to open, else null. */
+function safeExternalUrl(href: string): string | null {
   try {
     const u = new URL(href);
-    return u.protocol === "https:" || u.protocol === "http:" || u.protocol === "mailto:";
+    return ["https:", "http:", "mailto:"].includes(u.protocol) ? u.href : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -40,10 +41,10 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
   if (!anchor.hasAttribute(MARKDOWN_LINK_ATTR) && !inChatMarkdown) return;
   event.preventDefault();
   event.stopPropagation();
-  const href = anchor.getAttribute("href") ?? "";
-  if (!isSafeExternalUrl(href)) return;
-  void openExternalUrl(href).catch((e) => {
+  const url = safeExternalUrl(anchor.getAttribute("href") ?? "");
+  if (url === null) return;
+  void openExternalUrl(url).catch((e) => {
     console.warn("[links] open failed:", e);
-    toast.error(t("toast.linkOpenFailedTitle"), href);
+    toast.error(t("toast.linkOpenFailedTitle"), url);
   });
 }

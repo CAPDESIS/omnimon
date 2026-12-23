@@ -28,7 +28,7 @@
   },
   "plugins": {
     "shell": {
-      "open": "(?:[Hh][Tt][Tt][Pp][Ss]?://\\S+|[Mm][Aa][Ii][Ll][Tt][Oo]:\\S+)"
+      "open": "(?:[Hh][Tt][Tt][Pp][Ss]?://|[Mm][Aa][Ii][Ll][Tt][Oo]:)[^\\s\"<>]+"
     },
     "updater": {
       "endpoints": [
