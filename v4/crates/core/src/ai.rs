@@ -1819,19 +1819,6 @@ fn is_locale_tag(tag: &str) -> bool {
     }
 }
 
-/// `&s[..max]` sin partir un carácter UTF-8: si `max` cae en mitad de un
-/// carácter multibyte, retrocede hasta el límite anterior (#303).
-fn truncate_bytes(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 /// Send a chat message to the AI and optionally execute tool calls.
 pub async fn chat_with_tools(
     provider: AiProvider,
