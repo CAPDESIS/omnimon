@@ -807,6 +807,7 @@
     "notifOff": "Desactivadas",
     "notifCritical": "Críticas",
     "notifAll": "Todas",
+    "notifSystemHelp": "Si no aparece ninguna, permite las notificaciones de OmniMon en los ajustes del sistema. OmniMon no puede detectar cuándo el sistema las bloquea.",
     "favorites": "Procesos favoritos",
     "addFavorite": "Agregar",
     "searchFavorite": "Buscar...",

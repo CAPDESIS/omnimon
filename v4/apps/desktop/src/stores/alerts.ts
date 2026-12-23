@@ -419,8 +419,8 @@ export async function initSecurityAlertListener(): Promise<() => void> {
       }
     });
 
-    // Backend OS notifications that failed to display (e.g. system-level
-    // denial): surface them in-app instead of losing them to stderr (#190).
+    // OS notifications the backend could not prepare (#190). A permission denied
+    // in the system settings never gets here: ProfileSettings explains it.
     const osFailureUnlisten = await listen<{ title: string; error: string }>(
       "os-notification-failed",
       (event) => {

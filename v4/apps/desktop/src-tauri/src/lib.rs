@@ -125,14 +125,6 @@ fn read_notification_level(app: &AppHandle) -> NotificationLevel {
     notification_level_from_contents(read_saved_preferences(app).as_deref())
 }
 
-/// Payload emitted to the frontend when the user activates an OS
-/// notification (click/tap or an action button). The desktop plugin
-/// exposes no per-notification payload to the builder, so this is limited
-/// to the performed action identifier (`tap` for a body click) (#190).
-fn notification_activation_payload(action_id: &str) -> serde_json::Value {
-    serde_json::json!({ "actionId": action_id })
-}
-
 /// Consent gate for cloud sync (#241): only an explicit JSON `true` in the
 /// saved `cloudSyncEnabled` preference enables uploads. An unreadable file,
 /// an absent key or any other type fails closed.
@@ -1450,16 +1442,21 @@ fn should_toggle_on_shortcut_state(state: tauri_plugin_global_shortcut::Shortcut
     matches!(state, tauri_plugin_global_shortcut::ShortcutState::Pressed)
 }
 
-/// Show an OS notification. On failure (e.g. the OS denies display), keep
-/// the stderr trace and surface the failure to the frontend via
-/// `os-notification-failed` so it is visible in-app instead of silent (#190).
+/// Show an OS notification; callers check the notification level first.
+///
+/// The desktop plugin delivers it on a background thread and drops the result,
+/// so an error here only means it could not be prepared. A permission denied
+/// in the system settings is never reported: the preferences screen tells the
+/// user where to look (#190).
 fn show_os_notification(app: &tauri::AppHandle, title: &str, body: &str) {
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
-        eprintln!("[notifications] show failed for {title:?}: {e}");
-        let _ = app.emit(
+        tracing::warn!(error = %e, "OS notification could not be prepared");
+        if let Err(e) = app.emit(
             "os-notification-failed",
             serde_json::json!({ "title": title, "error": e.to_string() }),
-        );
+        ) {
+            tracing::debug!(error = %e, "emit os-notification-failed failed");
+        }
     }
 }
 
@@ -1535,20 +1532,15 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            // Notification activations (#190): a click/action brings the
-            // main window forward and notifies the frontend. Registered in
-            // setup, before any notification can be shown.
+            // A click on an OS notification (#190) only brings the window
+            // forward: nothing in the notification is read or executed.
+            // Registered before any notification can be shown.
+            let handle = app.handle().clone();
+            if let Err(e) = app
+                .notification()
+                .on_action(move |_| show_main_window(&handle))
             {
-                let handle = app.handle().clone();
-                if let Err(e) = app.notification().on_action(move |performed| {
-                    show_main_window(&handle);
-                    let _ = handle.emit(
-                        "notification-activated",
-                        notification_activation_payload(performed.action_id()),
-                    );
-                }) {
-                    eprintln!("[notifications] failed to register action listener: {e}");
-                }
+                tracing::warn!(error = %e, "notification click listener not registered");
             }
             let locale = read_ui_locale(app.handle());
             // --- macOS Application Menu Bar ---
@@ -1635,12 +1627,6 @@ pub fn run() {
                             if let Err(e) = app_for_alerts.emit("security-alert", alert) {
                                 tracing::debug!(error = %e, "emit security-alert failed");
                             }
-
-                            // Clicks on OS notifications are handled by the
-                            // global listener registered in setup (#190). The
-                            // desktop plugin exposes no per-notification
-                            // payload, so alerts cannot be routed to a
-                            // specific element from here yet.
                         }
 
                         for alert in network_alerts {
@@ -1652,9 +1638,6 @@ pub fn run() {
                             if let Err(e) = app_for_alerts.emit("network-alert", alert) {
                                 tracing::debug!(error = %e, "emit network-alert failed");
                             }
-
-                            // Same global click listener note as above (#190):
-                            // window-to-front only, no per-alert routing.
                         }
                     }
                 });
@@ -1977,18 +1960,6 @@ mod tests {
         assert!(!os_notification_allowed(NotificationLevel::Critical, false));
         assert!(os_notification_allowed(NotificationLevel::All, true));
         assert!(os_notification_allowed(NotificationLevel::All, false));
-    }
-
-    #[test]
-    fn notification_activation_payload_carries_the_action_id() {
-        assert_eq!(
-            notification_activation_payload("tap"),
-            serde_json::json!({ "actionId": "tap" })
-        );
-        assert_eq!(
-            notification_activation_payload("terminate"),
-            serde_json::json!({ "actionId": "terminate" })
-        );
     }
 
     #[test]

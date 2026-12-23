@@ -172,6 +172,9 @@
         <option value="critical">{t("profileSettings.notifCritical")}</option>
         <option value="all">{t("profileSettings.notifAll")}</option>
       </select>
+      {#if $notificationLevel !== "off"}
+        <p class="help">{t("profileSettings.notifSystemHelp")}</p>
+      {/if}
     </div>
 
     <div class="form-group">

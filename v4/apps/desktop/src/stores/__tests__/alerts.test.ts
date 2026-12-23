@@ -383,12 +383,12 @@ describe("alerts store", () => {
     _resetToasts();
     await initSecurityAlertListener();
     handlers["os-notification-failed"]?.({
-      payload: { title: "Chrome killed", error: "notification permission denied by OS" },
+      payload: { title: "Chrome killed", error: "executable path unavailable" },
     });
     const visible = get(toasts);
     expect(visible).toHaveLength(1);
     expect(visible[0].message).toContain("Chrome killed");
-    expect(visible[0].message).toContain("permission denied");
+    expect(visible[0].message).toContain("executable path unavailable");
   });
 
   it("toasts severity-less security alerts in critical mode and stays silent when off", async () => {

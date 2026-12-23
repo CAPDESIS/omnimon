@@ -807,6 +807,7 @@
     "notifOff": "Off",
     "notifCritical": "Critical",
     "notifAll": "All",
+    "notifSystemHelp": "If none appear, allow notifications for OmniMon in your system settings. OmniMon cannot detect when the system blocks them.",
     "favorites": "Favorite Processes",
     "addFavorite": "Add",
     "searchFavorite": "Search...",
