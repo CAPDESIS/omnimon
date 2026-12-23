@@ -21,7 +21,9 @@ LAST_SESSION_PROMPT_FILE="${MEMORY_GUARD_LAST_SESSION_PROMPT:-$STATE_DIR/last_se
 
 # Defaults (overridable via config or env)
 : "${MG_INTERVAL_OK:=15}"
-: "${MG_INTERVAL_STRESS:=5}"
+# MG_INTERVAL_STRESS intentionally has no default (#142): unset means the
+# fixed cadence below for every level; set it (seconds) to opt into a
+# faster crit/emergency cadence.
 : "${MG_FREE_WARN:=25}"
 : "${MG_FREE_CRIT:=15}"
 : "${MG_FREE_EMERGENCY:=8}"
@@ -95,7 +97,11 @@ ensure_dirs() {
 
 log() {
   local msg="$*"
-  printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$msg" >>"$LOG_FILE" 2>/dev/null || true
+  # Fall back to stderr (captured by launchd into the plist log) when the
+  # log file itself is unwritable, so disk-full/TCC failures stay visible
+  # instead of vanishing into /dev/null (#142).
+  printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$msg" >>"$LOG_FILE" 2>/dev/null ||
+    printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$msg" >&2
 }
 
 notify() {
@@ -525,9 +531,20 @@ level_from_metrics() {
   printf '%s\n' "$level"
 }
 
-# Fixed cadence. A 5s crit loop made launchd mark the agent "inefficient"
-# and delay it, so sampling looked random. Notify rate is the cooldown file.
+# Fixed cadence by default. A 5s crit loop made launchd mark the agent
+# "inefficient" and delay it, so sampling looked random. Notify rate is
+# the cooldown file. Operators may opt into a faster stress cadence by
+# setting MG_INTERVAL_STRESS (seconds); unset keeps MG_INTERVAL_OK at
+# every level (#142).
 interval_for_level() {
+  case "$1" in
+    crit|emergency)
+      if [[ -n "${MG_INTERVAL_STRESS:-}" ]]; then
+        printf '%s\n' "${MG_INTERVAL_STRESS}"
+        return
+      fi
+      ;;
+  esac
   printf '%s\n' "${MG_INTERVAL_OK}"
 }
 
@@ -1512,6 +1529,10 @@ cmd_selftest() {
 
   got="$(interval_for_level crit)"
   [[ "$got" == "$MG_INTERVAL_OK" ]] || { echo "FAIL interval_crit_is_fixed got=$got"; fail=1; }
+  got="$(MG_INTERVAL_STRESS=3 interval_for_level crit)"
+  [[ "$got" == "3" ]] || { echo "FAIL interval_stress_optin got=$got"; fail=1; }
+  got="$(MG_INTERVAL_STRESS=3 interval_for_level ok)"
+  [[ "$got" == "$MG_INTERVAL_OK" ]] || { echo "FAIL interval_stress_ok_level got=$got"; fail=1; }
 
   if (( fail == 0 )); then
     echo "memory-guard selftest OK"

@@ -156,7 +156,7 @@ static RULES_INITIALIZED: OnceLock<Arc<RwLock<bool>>> = OnceLock::new();
 /// Acquire a write lock on an `RwLock`, recovering from poisoned state.
 fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| {
-        eprintln!("[automations] RwLock poisoned (write), recovering: {e}");
+        tracing::warn!("[automations] RwLock poisoned (write), recovering: {e}");
         e.into_inner()
     })
 }
@@ -164,7 +164,7 @@ fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_,
 /// Acquire a read lock on an `RwLock`, recovering from poisoned state.
 fn read_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|e| {
-        eprintln!("[automations] RwLock poisoned (read), recovering: {e}");
+        tracing::warn!("[automations] RwLock poisoned (read), recovering: {e}");
         e.into_inner()
     })
 }
@@ -260,7 +260,7 @@ pub fn get_automation_rules(app: AppHandle) -> Vec<AutomationRule> {
                 }
             }
             Err(e) => {
-                eprintln!("[automations] failed to open store for rule loading: {e}");
+                tracing::error!("[automations] failed to open store for rule loading: {e}");
             }
         }
         *is_init = true;
@@ -1037,7 +1037,7 @@ fn claim_engine_start(flag: &AtomicBool) -> bool {
 /// (mismo patrón que zombie_killer) (#332).
 fn run_guarded_tick(tick: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(tick)).is_err() {
-        eprintln!("[automations] panic in engine tick; skipping this cycle");
+        tracing::error!("[automations] panic in engine tick; skipping this cycle");
     }
 }
 
@@ -1135,7 +1135,7 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                 ))
                 .show()
             {
-                eprintln!("[automations] notification show failed: {e}");
+                tracing::warn!("[automations] notification show failed: {e}");
             }
         },
         |rule, proc_name, pid, err| {
@@ -1146,11 +1146,14 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                 error = %err,
                 "[automations] failed to kill process"
             );
-            eprintln!(
+            tracing::warn!(
                 "[automations] failed to kill {} (PID {}) for rule {}: {}",
-                proc_name, pid, rule.id, err
+                proc_name,
+                pid,
+                rule.id,
+                err
             );
-            let _ = app.emit(
+            if let Err(e) = app.emit(
                 "automation-kill-failed",
                 serde_json::json!({
                     "rule_id": rule.id,
@@ -1158,7 +1161,9 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     "process": proc_name,
                     "error": err,
                 }),
-            );
+            ) {
+                tracing::debug!(error = %e, "emit automation-kill-failed failed");
+            }
             if crate::os_notification_allowed(crate::read_notification_level(app), true) {
                 let locale = read_ui_locale(app);
                 if let Err(e) = app
@@ -1168,7 +1173,7 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     .body(kill_failed_notification_body(locale, proc_name, pid, err))
                     .show()
                 {
-                    eprintln!("[automations] notification show failed: {e}");
+                    tracing::warn!("[automations] notification show failed: {e}");
                 }
             }
         },

@@ -196,11 +196,25 @@ pub fn sanitize_settings(settings: &mut Settings) {
     }
 }
 
-pub fn get_settings_path() -> PathBuf {
-    let mut path = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+/// Single resolver for the app data directory (#142; same resolver added
+/// by #149/#150, dedupe at integration).
+///
+/// Order: `OMNIMON_DATA_DIR` env override (support/portable runs) >
+/// `dirs::data_dir()` (honors `XDG_DATA_HOME` on Linux) + identifier.
+pub fn omnimon_data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("OMNIMON_DATA_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let mut path = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     path.push("com.omnimon.desktop");
-    path.push("preferences.json");
     path
+}
+
+pub fn get_settings_path() -> PathBuf {
+    omnimon_data_dir().join("preferences.json")
 }
 
 pub fn read_settings() -> Settings {

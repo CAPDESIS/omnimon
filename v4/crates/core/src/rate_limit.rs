@@ -109,9 +109,11 @@ pub fn check_rate_limit(bucket_name: &'static str, config: &BucketConfig) -> Res
     if bucket.try_acquire() {
         Ok(())
     } else {
-        eprintln!(
+        tracing::warn!(
             "[rate-limit] REJECTED '{}' — tokens exhausted (capacity={}, refill={}/s)",
-            bucket_name, bucket.capacity, bucket.refill_per_sec,
+            bucket_name,
+            bucket.capacity,
+            bucket.refill_per_sec,
         );
         Err(format!(
             "Rate limited: too many '{}' requests. Please wait before retrying.",

@@ -1189,10 +1189,12 @@ async fn ai_chat(
         &system_prompt,
         cache_ttl_minutes.unwrap_or(5),
         move |token| {
-            let _ = app_for_stream.emit(
+            if let Err(e) = app_for_stream.emit(
                 "ai-stream-token",
                 serde_json::json!({ "stream_id": stream_id, "token": token }),
-            );
+            ) {
+                tracing::debug!(error = %e, "emit ai-stream-token failed");
+            }
         },
     )
     .await
@@ -1328,17 +1330,29 @@ fn should_toggle_on_shortcut_state(state: tauri_plugin_global_shortcut::Shortcut
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        let _ = app.emit("window-visibility", true);
+        if let Err(e) = window.show() {
+            tracing::debug!(error = %e, "window show failed");
+        }
+        if let Err(e) = window.unminimize() {
+            tracing::debug!(error = %e, "window unminimize failed");
+        }
+        if let Err(e) = window.set_focus() {
+            tracing::debug!(error = %e, "window set_focus failed");
+        }
+        if let Err(e) = app.emit("window-visibility", true) {
+            tracing::debug!(error = %e, "emit window-visibility failed");
+        }
     }
 }
 
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-        let _ = app.emit("window-visibility", false);
+        if let Err(e) = window.hide() {
+            tracing::debug!(error = %e, "window hide failed");
+        }
+        if let Err(e) = app.emit("window-visibility", false) {
+            tracing::debug!(error = %e, "emit window-visibility failed");
+        }
     }
 }
 
@@ -1452,7 +1466,9 @@ pub fn run() {
                             }
                             dedupe.insert(key, now);
                             // Emit to frontend for UI handling
-                            let _ = app_for_alerts.emit("security-alert", alert);
+                            if let Err(e) = app_for_alerts.emit("security-alert", alert) {
+                                tracing::debug!(error = %e, "emit security-alert failed");
+                            }
 
                             // TODO: Add notification actions when user clicks
                             // tauri-plugin-notification supports actions on Windows/macOS
@@ -1465,7 +1481,9 @@ pub fn run() {
                             }
                             dedupe.insert(alert.id.clone(), now);
                             // Emit to frontend for UI handling
-                            let _ = app_for_alerts.emit("network-alert", alert);
+                            if let Err(e) = app_for_alerts.emit("network-alert", alert) {
+                                tracing::debug!(error = %e, "emit network-alert failed");
+                            }
 
                             // TODO: Add notification actions when user clicks
                             // Example: Show "Terminate Process" and "Ignore" buttons
@@ -1483,7 +1501,9 @@ pub fn run() {
                         break;
                     }
                     if let Ok(metrics) = get_metrics(Some(1.0)) {
-                        let _ = app_for_metrics.emit("metrics-update", metrics);
+                        if let Err(e) = app_for_metrics.emit("metrics-update", metrics) {
+                            tracing::debug!(error = %e, "emit metrics-update failed");
+                        }
                     }
                 });
 
@@ -1496,7 +1516,9 @@ pub fn run() {
                         break;
                     }
                     if let Some(snapshot) = macmon_core::watcher::get_network_snapshot() {
-                        let _ = app_for_network.emit("network-update", &snapshot);
+                        if let Err(e) = app_for_network.emit("network-update", &snapshot) {
+                            tracing::debug!(error = %e, "emit network-update failed");
+                        }
                     }
                 });
             } // end ALERT_THREAD_STARTED guard
@@ -1534,11 +1556,15 @@ pub fn run() {
                     "quit" => app.exit(0),
                     "show" => {
                         show_main_window(app);
-                        let _ = app.emit("navigate-dashboard", ());
+                        if let Err(e) = app.emit("navigate-dashboard", ()) {
+                            tracing::debug!(error = %e, "emit navigate-dashboard failed");
+                        }
                     }
                     "settings" => {
                         show_main_window(app);
-                        let _ = app.emit("open-settings", ());
+                        if let Err(e) = app.emit("open-settings", ()) {
+                            tracing::debug!(error = %e, "emit open-settings failed");
+                        }
                     }
                     _ => {}
                 })
@@ -1605,7 +1631,9 @@ pub fn run() {
                             api.prevent_close();
                             hide_main_window(&app_handle);
                             if first_time(&TRAY_NOTICE_SHOWN) {
-                                let _ = app_handle.emit("hidden-to-tray", ());
+                                if let Err(e) = app_handle.emit("hidden-to-tray", ()) {
+                                    tracing::debug!(error = %e, "emit hidden-to-tray failed");
+                                }
                             }
                         }
 
@@ -1699,14 +1727,14 @@ pub fn run() {
         ])
         .build(context)
         .unwrap_or_else(|e| {
-            eprintln!("[omnimon] fatal: tauri application failed to start: {e}");
+            tracing::error!("[omnimon] fatal: tauri application failed to start: {e}");
             std::process::exit(1);
         })
         .run(|app_handle, event| {
             if run_event_requests_shutdown(&event) {
                 macmon_core::shutdown::request_shutdown();
                 if !macmon_core::shutdown::wait_for_workers(SHUTDOWN_GRACE) {
-                    eprintln!("[omnimon] background engines still busy at exit");
+                    tracing::warn!("[omnimon] background engines still busy at exit");
                 }
             }
             // macOS Dock reopen after close-to-tray (#317): the main window

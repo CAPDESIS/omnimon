@@ -224,11 +224,11 @@ fn resolve_api_url(provider: AiProvider) -> String {
     };
     match validate_key_bearing_url(&raw) {
         Ok(()) => {
-            eprintln!("[env-url] override activo: {env_key}={}", raw.trim());
+            tracing::warn!("[env-url] override activo: {env_key}={}", raw.trim());
             raw
         }
         Err(reason) => {
-            eprintln!(
+            tracing::warn!(
                 "[env-url] override rechazado: {env_key} ({reason}); uso la URL del proveedor"
             );
             provider.api_url().to_string()
@@ -524,7 +524,7 @@ async fn send_with_retry(
                 }
             }
             Err(e) => {
-                eprintln!("[ai-retry] attempt {attempt}/{MAX_RETRIES} network error: {e}");
+                tracing::warn!("[ai-retry] attempt {attempt}/{MAX_RETRIES} network error: {e}");
                 if attempt == MAX_RETRIES {
                     return Err(Box::new(e));
                 }
@@ -1800,7 +1800,7 @@ pub async fn chat_with_tools(
     // Log payload size for debugging
     let system_len = system_prompt.len();
     let history_len: usize = messages.iter().map(|(r, c)| r.len() + c.len()).sum();
-    eprintln!("[ai-chat] provider={provider:?} model={model} system_prompt_len={system_len} history_msgs={} history_bytes={history_len}", messages.len());
+    tracing::debug!("[ai-chat] provider={provider:?} model={model} system_prompt_len={system_len} history_msgs={} history_bytes={history_len}", messages.len());
 
     let ai_text = if provider == AiProvider::Anthropic {
         let body = serde_json::json!({
@@ -1815,10 +1815,10 @@ pub async fn chat_with_tools(
         })
         .await?;
         let status = resp.status();
-        eprintln!("[ai-chat] anthropic response status={}", status.as_u16());
+        tracing::debug!("[ai-chat] anthropic response status={}", status.as_u16());
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
-            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
+            tracing::error!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1827,7 +1827,7 @@ pub async fn chat_with_tools(
             .into());
         }
         let resp_text = resp.text().await?;
-        eprintln!("[ai-chat] response_len={}", resp_text.len());
+        tracing::debug!("[ai-chat] response_len={}", resp_text.len());
         let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
             .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
         resp_json["content"][0]["text"]
@@ -1855,13 +1855,13 @@ pub async fn chat_with_tools(
         })
         .await?;
         let status = resp.status();
-        eprintln!(
+        tracing::warn!(
             "[ai-chat] openai-compat response status={}",
             status.as_u16()
         );
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
-            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
+            tracing::error!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1870,7 +1870,7 @@ pub async fn chat_with_tools(
             .into());
         }
         let resp_text = resp.text().await?;
-        eprintln!("[ai-chat] response_len={}", resp_text.len());
+        tracing::debug!("[ai-chat] response_len={}", resp_text.len());
         let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
             .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
         resp_json["choices"][0]["message"]["content"]
@@ -1925,7 +1925,7 @@ where
 
     let system_len = system_prompt.len();
     let history_len: usize = messages.iter().map(|(r, c)| r.len() + c.len()).sum();
-    eprintln!(
+    tracing::warn!(
         "[ai-stream] provider={provider:?} model={model} system_prompt_len={system_len} history_msgs={} history_bytes={history_len}",
         messages.len()
     );
@@ -1985,7 +1985,7 @@ where
         read_sse_stream_openai(resp, &on_token).await?
     };
 
-    eprintln!("[ai-stream] complete, total_len={}", full_text.len());
+    tracing::debug!("[ai-stream] complete, total_len={}", full_text.len());
 
     if let Ok(mut cache) = get_ai_cache().write() {
         insert_cache_entry(&mut cache, cache_key, full_text.clone());
