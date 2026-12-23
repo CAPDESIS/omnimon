@@ -895,7 +895,19 @@
             </div>
           {/if}
           {#if proMode}
-            <button type="button" class="side-resize-divider" class:active={sideDragMode === "sidebar"} onmousedown={startSideResize} onkeydown={onSideResizeKeydown} aria-label={t("common.expand")}></button>
+            <div
+              class="side-resize-divider"
+              class:active={sideDragMode === "sidebar"}
+              role="separator"
+              aria-orientation="vertical"
+              aria-valuemin="260"
+              aria-valuemax="900"
+              aria-valuenow={Math.round(sidePanelWidth)}
+              aria-label={t("common.expand")}
+              tabindex="0"
+              onmousedown={startSideResize}
+              onkeydown={onSideResizeKeydown}
+            ></div>
           {/if}
 
           {#if proMode}
@@ -952,14 +964,19 @@
           {/if}
         </div>
 
-        <button
-          type="button"
+        <div
           class="netmap-resize-divider"
           class:active={dragMode === "content"}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-valuemin="180"
+          aria-valuemax="720"
+          aria-valuenow={Math.round(panelHeight)}
+          aria-label={t("common.expand")}
+          tabindex="0"
           onmousedown={startResize}
           onkeydown={onResizeKeydown}
-          aria-label={t("common.expand")}
-        ></button>
+        ></div>
       </div>
     {/if}
 </div>

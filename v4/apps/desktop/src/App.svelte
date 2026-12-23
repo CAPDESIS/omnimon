@@ -66,6 +66,7 @@
     initPreferenceSubscriptions,
     increaseFontSize,
     decreaseFontSize,
+    setFontSize,
     moveColumnUp,
     moveColumnDown,
     MIN_IDLE_THRESHOLD,
@@ -860,6 +861,7 @@
       onopenhelp={openHelpCenter}
       ondecreasefont={decreaseFontSize}
       onincreasefont={increaseFontSize}
+      onsetfont={setFontSize}
     />
   {/snippet}
 
@@ -909,7 +911,7 @@
         </div>
       {/if}
       {#if activeTab === "processes"}
-        <div class="tab-pane">
+        <div class="tab-pane" id="nav-panel-processes" role="tabpanel" aria-labelledby="nav-tab-processes" tabindex="0">
           {#if $loading}
             <div class="loading-shell" role="status" aria-busy="true" aria-label={t("common.loadingAria")}>
               <div class="loading-toolbar-card">
@@ -941,7 +943,7 @@
       {/if}
 
       {#if activeTab === "network"}
-        <div class="tab-pane scrollable-pane">
+        <div class="tab-pane scrollable-pane" id="nav-panel-network" role="tabpanel" aria-labelledby="nav-tab-network" tabindex="0">
           {#if basicModeNetworkHint}
             <div class="mode-hint-card" role="note" style="border: 1px solid var(--border); border-radius: 16px; background: color-mix(in srgb, var(--bg-card, var(--bg-secondary)) 92%, white 2%); padding: 14px 16px; margin: 12px 16px; display: flex; flex-direction: column; gap: 6px;">
               <span class="mode-hint-label" style="color: var(--accent); text-transform: uppercase; font-size: calc(var(--base-font-size) * 0.75); font-weight: 800; letter-spacing: 0.5px;">{t("common.userView")}</span>
@@ -963,7 +965,7 @@
       {/if}
 
       {#if activeTab === "browser"}
-        <div class="tab-pane scrollable-pane">
+        <div class="tab-pane scrollable-pane" id="nav-panel-browser" role="tabpanel" aria-labelledby="nav-tab-browser" tabindex="0">
           {#if chromeTabManagerPromise}
             {#await chromeTabManagerPromise then ChromeTabManagerModule}
               <ChromeTabManagerModule.default filter={searchValue} />
@@ -979,7 +981,7 @@
       {/if}
 
       {#if activeTab === "aichat"}
-        <div class="tab-pane scrollable-pane aichat-pane" bind:this={aiChatHost}>
+        <div class="tab-pane scrollable-pane aichat-pane" id="nav-panel-aichat" role="tabpanel" aria-labelledby="nav-tab-aichat" tabindex="0" bind:this={aiChatHost}>
           {#if aiConfigPanelPromise}
             {#await aiConfigPanelPromise then AIConfigPanelModule}
               <AIConfigPanelModule.default
@@ -1005,7 +1007,7 @@
       {/if}
 
       {#if activeTab === "settings"}
-        <div class="tab-pane scrollable-pane settings-pane">
+        <div class="tab-pane scrollable-pane settings-pane" id="nav-panel-settings" role="tabpanel" aria-labelledby="nav-tab-settings" tabindex="0">
           <div class="settings-pane-content">
             <ProfileSettings />
             <div class="settings-pane-actions">

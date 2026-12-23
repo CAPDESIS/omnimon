@@ -84,4 +84,17 @@ describe("ToastContainer", () => {
     const alert = screen.getByRole("alert");
     expect(alert.className).toContain("toast-error");
   });
+
+  it("non-error toasts use role=status, only errors are assertive alerts (#132)", () => {
+    mockToasts.set([
+      { id: "t1", level: "info", title: "FYI" },
+      { id: "t2", level: "success", title: "Done" },
+      { id: "t3", level: "warning", title: "Careful" },
+      { id: "t4", level: "error", title: "Boom" },
+    ]);
+    render(ToastContainer);
+    expect(screen.getAllByRole("status")).toHaveLength(3);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Boom");
+  });
 });

@@ -378,7 +378,11 @@
     }
     if (event.key === " ") {
       event.preventDefault();
-      handleRowClick(proc);
+      // System rows are focusable (inspection via Enter) but must not be
+      // selectable from the keyboard — same rule as the disabled checkbox.
+      if (!proc.is_system) {
+        handleRowClick(proc);
+      }
     }
   }
 
@@ -463,7 +467,8 @@
     onclick={() => handleRowClick(proc)}
     ondblclick={() => handleRowDblClick(proc)}
     onkeydown={(event: KeyboardEvent) => handleRowKeydown(event, proc)}
-    tabindex={proc.is_system ? -1 : 0}
+    tabindex="0"
+    aria-disabled={proc.is_system || undefined}
   >
     <td class="col-check">
       <input

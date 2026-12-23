@@ -4,6 +4,7 @@
   import { t, modKey } from "../lib/i18n";
   import { openAppUrl } from "../lib/externalLinks";
   import { toast } from "../stores/toasts";
+  import { MAX_FONT_SIZE, MIN_FONT_SIZE } from "../stores/preferences";
   import AlertPanel from "./AlertPanel.svelte";
   import Button from "./Button.svelte";
   import InfoPopover from "./InfoPopover.svelte";
@@ -48,6 +49,7 @@
     onopenhelp: () => void;
     ondecreasefont: () => void;
     onincreasefont: () => void;
+    onsetfont?: (value: number) => void;
   }
 
   let {
@@ -76,6 +78,7 @@
     onopenhelp,
     ondecreasefont,
     onincreasefont,
+    onsetfont,
   }: Props = $props();
 
   function profileLabel(id: string): string {
@@ -184,11 +187,21 @@
         <Button variant="ghost" size="icon" cooldownMs={0} onclick={ondecreasefont} title={t("toolbar.decreaseFont", { mod: modKey() })} aria-label={t("toolbar.decreaseFontLabel")}>A-</Button>
         <input
           type="number"
-          bind:value={fontSize}
-          min="8"
-          max="32"
+          value={fontSize}
+          min={MIN_FONT_SIZE}
+          max={MAX_FONT_SIZE}
           class="font-size-input"
           aria-label={t("toolbar.fontSize")}
+          oninput={(e) => {
+            const raw = Number(e.currentTarget.value);
+            if (!Number.isFinite(raw)) return;
+            const clamped = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(raw)));
+            onsetfont?.(clamped);
+            e.currentTarget.value = String(clamped);
+          }}
+          onchange={(e) => {
+            e.currentTarget.value = String(fontSize);
+          }}
         />
         <Button variant="ghost" size="icon" cooldownMs={0} onclick={onincreasefont} title={t("toolbar.increaseFont", { mod: modKey() })} aria-label={t("toolbar.increaseFontLabel")}>A+</Button>
       </div>
