@@ -157,7 +157,7 @@
     "webContentProcess": "web content process"
   },
   "settings": {
-    "title": "OmniMon Settings",
+    "aiTitle": "AI Settings",
     "closeSettings": "Close settings",
     "provider": "Provider",
     "model": "Model",
