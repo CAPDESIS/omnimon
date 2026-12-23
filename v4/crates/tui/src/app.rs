@@ -58,6 +58,10 @@ pub struct App {
     pub selected: usize,
     /// Scroll offset for the process table viewport.
     pub scroll_offset: usize,
+    /// Fingerprint of the last snapshot that was cloned+sorted, with the
+    /// sort column/direction used (#154). Unchanged snapshots between
+    /// ticks reuse the previous sorted list.
+    last_sorted_fingerprint: Option<(u64, SortColumn, bool)>,
     /// Currently focused panel.
     pub active_panel: ActivePanel,
     /// Chat history.
@@ -74,6 +78,30 @@ pub struct App {
     pub should_quit: bool,
 }
 
+/// Order-independent fingerprint of a process snapshot (#154): ticks
+/// whose snapshot and sort settings are unchanged reuse the already
+/// sorted list instead of re-cloning and re-sorting every 500ms.
+fn snapshot_fingerprint(processes: &[core::watcher::CachedProcessInfo]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut combined = processes.len() as u64;
+    for proc in processes {
+        let mut hasher = DefaultHasher::new();
+        proc.pid.hash(&mut hasher);
+        proc.start_time.hash(&mut hasher);
+        proc.name.hash(&mut hasher);
+        proc.cpu_pct.to_bits().hash(&mut hasher);
+        proc.memory_bytes.hash(&mut hasher);
+        (proc.net_rx_bytes_per_sec + proc.net_tx_bytes_per_sec).hash(&mut hasher);
+        proc.energy_impact_score
+            .unwrap_or(0.0)
+            .to_bits()
+            .hash(&mut hasher);
+        combined = combined.wrapping_add(hasher.finish());
+    }
+    combined
+}
+
 impl App {
     pub fn new() -> Self {
         Self {
@@ -83,6 +111,7 @@ impl App {
             sort_asc: false,
             selected: 0,
             scroll_offset: 0,
+            last_sorted_fingerprint: None,
             active_panel: ActivePanel::Processes,
             chat_messages: vec![ChatMessage {
                 role: ChatRole::System,
@@ -120,6 +149,12 @@ impl App {
     }
 
     fn refresh_from_state(&mut self, state: SystemState) {
+        let fingerprint = snapshot_fingerprint(&state.cached_process_info);
+        if self.last_sorted_fingerprint == Some((fingerprint, self.sort_col, self.sort_asc)) {
+            self.state = state;
+            return;
+        }
+        self.last_sorted_fingerprint = Some((fingerprint, self.sort_col, self.sort_asc));
         let selected_identity = self
             .sorted_processes
             .get(self.selected)
@@ -373,6 +408,41 @@ mod tests {
                 assert!(left >= right, "expected descending order by key");
             }
         }
+    }
+
+    #[test]
+    fn refresh_skips_resort_when_snapshot_unchanged_and_resorts_on_change() {
+        let procs = sample_processes_for_sort();
+        let state_with = |cached_process_info| SystemState {
+            cached_process_info,
+            ..Default::default()
+        };
+        let state = state_with(procs.clone());
+        let mut app = App::new();
+        app.refresh_from_state(state);
+        let first: Vec<u32> = app.sorted_processes.iter().map(|p| p.pid).collect();
+
+        // Same snapshot, different input order: fingerprint matches, so the
+        // previously sorted list is reused untouched (#154).
+        let mut reversed = procs.clone();
+        reversed.reverse();
+        let state2 = state_with(reversed);
+        app.refresh_from_state(state2);
+        let second: Vec<u32> = app.sorted_processes.iter().map(|p| p.pid).collect();
+        assert_eq!(first, second);
+
+        // A changed value changes the fingerprint and forces a re-sort.
+        let mut changed = procs.clone();
+        // Largest-memory process drops to near zero: order must flip.
+        let idx = changed
+            .iter()
+            .position(|p| p.pid == *first.first().unwrap_or(&0))
+            .unwrap();
+        changed[idx].memory_bytes = 1;
+        let state3 = state_with(changed);
+        app.refresh_from_state(state3);
+        let third: Vec<u32> = app.sorted_processes.iter().map(|p| p.pid).collect();
+        assert_ne!(first.first(), third.first());
     }
 
     #[test]

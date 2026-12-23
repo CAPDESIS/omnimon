@@ -628,12 +628,40 @@ fn render_network_view(
 }
 
 fn cli_startup_wait() {
-    let ms = std::env::var("OMNIMON_CLI_STARTUP_WAIT_MS")
+    let budget_ms = std::env::var("OMNIMON_CLI_STARTUP_WAIT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(2500);
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    if budget_ms == 0 {
+        return;
+    }
+    // Poll for the first watcher snapshot instead of sleeping the whole
+    // budget (#154): the budget stays as the ceiling (0 = no wait, same
+    // env override as before).
+    wait_until_ready(
+        std::time::Duration::from_millis(budget_ms),
+        std::time::Duration::from_millis(50),
+        || !watcher::get_cached_state().cached_process_info.is_empty(),
+    );
+}
+
+/// Poll `ready` every `step` until it returns true or `budget` elapses.
+/// Returns true when readiness was observed.
+fn wait_until_ready<F: FnMut() -> bool>(
+    budget: std::time::Duration,
+    step: std::time::Duration,
+    mut ready: F,
+) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if ready() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep(step.min(deadline - now));
     }
 }
 
@@ -2454,6 +2482,33 @@ mod tests {
         assert!(run_cli(cli).is_ok());
         let cli = Cli::parse_from(["omnimon", "settings", "use", "general"]);
         assert!(run_cli(cli).is_ok());
+    }
+
+    #[test]
+    fn wait_until_ready_returns_at_first_ready_poll() {
+        let mut polls = 0_u32;
+        let ready = wait_until_ready(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(1),
+            || {
+                polls += 1;
+                polls >= 3
+            },
+        );
+        assert!(ready);
+        assert_eq!(polls, 3);
+    }
+
+    #[test]
+    fn wait_until_ready_respects_budget_when_never_ready() {
+        let started = std::time::Instant::now();
+        let ready = wait_until_ready(
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_millis(5),
+            || false,
+        );
+        assert!(!ready);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

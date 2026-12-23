@@ -98,6 +98,10 @@
 
     return () => {
       cancelled = true;
+      if (pendingScrollFrame !== 0) {
+        cancelAnimationFrame(pendingScrollFrame);
+        pendingScrollFrame = 0;
+      }
       unlisten?.();
     };
   });
@@ -126,8 +130,17 @@
     }
   });
 
+  // Coalesce streaming-token scrolls into one frame (#154): the token
+  // handler fires per token, and each false start used to schedule its
+  // own layout/scroll pass.
+  let pendingScrollFrame = 0;
+
   function scrollToBottom() {
-    scrollContainerToBottom(chatContainer);
+    if (pendingScrollFrame !== 0) return;
+    pendingScrollFrame = requestAnimationFrame(() => {
+      pendingScrollFrame = 0;
+      scrollContainerToBottom(chatContainer);
+    });
   }
 
   function showProcessDetail(pid: number) {
