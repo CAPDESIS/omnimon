@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
@@ -178,6 +179,7 @@ pub struct AutomationRule {
     pub action: String, // "kill" or "alert"
 }
 
+static ENGINE_STARTED: AtomicBool = AtomicBool::new(false);
 static RULES: OnceLock<Arc<RwLock<Vec<AutomationRule>>>> = OnceLock::new();
 static RULES_INITIALIZED: OnceLock<Arc<RwLock<bool>>> = OnceLock::new();
 
@@ -324,6 +326,39 @@ pub fn remove_automation_rule(app: AppHandle, id: String) -> Result<(), String> 
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    // --- start_engine guards (#332) ---
+
+    #[test]
+    fn claim_engine_start_allows_only_first_caller() {
+        let flag = AtomicBool::new(false);
+        assert!(claim_engine_start(&flag));
+        assert!(!claim_engine_start(&flag));
+    }
+
+    #[test]
+    fn guarded_tick_swallows_panic() {
+        let mut ran = false;
+        run_guarded_tick(|| {
+            ran = true;
+            panic!("boom in tick");
+        });
+        assert!(ran, "el tick debe ejecutarse y el panic no propagarse");
+    }
+
+    #[test]
+    fn automation_interval_cache_rereads_only_when_file_changes() {
+        let dir = std::env::temp_dir().join(format!("omnimon-autocache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        std::fs::write(&path, "{\"automationIntervalSecs\":42}").unwrap();
+        let mut cache = AutomationIntervalCache::new();
+        assert_eq!(cache.interval_secs(&path), 42);
+        assert_eq!(cache.interval_secs(&path), 42);
+        std::fs::write(&path, "{\"automationIntervalSecs\":7}").unwrap();
+        assert_eq!(cache.interval_secs(&path), 7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // --- AutomationRule serde ---
 
@@ -1029,84 +1064,136 @@ fn kill_failed_notification_body(locale: UiLocale, process: &str, pid: u32, err:
     }
 }
 
+/// Reclama el arranque del engine; llamadas repetidas son no-op (mismo
+/// patrón que zombie_killer/plugins) (#332).
+fn claim_engine_start(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
+}
+
+/// Ejecuta un tick bajo catch_unwind: un panic evaluando reglas,
+/// notificando o matando no debe matar el hilo del engine en silencio
+/// (mismo patrón que zombie_killer) (#332).
+fn run_guarded_tick(tick: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(tick)).is_err() {
+        eprintln!("[automations] panic in engine tick \u{2014} skipping this cycle");
+    }
+}
+
+/// Intervalo del engine cacheado por (mtime, tamaño) del fichero de
+/// preferencias: leer y parsear `preferences.json` en cada tick era I/O
+/// innecesaria, pero el intervalo es un setting vivo (UI/AI patch), así
+/// que solo se re-lee cuando el fichero cambia (#332).
+struct AutomationIntervalCache {
+    stamp: Option<(SystemTime, u64)>,
+    interval_secs: u64,
+}
+
+impl AutomationIntervalCache {
+    fn new() -> Self {
+        Self {
+            stamp: None,
+            interval_secs: DEFAULT_AUTOMATION_INTERVAL_SECS,
+        }
+    }
+
+    fn interval_secs(&mut self, settings_path: &std::path::Path) -> u64 {
+        let stamp = std::fs::metadata(settings_path)
+            .ok()
+            .and_then(|meta| meta.modified().ok().map(|mtime| (mtime, meta.len())));
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.interval_secs = macmon_core::settings::read_settings_from(settings_path)
+                .automation_interval_secs
+                .unwrap_or(DEFAULT_AUTOMATION_INTERVAL_SECS);
+        }
+        self.interval_secs
+    }
+}
+
 pub fn start_engine(app: AppHandle) {
+    if !claim_engine_start(&ENGINE_STARTED) {
+        return;
+    }
     let _ = get_automation_rules(app.clone()); // Pre-load rules
 
     std::thread::spawn(move || {
         let mut engine_state = AutomationEngineState::new();
+        let mut interval_cache = AutomationIntervalCache::new();
         loop {
-            let interval_secs = macmon_core::settings::read_settings()
-                .automation_interval_secs
-                .unwrap_or(DEFAULT_AUTOMATION_INTERVAL_SECS);
+            let interval_secs =
+                interval_cache.interval_secs(&macmon_core::settings::get_settings_path());
             std::thread::sleep(Duration::from_secs(interval_secs));
-            let rules = read_lock_or_recover(&get_rules()).clone();
-            if rules.is_empty() {
-                engine_state.violations.clear();
-                engine_state.notified_alerts.clear();
-                engine_state.kill_retry_after.clear();
-                continue;
-            }
-
-            let now = Instant::now();
-            let procs =
-                macmon_core::watcher::with_cached_state(|state| state.cached_process_info.clone());
-
-            step_engine(
-                &mut engine_state,
-                &rules,
-                &procs,
-                now,
-                |expected| {
-                    macmon_core::killer::kill_process_identified(expected, &[])
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                },
-                |rule, proc_name, pid, is_kill| {
-                    let locale = read_ui_locale(&app);
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title(notification_title(locale, is_kill))
-                        .body(notification_body(
-                            locale,
-                            is_kill,
-                            proc_name,
-                            pid,
-                            rule.threshold,
-                            &rule.metric,
-                        ))
-                        .show();
-                },
-                |rule, proc_name, pid, err| {
-                    tracing::error!(
-                        rule_id = %rule.id,
-                        pid = pid,
-                        process = %proc_name,
-                        error = %err,
-                        "[automations] failed to kill process"
-                    );
-                    eprintln!(
-                        "[automations] failed to kill {} (PID {}) for rule {}: {}",
-                        proc_name, pid, rule.id, err
-                    );
-                    let _ = app.emit(
-                        "automation-kill-failed",
-                        serde_json::json!({
-                            "rule_id": rule.id,
-                            "pid": pid,
-                            "process": proc_name,
-                            "error": err,
-                        }),
-                    );
-                    let locale = read_ui_locale(&app);
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title(notification_title(locale, false))
-                        .body(kill_failed_notification_body(locale, proc_name, pid, err))
-                        .show();
-                },
-            );
+            run_guarded_tick(|| run_automation_tick(&app, &mut engine_state));
         }
     });
+}
+
+fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState) {
+    let rules = read_lock_or_recover(&get_rules()).clone();
+    if rules.is_empty() {
+        engine_state.violations.clear();
+        engine_state.notified_alerts.clear();
+        engine_state.kill_retry_after.clear();
+        return;
+    }
+
+    let now = Instant::now();
+    let procs = macmon_core::watcher::with_cached_state(|state| state.cached_process_info.clone());
+
+    step_engine(
+        engine_state,
+        &rules,
+        &procs,
+        now,
+        |expected| {
+            macmon_core::killer::kill_process_identified(expected, &[])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+        |rule, proc_name, pid, is_kill| {
+            let locale = read_ui_locale(app);
+            let _ = app
+                .notification()
+                .builder()
+                .title(notification_title(locale, is_kill))
+                .body(notification_body(
+                    locale,
+                    is_kill,
+                    proc_name,
+                    pid,
+                    rule.threshold,
+                    &rule.metric,
+                ))
+                .show();
+        },
+        |rule, proc_name, pid, err| {
+            tracing::error!(
+                rule_id = %rule.id,
+                pid = pid,
+                process = %proc_name,
+                error = %err,
+                "[automations] failed to kill process"
+            );
+            eprintln!(
+                "[automations] failed to kill {} (PID {}) for rule {}: {}",
+                proc_name, pid, rule.id, err
+            );
+            let _ = app.emit(
+                "automation-kill-failed",
+                serde_json::json!({
+                    "rule_id": rule.id,
+                    "pid": pid,
+                    "process": proc_name,
+                    "error": err,
+                }),
+            );
+            let locale = read_ui_locale(app);
+            let _ = app
+                .notification()
+                .builder()
+                .title(notification_title(locale, false))
+                .body(kill_failed_notification_body(locale, proc_name, pid, err))
+                .show();
+        },
+    );
 }
