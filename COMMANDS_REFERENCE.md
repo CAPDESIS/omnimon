@@ -35,7 +35,7 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `omnimon settings get` | Read saved settings | `omnimon settings get` |
 | `omnimon settings set <key> <value>` | Update one setting | `omnimon settings set idle-threshold 2.5` |
 | `omnimon settings presets` | List all available profile presets | `omnimon settings presets` |
-| `omnimon settings use <id>` | Apply a shared profile preset by ID | `omnimon settings use battery-saver` |
+| `omnimon settings use <id>` | Apply a shared profile preset by ID | `omnimon settings use battery` |
 | `omnimon auth login <key>` | Save CrabNebula auth key | `omnimon auth login "cn_live_..."` |
 | `omnimon cloud sync --report-path <path>` | Upload an encrypted report | `omnimon cloud sync --report-path /tmp/omnimon_scan_report.enc` |
 | `omnimon security-scan [--cve-db <path>]` | Run a local security scan | `omnimon security-scan --cve-db ./cves.json` |
