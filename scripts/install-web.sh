@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # install-web.sh - Smart Multiplatform Web Installer for OmniMon v5
-# Usage: curl -fsSL https://raw.githubusercontent.com/chochy2001/omnimon/main/scripts/install-web.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/CAPDESIS/omnimon/main/scripts/install-web.sh | bash
 set -euo pipefail
 
-REPO="chochy2001/omnimon"
+REPO="CAPDESIS/omnimon"
 DRY_RUN=0
 for arg in "$@"; do
     case "$arg" in
