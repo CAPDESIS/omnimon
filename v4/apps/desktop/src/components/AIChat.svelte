@@ -317,7 +317,7 @@
     }
   }
 
-  function formatActionDetails(tool: string, details: string): string {
+  function formatActionDetails(tool: string, details: string, payload?: Record<string, unknown> | null): string {
     if (details.startsWith("close_tabs_except:")) {
       const patterns = details.replace("close_tabs_except:", "").split("|").join(", ");
       return t("aiChat.closeTabsExcept", { patterns });
@@ -327,24 +327,26 @@
       return t("aiChat.closeTabsMatching", { patterns });
     }
     if (details.startsWith("kill_process:")) {
-      const parts = details.replace("kill_process:", "").split(":");
-      return t("aiChat.killProcessDesc", { name: parts[1] ?? "unknown", pid: parts[0] });
+      const parsed = parseKillProcessDetails({ tool, success: true, details, payload });
+      return t("aiChat.killProcessDesc", { name: parsed.name, pid: parsed.pid });
     }
     if (details.startsWith("close_connection:")) {
-      const parts = details.replace("close_connection:", "").split(":");
-      return t("aiChat.closeConnectionDesc", { pid: parts[0], ip: parts[1], port: parts[2] });
+      const parsed = parseCloseConnectionDetails({ tool, success: true, details, payload });
+      return t("aiChat.closeConnectionDesc", { pid: parsed.pid, ip: parsed.ip, port: parsed.port });
     }
     if (details.startsWith("kill_by_name:")) {
-      const parts = details.replace("kill_by_name:", "").split(":");
-      const pids = parts[1]?.split(",") ?? [];
-      return t("aiChat.killByNameDesc", { count: pids.length, name: parts[0], pids: pids.join(", ") });
+      const parsed = parseKillByNameDetails({ tool, success: true, details, payload });
+      const pids = parsed.targets.map((target) => `${target.pid}@${target.startTime}`);
+      return t("aiChat.killByNameDesc", { count: parsed.targets.length, name: parsed.name, pids: pids.join(", ") });
     }
     if (details.startsWith("add_automation_rule:")) {
+      // El patrón puede contener ':' — anclar metric/action por la derecha
+      // y preferir el payload cuando el backend lo adjunta (#304).
       const parts = details.replace("add_automation_rule:", "").split(":");
       return t("aiChat.addRuleDesc", {
-        pattern: parts[0] ?? "?",
-        metric: parts[1] ?? "?",
-        action: parts[2] ?? "?",
+        pattern: typeof payload?.process_pattern === "string" ? payload.process_pattern : parts.slice(0, Math.max(parts.length - 2, 0)).join(":") || "?",
+        metric: typeof payload?.metric === "string" ? payload.metric : parts[parts.length - 2] ?? "?",
+        action: typeof payload?.action === "string" ? payload.action : parts[parts.length - 1] ?? "?",
       });
     }
     if (details.startsWith("remove_automation_rule:")) {
@@ -404,8 +406,20 @@
     }
   }
 
-  function parseKillProcessDetails(details: string): { pid: number; name: string; startTime?: number } {
-    const parts = details.replace("kill_process:", "").split(":");
+  // Los campos de confirmación llegan en `details` como texto separado
+  // por ':' — ambiguo para IPv6 y nombres POSIX con ':'. Camino principal:
+  // el payload estructurado del backend (#304). Respaldo: anclar por la
+  // derecha, porque pid/start_time/port son numéricos sin ':'.
+  function parseKillProcessDetails(result: ToolResult): { pid: number; name: string; startTime?: number } {
+    const p = result.payload;
+    if (p && typeof p.pid === "number") {
+      return {
+        pid: p.pid,
+        name: typeof p.name === "string" ? p.name : "unknown",
+        startTime: typeof p.start_time === "number" && p.start_time > 0 ? p.start_time : undefined,
+      };
+    }
+    const parts = result.details.replace("kill_process:", "").split(":");
     const pid = parseInt(parts[0], 10);
     const startTimeRaw = parts.length >= 3 ? parseInt(parts[parts.length - 1], 10) : NaN;
     const name = parts.slice(1, Math.max(parts.length - 1, 2)).join(":") || "unknown";
@@ -416,8 +430,53 @@
     };
   }
 
-  async function executeKillProcess(details: string): Promise<{ success: boolean; message: string }> {
-    const { pid, name, startTime } = parseKillProcessDetails(details);
+  function parseCloseConnectionDetails(result: ToolResult): { pid: number; ip: string; port: string; startTime?: number } {
+    const p = result.payload;
+    if (p && typeof p.pid === "number" && typeof p.dst_ip === "string" && typeof p.dst_port === "number") {
+      return {
+        pid: p.pid,
+        ip: p.dst_ip,
+        port: String(p.dst_port),
+        startTime: typeof p.start_time === "number" && p.start_time > 0 ? p.start_time : undefined,
+      };
+    }
+    const parts = result.details.replace("close_connection:", "").split(":");
+    const startTimeRaw = parseInt(parts[parts.length - 1] ?? "", 10);
+    return {
+      pid: parseInt(parts[0], 10),
+      ip: parts.slice(1, Math.max(parts.length - 2, 1)).join(":"),
+      port: parts[parts.length - 2] ?? "",
+      startTime: Number.isFinite(startTimeRaw) && startTimeRaw > 0 ? startTimeRaw : undefined,
+    };
+  }
+
+  function parseKillByNameDetails(result: ToolResult): { name: string; targets: { pid: number; startTime: number }[] } {
+    const p = result.payload;
+    if (p && typeof p.name === "string" && Array.isArray(p.targets)) {
+      const targets = (p.targets as unknown[]).flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const t = entry as { pid?: unknown; start_time?: unknown };
+        return typeof t.pid === "number" && typeof t.start_time === "number" && t.pid > 0 && t.start_time > 0
+          ? [{ pid: t.pid, startTime: t.start_time }]
+          : [];
+      });
+      return { name: p.name, targets };
+    }
+    const parts = result.details.replace("kill_by_name:", "").split(":");
+    const name = parts.slice(0, Math.max(parts.length - 1, 0)).join(":");
+    const targets = (parts[parts.length - 1] ?? "")
+      .split(",")
+      .flatMap((entry) => {
+        const [pidRaw, startRaw] = entry.split("@");
+        const pid = parseInt(pidRaw ?? "", 10);
+        const startTime = parseInt(startRaw ?? "", 10);
+        return pid > 0 && startTime > 0 ? [{ pid, startTime }] : [];
+      });
+    return { name, targets };
+  }
+
+  async function executeKillProcess(result: ToolResult): Promise<{ success: boolean; message: string }> {
+    const { pid, name, startTime } = parseKillProcessDetails(result);
     if (!pid || pid <= 0) {
       return { success: false, message: t("aiChat.invalidPid", { pid: String(pid || 0) }) };
     }
@@ -437,15 +496,10 @@
     }
   }
 
-  async function executeCloseConnection(details: string): Promise<{ success: boolean; message: string }> {
-    const parts = details.replace("close_connection:", "").split(":");
-    const pid = parseInt(parts[0], 10);
-    const ip = parts[1];
-    const port = parts[2];
-    const startTimeRaw = parseInt(parts[3] ?? "", 10);
-    const startTime = Number.isFinite(startTimeRaw) && startTimeRaw > 0 ? startTimeRaw : undefined;
+  async function executeCloseConnection(result: ToolResult): Promise<{ success: boolean; message: string }> {
+    const { pid, ip, port, startTime } = parseCloseConnectionDetails(result);
     if (!pid || pid <= 0) {
-      return { success: false, message: t("aiChat.invalidPid", { pid: parts[0] }) };
+      return { success: false, message: t("aiChat.invalidPid", { pid: String(pid || 0) }) };
     }
     if (startTime === undefined) {
       return { success: false, message: t("processes.killMissingIdentity") };
@@ -464,17 +518,8 @@
     }
   }
 
-  async function executeKillByName(details: string): Promise<{ success: boolean; message: string }> {
-    const parts = details.replace("kill_by_name:", "").split(":");
-    const name = parts[0] ?? "";
-    const targets = (parts[1] ?? "")
-      .split(",")
-      .flatMap((entry) => {
-        const [pidRaw, startRaw] = entry.split("@");
-        const pid = parseInt(pidRaw ?? "", 10);
-        const startTime = parseInt(startRaw ?? "", 10);
-        return pid > 0 && startTime > 0 ? [{ pid, startTime }] : [];
-      });
+  async function executeKillByName(result: ToolResult): Promise<{ success: boolean; message: string }> {
+    const { name, targets } = parseKillByNameDetails(result);
     if (targets.length === 0) {
       return { success: false, message: t("aiChat.noValidPids", { name }) };
     }
@@ -580,15 +625,15 @@
       }
       pendingTabs = [];
     } else if (result.tool === "kill_process" && result.success) {
-      const executed = await executeKillProcess(result.details);
+      const executed = await executeKillProcess(result);
       result.details = executed.message;
       result.success = executed.success;
     } else if (result.tool === "close_connection" && result.success) {
-      const executed = await executeCloseConnection(result.details);
+      const executed = await executeCloseConnection(result);
       result.details = executed.message;
       result.success = executed.success;
     } else if (result.tool === "kill_by_name" && result.success) {
-      const executed = await executeKillByName(result.details);
+      const executed = await executeKillByName(result);
       result.details = executed.message;
       result.success = executed.success;
     } else if (result.tool === "add_automation_rule" && result.success) {
@@ -799,7 +844,7 @@
             <span class="action-icon"><AlertTriangle size={14} /></span>
             <strong>{t("aiChat.pendingAction")}: {pendingAction.tool}</strong>
           </div>
-          <div class="action-details">{formatActionDetails(pendingAction.tool, pendingAction.details)}</div>
+          <div class="action-details">{formatActionDetails(pendingAction.tool, pendingAction.details, pendingAction.result.payload)}</div>
 
           {#if pendingAction.tool === "close_tabs" && pendingTabs.length > 0}
             <div class="tab-select-list">

@@ -759,6 +759,23 @@ fn tool_result(tool: &str, success: bool, details: impl Into<String>) -> ToolRes
     }
 }
 
+/// Como [`tool_result`] pero con payload estructurado: los valores que
+/// contienen ':' (IPv6, nombres de proceso POSIX) no sobreviven a un
+/// `details` delimitado por ':'; el frontend debe leer el payload (#304).
+fn tool_result_with_payload(
+    tool: &str,
+    success: bool,
+    details: impl Into<String>,
+    payload: serde_json::Value,
+) -> ToolResult {
+    ToolResult {
+        tool: tool.into(),
+        success,
+        details: details.into(),
+        payload: Some(payload),
+    }
+}
+
 /// Full response from the AI chat endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatResponse {
@@ -1344,13 +1361,18 @@ pub fn execute_tool_call(
                 );
             }
 
-            tool_result(
+            tool_result_with_payload(
                 "kill_process",
                 true,
                 format!(
                     "kill_process:{}:{}:{}",
                     pid, proc_info.name, proc_info.start_time
                 ),
+                serde_json::json!({
+                    "pid": pid,
+                    "name": proc_info.name,
+                    "start_time": proc_info.start_time,
+                }),
             )
         }
         "kill_by_name" => {
@@ -1380,10 +1402,17 @@ pub fn execute_tool_call(
                 .collect::<Vec<_>>()
                 .join(",");
 
-            tool_result(
+            tool_result_with_payload(
                 "kill_by_name",
                 true,
                 format!("kill_by_name:{}:{}", name, pids_csv),
+                serde_json::json!({
+                    "name": name,
+                    "targets": matching
+                        .iter()
+                        .map(|(pid, start)| serde_json::json!({ "pid": pid, "start_time": start }))
+                        .collect::<Vec<_>>(),
+                }),
             )
         }
         "close_tabs" => {
@@ -3007,6 +3036,16 @@ mod tests {
             kill_ok.details,
             "kill_process:4242:Google Chrome:1700000000"
         );
+        // Payload estructurado: el frontend no debe depender de partir
+        // `details` por ':' (#304).
+        assert_eq!(
+            kill_ok.payload,
+            Some(serde_json::json!({
+                "pid": 4242,
+                "name": "Google Chrome",
+                "start_time": 1_700_000_000,
+            }))
+        );
 
         let kill_missing =
             execute_tool_call("kill_process", &serde_json::json!({ "pid": 9999 }), &state);
@@ -3020,6 +3059,38 @@ mod tests {
         );
         assert!(kill_by_name.success);
         assert_eq!(kill_by_name.details, "kill_by_name:chrome:4242@1700000000");
+        assert_eq!(
+            kill_by_name.payload,
+            Some(serde_json::json!({
+                "name": "chrome",
+                "targets": [{ "pid": 4242, "start_time": 1_700_000_000 }],
+            }))
+        );
+
+        // Nombre con ':' (nginx: worker): el payload conserva el nombre
+        // completo; partir `details` por ':' lo truncaba (#304).
+        let colon_state = crate::watcher::SystemState {
+            cached_process_info: vec![crate::watcher::CachedProcessInfo {
+                pid: 4243,
+                name: "nginx: worker".to_string(),
+                start_time: 1_700_000_100,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let kill_colon = execute_tool_call(
+            "kill_by_name",
+            &serde_json::json!({ "name": "nginx: worker" }),
+            &colon_state,
+        );
+        assert!(kill_colon.success);
+        assert_eq!(
+            kill_colon.payload,
+            Some(serde_json::json!({
+                "name": "nginx: worker",
+                "targets": [{ "pid": 4243, "start_time": 1_700_000_100 }],
+            }))
+        );
 
         let close_tabs = execute_tool_call(
             "close_tabs",
@@ -3166,6 +3237,35 @@ mod tests {
         );
         assert!(ok.success);
         assert_eq!(ok.details, "close_connection:7:8.8.8.8:443:1700000000");
+        assert_eq!(
+            ok.payload,
+            Some(serde_json::json!({
+                "pid": 7,
+                "dst_ip": "8.8.8.8",
+                "dst_port": 443,
+                "start_time": 1_700_000_000,
+            }))
+        );
+
+        // IPv6: dst_ip contiene ':' — solo el payload es parseable sin
+        // ambigüedad (#304).
+        for dst_ip in ["::1", "2606:4700:4700::1111"] {
+            let v6 = execute_tool_call(
+                "close_connection",
+                &serde_json::json!({ "pid": 7, "dst_ip": dst_ip, "dst_port": 443 }),
+                &state,
+            );
+            assert!(v6.success, "dst_ip {dst_ip}");
+            assert_eq!(
+                v6.payload,
+                Some(serde_json::json!({
+                    "pid": 7,
+                    "dst_ip": dst_ip,
+                    "dst_port": 443,
+                    "start_time": 1_700_000_000,
+                }))
+            );
+        }
 
         let missing = execute_tool_call(
             "close_connection",
@@ -4341,13 +4441,20 @@ fn execute_close_connection(
         );
     }
 
-    // Return a deferred instruction so the frontend can dispatch an IPC command
-    tool_result(
+    // Return a deferred instruction so the frontend can dispatch an IPC command.
+    // dst_ip puede ser IPv6 (con ':'): el payload es la vía sin ambigüedad (#304).
+    tool_result_with_payload(
         "close_connection",
         true,
         format!(
             "close_connection:{}:{}:{}:{}",
             pid, dst_ip, dst_port, proc_info.start_time
         ),
+        serde_json::json!({
+            "pid": pid,
+            "dst_ip": dst_ip,
+            "dst_port": dst_port,
+            "start_time": proc_info.start_time,
+        }),
     )
 }
