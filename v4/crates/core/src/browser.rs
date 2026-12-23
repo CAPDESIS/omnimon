@@ -196,6 +196,18 @@ fn map_cdp_targets_to_tabs(targets: Vec<CdpTabTarget>, browser: BrowserKind) -> 
         .collect()
 }
 
+/// Time to open a CDP connection. It must stay below the per-request timeout:
+/// Windows retries a refused loopback connection for about two seconds, and
+/// without this limit a browser with no debugging port looks like one that
+/// accepted the request and never answered.
+const CDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// True when the browser took the connection but did not answer in time. A
+/// connection that never opened means that no browser is listening there.
+fn cdp_unanswered(err: &reqwest::Error) -> bool {
+    err.is_timeout() && !err.is_connect()
+}
+
 /// Client for CDP endpoints, which [`validate_cdp_url`] restricts to
 /// loopback. `.no_proxy()` keeps the request direct even when the
 /// environment defines HTTP(S)_PROXY (#361): loopback traffic must never
@@ -208,6 +220,7 @@ fn shared_loopback_client() -> Result<&'static reqwest::Client, String> {
     match CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .no_proxy()
+            .connect_timeout(CDP_CONNECT_TIMEOUT)
             .build()
             .map_err(|e| e.to_string())
     }) {
@@ -308,7 +321,7 @@ pub fn cdp_list_tabs_for(base_url: &str, browser: BrowserKind) -> Result<Vec<Bro
     // empty-list result (status/truthy errors stay best-effort).
     let targets_result = runtime.block_on(cdp_list_attempt(client, base_url));
     let targets_result = match targets_result {
-        Err(e) if e.is_timeout() => {
+        Err(e) if cdp_unanswered(&e) => {
             std::thread::sleep(Duration::from_millis(200));
             runtime.block_on(cdp_list_attempt(client, base_url))
         }
@@ -317,7 +330,7 @@ pub fn cdp_list_tabs_for(base_url: &str, browser: BrowserKind) -> Result<Vec<Bro
 
     let targets = match targets_result {
         Ok(v) => v,
-        Err(e) if e.is_timeout() => return Err("error_cdp_timeout".to_string()),
+        Err(e) if cdp_unanswered(&e) => return Err("error_cdp_timeout".to_string()),
         Err(_) => return Ok(Vec::new()),
     };
 
@@ -343,7 +356,7 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     // closing twice cannot close another tab.
     let first = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
     let (close_result, retried) = match first {
-        Err(e) if e.is_timeout() => {
+        Err(e) if cdp_unanswered(&e) => {
             std::thread::sleep(Duration::from_millis(200));
             let second = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
             (second, true)
