@@ -229,7 +229,7 @@ fn uia_list_tabs(windows: &[BrowserWindow]) -> Result<Vec<BrowserTab>, String> {
                     let mut v = VARIANT::default();
                     // VT_I4 variant with the control type ID
                     (*v.Anonymous.Anonymous).vt = VT_I4;
-                    (*v.Anonymous.Anonymous).Anonymous.lVal = tab_item_id as i32;
+                    (*v.Anonymous.Anonymous).Anonymous.lVal = tab_item_id;
                     v
                 };
                 let condition =
