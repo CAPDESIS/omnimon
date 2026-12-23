@@ -755,10 +755,12 @@ fn save_ai_config(
     )?;
     save_ai_config_with(&provider, &key, |ai_provider, trimmed_key| {
         macmon_core::ai::save_api_key(ai_provider, trimmed_key).map_err(|e| {
-            format!(
-                "Failed to save API key to OS keyring: {e}. \
-                 Ensure your OS keyring service is available."
-            )
+            // Raw OS error stays in the local log; the structured prefix is
+            // kept because localizedUi matches on it (#150).
+            tracing::error!(error = %e, "failed to save API key to OS keyring");
+            "Failed to save API key to OS keyring. \
+             Ensure your OS keyring service is available."
+                .to_string()
         })
     })
 }
@@ -768,6 +770,31 @@ fn save_ai_config(
 #[tracing::instrument(skip_all)]
 fn check_api_key(app: AppHandle, provider: String) -> Result<bool, String> {
     Ok(resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider)).is_ok())
+}
+
+/// Map a core [`ApiKeyStatus`](macmon_core::ai::ApiKeyStatus) to the status
+/// vocabulary crossing to the webview (#150). Pure, like
+/// `cloud_key_present`, so the mapping is unit-testable.
+fn api_key_status_str(status: macmon_core::ai::ApiKeyStatus) -> &'static str {
+    match status {
+        macmon_core::ai::ApiKeyStatus::Present => "present",
+        macmon_core::ai::ApiKeyStatus::Missing => "missing",
+        macmon_core::ai::ApiKeyStatus::Unavailable => "unavailable",
+    }
+}
+
+/// IPC: Distinguish missing vs unavailable API key (#150). `check_api_key`
+/// stays the boolean has-key contract; this answers *why not* when it is
+/// false, without any network call. Falls back to the raw keyring status
+/// only when the normal resolution (incl. legacy migration) found nothing.
+#[tauri::command]
+#[tracing::instrument(skip_all)]
+fn get_api_key_status(app: AppHandle, provider: String) -> Result<String, String> {
+    if resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider)).is_ok() {
+        return Ok("present".to_string());
+    }
+    let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
+    Ok(api_key_status_str(macmon_core::ai::api_key_status(ai_provider)).to_string())
 }
 
 fn apply_ai_rules_with<F>(payload: &str, mut upsert_rules: F) -> Result<usize, String>
@@ -1703,6 +1730,7 @@ pub fn run() {
             kill_processes,
             save_ai_config,
             check_api_key,
+            get_api_key_status,
             apply_ai_rules,
             validate_api_key,
             analyze_processes,
@@ -1947,6 +1975,17 @@ mod tests {
         let failure =
             keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
         assert!(super::cloud_key_present(Err(failure)).is_err());
+    }
+
+    #[test]
+    fn api_key_status_str_maps_each_core_status() {
+        use macmon_core::ai::ApiKeyStatus;
+        assert_eq!(super::api_key_status_str(ApiKeyStatus::Present), "present");
+        assert_eq!(super::api_key_status_str(ApiKeyStatus::Missing), "missing");
+        assert_eq!(
+            super::api_key_status_str(ApiKeyStatus::Unavailable),
+            "unavailable"
+        );
     }
 
     use super::*;

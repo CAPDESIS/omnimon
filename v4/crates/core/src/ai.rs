@@ -304,6 +304,38 @@ pub fn get_api_key(provider: AiProvider) -> Result<String, Box<dyn Error + Send 
     Ok(entry.get_password()?)
 }
 
+/// Presence classification for a provider API key (#150): distinguishes
+/// "nothing saved" from "keyring broken/locked" so callers never have to
+/// treat a denied keyring as a missing key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyStatus {
+    Present,
+    Missing,
+    Unavailable,
+}
+
+/// Classify a keyring read result. Pure: no keyring access, no network.
+pub fn classify_api_key_result(result: &Result<String, keyring::Error>) -> ApiKeyStatus {
+    match result {
+        Ok(_) => ApiKeyStatus::Present,
+        Err(keyring::Error::NoEntry) => ApiKeyStatus::Missing,
+        Err(_) => ApiKeyStatus::Unavailable,
+    }
+}
+
+/// Probe the OS keyring for a provider key status (local only, no network).
+/// Providers that need no key (Ollama) report `Present` via
+/// `requires_api_key` so status stays aligned with `check_api_key`.
+pub fn api_key_status(provider: AiProvider) -> ApiKeyStatus {
+    if !provider.requires_api_key() {
+        return ApiKeyStatus::Present;
+    }
+    match Entry::new(provider.keyring_service(), KEYRING_USER) {
+        Ok(entry) => classify_api_key_result(&entry.get_password()),
+        Err(_) => ApiKeyStatus::Unavailable,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Header helpers
 // ---------------------------------------------------------------------------
@@ -2564,6 +2596,26 @@ fn validate_safe_pattern(value: &str, field: &str) -> Result<(), String> {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_api_key_result_distinguishes_missing_from_unavailable() {
+        assert_eq!(
+            classify_api_key_result(&Ok("sk-test".to_string())),
+            ApiKeyStatus::Present
+        );
+        assert_eq!(
+            classify_api_key_result(&Err(keyring::Error::NoEntry)),
+            ApiKeyStatus::Missing
+        );
+        let failure =
+            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+        assert_eq!(
+            classify_api_key_result(&Err(failure)),
+            ApiKeyStatus::Unavailable
+        );
+        // Local providers need no key: status is Present without a probe.
+        assert_eq!(api_key_status(AiProvider::Ollama), ApiKeyStatus::Present);
+    }
     use std::str::FromStr;
     use std::sync::{Arc, Mutex};
 

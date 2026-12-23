@@ -204,6 +204,31 @@ pub struct NetworkAlert {
     pub details: Vec<String>,
 }
 
+/// Scrub user-identifying fields from an alert before it leaves the core
+/// (#150). Privacy mode is an LLM/audit-boundary control: process names,
+/// destinations and any IP literals embedded in the free-text message or
+/// details collapse to the same pseudonymous tokens `ai::redact_*` uses for
+/// prompts. With privacy off this is the identity. The encrypted local
+/// audit trail is unaffected (it intentionally keeps full fidelity).
+pub fn redact_alert(alert: &mut NetworkAlert, privacy_mode: bool) {
+    if !privacy_mode {
+        return;
+    }
+    if let Some(name) = &alert.process_name {
+        alert.process_name = Some(crate::ai::redact_process_name(name, true));
+    }
+    if let Some(destination) = &alert.destination {
+        alert.destination = Some(crate::ai::redact_hostname_or_ip(destination, true));
+    }
+    // The alert id embeds the candidate cooldown key, which for
+    // connection rules contains the raw destination (ip:port) (#150).
+    alert.id = crate::ai::redact_context_json(&alert.id, true);
+    alert.message = crate::ai::redact_context_json(&alert.message, true);
+    for detail in &mut alert.details {
+        *detail = crate::ai::redact_context_json(detail, true);
+    }
+}
+
 /// Mutable per-tick state for the alert evaluator. Holds debounce counters
 /// and cooldown timestamps, plus the running set of destinations we've seen.
 ///
@@ -297,6 +322,19 @@ pub fn evaluate_active_network_alerts(
     history: &[NetworkSnapshot],
     state: &mut EvaluatorState,
 ) -> Vec<NetworkAlert> {
+    evaluate_active_network_alerts_with_privacy(snapshot, prev_snapshot, history, state, false)
+}
+
+/// [`evaluate_active_network_alerts`] with privacy redaction applied to
+/// every emitted alert (#150). The watcher passes the persisted
+/// `ai_privacy_mode` setting here.
+pub fn evaluate_active_network_alerts_with_privacy(
+    snapshot: &NetworkSnapshot,
+    prev_snapshot: Option<&NetworkSnapshot>,
+    history: &[NetworkSnapshot],
+    state: &mut EvaluatorState,
+    privacy_mode: bool,
+) -> Vec<NetworkAlert> {
     let rules = {
         let guard = rules_read();
         if guard.iter().any(|r| r.enabled) {
@@ -308,7 +346,14 @@ pub fn evaluate_active_network_alerts(
     if rules.is_empty() {
         return Vec::new();
     }
-    evaluate_network_alerts(snapshot, prev_snapshot, &rules, history, state)
+    evaluate_network_alerts_with_privacy(
+        snapshot,
+        prev_snapshot,
+        &rules,
+        history,
+        state,
+        privacy_mode,
+    )
 }
 
 /// Evaluate `rules` against `snapshot`, advancing `state`'s debounce and
@@ -320,6 +365,19 @@ pub fn evaluate_network_alerts(
     rules: &[NetworkAlertRule],
     history: &[NetworkSnapshot],
     state: &mut EvaluatorState,
+) -> Vec<NetworkAlert> {
+    evaluate_network_alerts_with_privacy(snapshot, prev_snapshot, rules, history, state, false)
+}
+
+/// [`evaluate_network_alerts`] with privacy redaction applied to every
+/// emitted alert before it returns (#150).
+pub fn evaluate_network_alerts_with_privacy(
+    snapshot: &NetworkSnapshot,
+    prev_snapshot: Option<&NetworkSnapshot>,
+    rules: &[NetworkAlertRule],
+    history: &[NetworkSnapshot],
+    state: &mut EvaluatorState,
+    privacy_mode: bool,
 ) -> Vec<NetworkAlert> {
     if !rules.iter().any(|rule| rule.enabled) {
         return Vec::new();
@@ -393,7 +451,7 @@ pub fn evaluate_network_alerts(
                 .last_triggered_ms
                 .insert(candidate.cooldown_key.clone(), snapshot.captured_at_unix_ms);
 
-            alerts.push(NetworkAlert {
+            let mut alert = NetworkAlert {
                 id: format!(
                     "{}-{}-{}",
                     rule.id, candidate.cooldown_key, snapshot.captured_at_unix_ms
@@ -411,7 +469,9 @@ pub fn evaluate_network_alerts(
                 bandwidth_mbps: candidate.bandwidth_mbps,
                 connection_count: candidate.connection_count,
                 details: candidate.details,
-            });
+            };
+            redact_alert(&mut alert, privacy_mode);
+            alerts.push(alert);
         }
     }
 
@@ -1044,6 +1104,111 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].rule_id, "port-watch");
         assert!(alerts[0].notify_ai);
+    }
+
+    #[test]
+    fn redact_alert_tokens_external_ip_and_process_when_privacy_on() {
+        let mut alert = NetworkAlert {
+            id: "r1".to_string(),
+            rule_id: "port-watch".to_string(),
+            rule_name: "Puerto sospechoso".to_string(),
+            severity: AlertSeverity::Critical,
+            condition_kind: "unusual_port".to_string(),
+            message: "chrome conecto a 8.8.8.8:4444".to_string(),
+            triggered_at_unix_ms: 1_000,
+            notify_ai: true,
+            process_name: Some("chrome".to_string()),
+            pid: Some(42),
+            destination: Some("8.8.8.8:4444".to_string()),
+            bandwidth_mbps: None,
+            connection_count: Some(1),
+            details: vec!["destino 8.8.8.8:4444 via chrome".to_string()],
+        };
+        redact_alert(&mut alert, true);
+        assert!(
+            !alert.message.contains("8.8.8.8"),
+            "message leaked IP: {}",
+            alert.message
+        );
+        assert_ne!(alert.process_name.as_deref(), Some("chrome"));
+        let destination = alert.destination.expect("destination kept");
+        assert!(
+            !destination.contains("8.8.8.8"),
+            "destination leaked IP: {destination}"
+        );
+        for detail in &alert.details {
+            assert!(!detail.contains("8.8.8.8"), "detail leaked IP: {detail}");
+        }
+    }
+
+    #[test]
+    fn redact_alert_is_identity_when_privacy_off() {
+        let mut alert = NetworkAlert {
+            id: "r1".to_string(),
+            rule_id: "port-watch".to_string(),
+            rule_name: "Puerto sospechoso".to_string(),
+            severity: AlertSeverity::Critical,
+            condition_kind: "unusual_port".to_string(),
+            message: "chrome conecto a 8.8.8.8:4444".to_string(),
+            triggered_at_unix_ms: 1_000,
+            notify_ai: true,
+            process_name: Some("chrome".to_string()),
+            pid: Some(42),
+            destination: Some("8.8.8.8:4444".to_string()),
+            bandwidth_mbps: None,
+            connection_count: Some(1),
+            details: vec!["destino 8.8.8.8:4444".to_string()],
+        };
+        let original = alert.clone();
+        redact_alert(&mut alert, false);
+        assert_eq!(alert, original);
+    }
+
+    #[test]
+    fn evaluate_with_privacy_never_emits_raw_external_ip() {
+        let mut state = EvaluatorState::new();
+        let rules = vec![NetworkAlertRule {
+            id: "port-watch".to_string(),
+            name: "Puerto sospechoso".to_string(),
+            enabled: true,
+            condition: AlertCondition::UnusualPort {
+                suspicious_ports: vec![4444],
+            },
+            severity: AlertSeverity::Critical,
+            cooldown_seconds: 60,
+            notify_ai: true,
+        }];
+        let mut snapshot = sample();
+        snapshot.recent_connections = vec![ProcessConnectionEvent {
+            pid: 42,
+            protocol: TransportProtocol::Tcp,
+            direction: TrafficDirection::Outbound,
+            src_ip: "10.0.0.10".to_string(),
+            dst_ip: "8.8.8.8".to_string(),
+            src_port: 50_000,
+            dst_port: 4444,
+            bytes: 512,
+        }];
+        for _ in 0..2 {
+            assert!(evaluate_network_alerts_with_privacy(
+                &snapshot,
+                None,
+                &rules,
+                &[],
+                &mut state,
+                true
+            )
+            .is_empty());
+            snapshot.captured_at_unix_ms += 2_000;
+        }
+        let alerts =
+            evaluate_network_alerts_with_privacy(&snapshot, None, &rules, &[], &mut state, true);
+        assert_eq!(alerts.len(), 1);
+        let serialized = format!("{:?}", alerts[0]);
+        assert!(
+            !serialized.contains("8.8.8.8"),
+            "alert leaked raw IP: {serialized}"
+        );
     }
 
     #[test]

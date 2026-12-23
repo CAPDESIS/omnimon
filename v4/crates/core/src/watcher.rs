@@ -405,12 +405,19 @@ pub fn start_watcher() {
                                 &snapshot.cached_process_info,
                             );
                             let history_slice = network_history.make_contiguous();
+                            // Privacy redaction at the emission boundary (#150):
+                            // with ai_privacy_mode on, alerts never carry raw
+                            // external IPs or process names downstream.
+                            let privacy_mode = crate::settings::read_settings()
+                                .ai_privacy_mode
+                                .unwrap_or(false);
                             let network_alerts =
-                                crate::network_alerts::evaluate_active_network_alerts(
+                                crate::network_alerts::evaluate_active_network_alerts_with_privacy(
                                     &network_snapshot,
                                     previous_network_snapshot.as_ref(),
                                     history_slice,
                                     &mut network_alerts_state,
+                                    privacy_mode,
                                 );
                             let heartbeat = crate::audit::build_security_heartbeat(
                                 network_snapshot.process_throughput.len(),

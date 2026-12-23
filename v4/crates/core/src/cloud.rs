@@ -102,20 +102,62 @@ pub fn save_cloud_key(key: &str) -> Result<(), String> {
     }
     // Same format rules as validation, so a malformed key never reaches the keyring.
     validate_key_format(trimmed)?;
-    let entry =
-        Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))?;
-    entry
-        .set_password(trimmed)
-        .map_err(|e| format!("keyring set: {e}"))
+    let entry = Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| {
+        tracing::warn!(error = %e, "cloud keyring entry unavailable");
+        "OS keyring unavailable".to_string()
+    })?;
+    entry.set_password(trimmed).map_err(|e| {
+        tracing::warn!(error = %e, "cloud keyring set failed");
+        "OS keyring unavailable".to_string()
+    })
 }
 
 /// Retrieve the CrabNebula API key from the OS keyring.
+///
+/// Error strings crossing to callers/frontends are classified, never raw
+/// (#150): `NoEntry` becomes the stable "no cloud API key saved"; any other
+/// keyring failure becomes "OS keyring unavailable" with the OS detail kept
+/// in the local log only. Use [`cloud_key_status`] when the distinction
+/// itself is the answer.
 pub fn get_cloud_key() -> Result<String, String> {
-    let entry =
-        Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| format!("keyring: {e}"))?;
-    entry
-        .get_password()
-        .map_err(|e| format!("keyring get: {e}"))
+    let entry = Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT).map_err(|e| {
+        tracing::warn!(error = %e, "cloud keyring entry unavailable");
+        "OS keyring unavailable".to_string()
+    })?;
+    entry.get_password().map_err(|e| match e {
+        keyring::Error::NoEntry => "no cloud API key saved".to_string(),
+        other => {
+            tracing::warn!(error = %other, "cloud keyring get failed");
+            "OS keyring unavailable".to_string()
+        }
+    })
+}
+
+/// Presence classification for the stored cloud key (#150): distinguishes
+/// "nothing saved" from "keyring broken/locked" so UI can say the right
+/// thing instead of treating denied as missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudKeyStatus {
+    Present,
+    Missing,
+    Unavailable,
+}
+
+/// Classify a keyring read result. Pure: no keyring access, no network.
+pub fn classify_cloud_key_result(result: &Result<String, keyring::Error>) -> CloudKeyStatus {
+    match result {
+        Ok(_) => CloudKeyStatus::Present,
+        Err(keyring::Error::NoEntry) => CloudKeyStatus::Missing,
+        Err(_) => CloudKeyStatus::Unavailable,
+    }
+}
+
+/// Probe the OS keyring for the cloud key status (local only, no network).
+pub fn cloud_key_status() -> CloudKeyStatus {
+    match Entry::new(CN_KEYRING_SERVICE, CN_KEYRING_ACCOUNT) {
+        Ok(entry) => classify_cloud_key_result(&entry.get_password()),
+        Err(_) => CloudKeyStatus::Unavailable,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -493,6 +535,24 @@ mod tests {
     fn cloud_keyring_entry_is_the_shared_pair() {
         assert_eq!(CN_KEYRING_SERVICE, "omnimon");
         assert_eq!(CN_KEYRING_ACCOUNT, "crabnebula_api_key");
+    }
+
+    #[test]
+    fn classify_cloud_key_result_distinguishes_missing_from_unavailable() {
+        assert_eq!(
+            super::classify_cloud_key_result(&Ok("cn_live_key".to_string())),
+            super::CloudKeyStatus::Present
+        );
+        assert_eq!(
+            super::classify_cloud_key_result(&Err(keyring::Error::NoEntry)),
+            super::CloudKeyStatus::Missing
+        );
+        let failure =
+            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+        assert_eq!(
+            super::classify_cloud_key_result(&Err(failure)),
+            super::CloudKeyStatus::Unavailable
+        );
     }
 
     #[test]

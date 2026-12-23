@@ -429,6 +429,19 @@ export async function ipcCheckApiKey(provider: string): Promise<boolean> {
   return result;
 }
 
+/** API-key presence vocabulary (#150): distinguishes a missing key from an
+ * unavailable/locked OS keyring so the UI can explain the right remedy. */
+export type ApiKeyStatus = "present" | "missing" | "unavailable";
+
+/** Returns whether an API key is present, missing, or the keyring is unavailable. */
+export async function ipcGetApiKeyStatus(provider: string): Promise<ApiKeyStatus> {
+  const result: unknown = await loggedInvoke("get_api_key_status", { provider });
+  if (result !== "present" && result !== "missing" && result !== "unavailable") {
+    throw new IPCValidationError("get_api_key_status result", result);
+  }
+  return result;
+}
+
 /** Validates an API key against the provider's API. Returns true if the key is valid. */
 export async function ipcValidateApiKey(provider: string, key: string): Promise<boolean> {
   const result: unknown = await loggedInvoke("validate_api_key", { provider, key });
