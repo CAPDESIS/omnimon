@@ -865,13 +865,20 @@ pub fn redact_hostname_or_ip(value: &str, privacy_mode: bool) -> String {
 fn is_private_ip(ip: &std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.octets()[0] == 0 // 0.0.0.0/8 (incluye la wildcard 0.0.0.0)
+        }
         IpAddr::V6(v6) => {
             let segs = v6.segments();
             v6.is_loopback()
-                // fc00::/7 (unique local) + fe80::/10 (link-local)
-                || (segs[0] & 0xfe00) == 0xfc00
-                || (segs[0] & 0xffc0) == 0xfe80
+                || v6.is_unspecified() // ::
+                || v6.is_multicast() // ff00::/8
+                || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                || (segs[0] & 0xffc0) == 0xfe80 // fe80::/10 link local
         }
     }
 }
@@ -3476,7 +3483,19 @@ mod tests {
         assert!(is_private_ip(&"10.0.0.1".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"192.168.1.1".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"127.0.0.1".parse::<IpAddr>().unwrap()));
+        // Mismo hueco que en network_analysis (#362): 0.0.0.0/8, ::,
+        // fe80::/10, fc00::/7 y multicast tampoco son resolubles.
+        assert!(is_private_ip(&"0.0.0.0".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"0.1.2.3".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"224.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"::".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"fe80::1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"fd00::1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"ff02::1".parse::<IpAddr>().unwrap()));
         assert!(!is_private_ip(&"8.8.8.8".parse::<IpAddr>().unwrap()));
+        assert!(!is_private_ip(
+            &"2001:4860:4860::8888".parse::<IpAddr>().unwrap()
+        ));
     }
 
     #[test]
