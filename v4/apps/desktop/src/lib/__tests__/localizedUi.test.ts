@@ -39,9 +39,9 @@ describe("formatProcessState / formatProcessUptime", () => {
     expect(formatProcessState("r")).toBe("Running");
     expect(formatProcessState("S")).toBe("Idle");
     expect(formatProcessState("D")).toBe("D");
-    expect(formatProcessState(null)).toBe("—");
-    expect(formatProcessState(undefined)).toBe("—");
-    expect(formatProcessState("")).toBe("—");
+    expect(formatProcessState(null)).toBe("\u2014");
+    expect(formatProcessState(undefined)).toBe("\u2014");
+    expect(formatProcessState("")).toBe("\u2014");
   });
 
   it("formats parseable uptimes and passes unparseable ones through", () => {
@@ -49,8 +49,8 @@ describe("formatProcessState / formatProcessUptime", () => {
     expect(formatProcessUptime("5m")).toBe("5m");
     expect(formatProcessUptime(" 10s ")).toBe("10s");
     expect(formatProcessUptime("garbage")).toBe("garbage");
-    expect(formatProcessUptime(null)).toBe("—");
-    expect(formatProcessUptime(undefined)).toBe("—");
+    expect(formatProcessUptime(null)).toBe("\u2014");
+    expect(formatProcessUptime(undefined)).toBe("\u2014");
   });
 });
 
