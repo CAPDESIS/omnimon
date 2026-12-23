@@ -4,8 +4,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const { mockInvoke, mockIsTauri } = vi.hoisted(() => ({ mockInvoke: vi.fn(async () => undefined), mockIsTauri: vi.fn(() => true) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke, isTauri: mockIsTauri }));
 
+import { get } from "svelte/store";
+
 import { handleMarkdownLinkClick } from "../externalLinks";
+import { t } from "../i18n";
 import { renderMarkdown } from "../markdown";
+import { toasts, _resetToasts } from "../../stores/toasts";
 
 function click(el: Element): MouseEvent {
   const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
@@ -17,6 +21,9 @@ describe("markdown link interception", () => {
   beforeEach(() => {
     mockInvoke.mockClear();
     mockIsTauri.mockReturnValue(true);
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValue(undefined);
+    _resetToasts();
     document.body.innerHTML = "";
     document.addEventListener("click", handleMarkdownLinkClick, true);
   });
@@ -43,6 +50,17 @@ describe("markdown link interception", () => {
     const ev = click(document.querySelector("a")!);
     expect(ev.defaultPrevented).toBe(true);
     expect(mockInvoke).toHaveBeenCalledWith("plugin:shell|open", { path: "https://example.com/raw" });
+  });
+
+  it("shows an error toast when opening the link fails", async () => {
+    document.body.innerHTML = renderMarkdown("[x](https://example.com/a)");
+    mockInvoke.mockRejectedValueOnce(new Error("Validation"));
+    click(document.querySelector("a")!);
+    await vi.waitFor(() => expect(get(toasts)).toHaveLength(1));
+    const [item] = get(toasts);
+    expect(item.level).toBe("error");
+    expect(item.title).toBe(t("toast.linkOpenFailedTitle"));
+    expect(item.message).toContain("example.com");
   });
 
   it("leaves unrelated anchors alone", () => {
