@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { confirmAction } from "../lib/confirm";
 import { t } from "../lib/i18n";
 import { idleThreshold, refreshInterval, activeProfilePreset, profilePresets } from "./preferences";
+import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../lib/constants";
 import { pushMetrics } from "./metricsHistory";
 import { evaluateAlerts } from "./alerts";
 import { refreshSecurityAnalysis, refreshNetworkConnections } from "./security";
@@ -404,8 +405,8 @@ export async function analyzeWithAi(provider?: string, model?: string): Promise<
   aiError.set(null);
   try {
     const profile = get(aiProfile);
-    const p = provider ?? "openrouter";
-    const m = model ?? "meta-llama/llama-3.2-3b-instruct:free";
+    const p = provider ?? AI_DEFAULT_PROVIDER;
+    const m = model ?? AI_DEFAULT_MODEL;
     const suggestions = await ipcAnalyzeProcesses(profile, p, m);
     aiSuggestions.set(suggestions);
   } catch (e) {
