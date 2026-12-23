@@ -857,7 +857,6 @@
     "protocols": "Protocolos:",
     "ports": "Puertos:",
     "totalTraffic": "Tráfico total:",
-    "geoRegion": "GeoIP / Región:",
     "unknownRegion": "Desconocido (N/A)",
     "duration": "Duración:",
     "active": "Activa"
