@@ -714,7 +714,8 @@
     "net_rx_bytes_per_sec": 1739427,
     "net_tx_bytes_per_sec": 652285,
     "capture_backend": "demo (synthetic)",
-    "dpi_active": false
+    "dpi_active": false,
+    "privileged_path_available": false
   },
   "zombie_config": {
     "enabled": true,

@@ -170,6 +170,7 @@ export interface NetworkData {
   net_tx_bytes_per_sec: number;
   capture_backend: string;
   dpi_active: boolean;
+  privileged_path_available: boolean;
 }
 
 export interface SuperProcess {

@@ -577,6 +577,7 @@ describe("other IPC helpers", () => {
       net_tx_bytes_per_sec: 5,
       capture_backend: "Unsupported",
       dpi_active: false,
+      privileged_path_available: false,
     });
     await expect(ipcGetNetworkData()).resolves.toEqual(expect.objectContaining({
       net_rx_bytes_per_sec: 10,
@@ -590,6 +591,7 @@ describe("other IPC helpers", () => {
       net_tx_bytes_per_sec: 5,
       capture_backend: "Unsupported",
       dpi_active: false,
+      privileged_path_available: false,
     });
     await expect(ipcGetNetworkData()).rejects.toThrow(IPCValidationError);
 
@@ -600,6 +602,7 @@ describe("other IPC helpers", () => {
       net_tx_bytes_per_sec: 5,
       capture_backend: "Unsupported",
       dpi_active: false,
+      privileged_path_available: false,
     });
     await expect(ipcGetNetworkData()).rejects.toThrow(IPCValidationError);
   });

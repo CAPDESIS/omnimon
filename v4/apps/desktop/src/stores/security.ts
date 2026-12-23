@@ -27,6 +27,7 @@ let lastNetworkFingerprint = "";
 export interface NetworkTelemetryStatus {
   captureBackend: string;
   dpiActive: boolean;
+  privilegedPathAvailable: boolean;
   usingFallback: boolean;
   lastUpdated: number | null;
   totalRxBytesPerSec: number;
@@ -45,6 +46,7 @@ export const networkConnections = writable<NetworkConnection[]>([]);
 export const networkTelemetryStatus = writable<NetworkTelemetryStatus>({
   captureBackend: "unavailable",
   dpiActive: false,
+  privilegedPathAvailable: false,
   usingFallback: false,
   lastUpdated: null,
   totalRxBytesPerSec: 0,
@@ -230,6 +232,7 @@ export async function refreshNetworkConnections(
   let usedFallback = false;
   let captureBackend = "unavailable";
   let dpiActive = false;
+  let privilegedPathAvailable = false;
   let totalRxBytesPerSec = 0;
   let totalTxBytesPerSec = 0;
 
@@ -257,6 +260,7 @@ export async function refreshNetworkConnections(
     const data: NetworkData = await ipcGetNetworkData();
     captureBackend = data.capture_backend;
     dpiActive = data.dpi_active;
+    privilegedPathAvailable = data.privileged_path_available;
     totalRxBytesPerSec = data.net_rx_bytes_per_sec;
     totalTxBytesPerSec = data.net_tx_bytes_per_sec;
 
@@ -323,6 +327,7 @@ export async function refreshNetworkConnections(
   if (
     prev.captureBackend !== captureBackend ||
     prev.dpiActive !== dpiActive ||
+    prev.privilegedPathAvailable !== privilegedPathAvailable ||
     prev.usingFallback !== usedFallback ||
     Math.abs(prev.totalRxBytesPerSec - totalRxBytesPerSec) > 100 ||
     Math.abs(prev.totalTxBytesPerSec - totalTxBytesPerSec) > 100
@@ -330,6 +335,7 @@ export async function refreshNetworkConnections(
     networkTelemetryStatus.set({
       captureBackend,
       dpiActive,
+      privilegedPathAvailable,
       usingFallback: usedFallback,
       lastUpdated: Date.now(),
       totalRxBytesPerSec,
@@ -373,6 +379,7 @@ export function _resetSecurity(): void {
   networkTelemetryStatus.set({
     captureBackend: "unavailable",
     dpiActive: false,
+    privilegedPathAvailable: false,
     usingFallback: false,
     lastUpdated: null,
     totalRxBytesPerSec: 0,

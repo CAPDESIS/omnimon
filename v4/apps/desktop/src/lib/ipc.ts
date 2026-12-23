@@ -531,6 +531,7 @@ export async function ipcGetNetworkData(): Promise<NetworkData> {
   assertFiniteNumber("get_network_data.net_tx_bytes_per_sec", d.net_tx_bytes_per_sec);
   assertString("get_network_data.capture_backend", d.capture_backend);
   assertBoolean("get_network_data.dpi_active", d.dpi_active);
+  assertBoolean("get_network_data.privileged_path_available", d.privileged_path_available);
 
   return {
     top_processes: d.top_processes as NetworkData["top_processes"],
@@ -539,6 +540,7 @@ export async function ipcGetNetworkData(): Promise<NetworkData> {
     net_tx_bytes_per_sec: d.net_tx_bytes_per_sec as number,
     capture_backend: d.capture_backend as string,
     dpi_active: d.dpi_active as boolean,
+    privileged_path_available: d.privileged_path_available as boolean,
   };
 }
 
