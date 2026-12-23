@@ -41,6 +41,30 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_dev_scripts_use_bun_and_relative_paths(self):
+        dev_files = [
+            "v4/run-dev.ps1",
+            "v4/run-dev-auto.ps1",
+            "v4/setup-dev.ps1",
+            "v4/setup-dev.sh",
+            "v4/README.md",
+            "v4/EJECUTAR_DEV.md",
+            "v4/INSTALACION_PREREQUISITOS.md",
+        ]
+        for path in dev_files:
+            content = read(path)
+            self.assertNotIn("ohcho", content, path)
+            self.assertNotIn("npm install", content, path)
+            self.assertNotIn("npx tauri", content, path)
+        for path in ("v4/run-dev.ps1", "v4/run-dev-auto.ps1"):
+            self.assertIn('Join-Path $PSScriptRoot "apps\\desktop"', read(path))
+        readme = read("v4/README.md")
+        block = readme.split("## Desarrollo", 1)[1].split("---", 1)[0]
+        self.assertLess(block.index("apps/desktop"), block.index("bun run test"))
+        workspace = read("v4/Cargo.toml").split("[workspace.package]", 1)[1].split("[", 1)[0]
+        version = re.search(r'version = "([^"]+)"', workspace).group(1)
+        self.assertIn("Compiling omnimon-desktop v" + version, read("v4/EJECUTAR_DEV.md"))
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)

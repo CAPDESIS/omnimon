@@ -53,7 +53,7 @@ make dev
 **Opción 2 — Manual:**
 ```bash
 cd omnimon/v4/apps/desktop
-bun install      # o npm install
+bun install
 bun run tauri dev
 ```
 
@@ -69,7 +69,7 @@ make dev
 **Opción 2 — Manual:**
 ```bash
 cd omnimon/v4/apps/desktop
-bun install      # o npm install
+bun install
 bun run tauri dev
 ```
 
@@ -93,7 +93,7 @@ $ vite
 
   ➜  Local:   http://localhost:1420/
 
-    Compiling omnimon-desktop v0.1.0
+    Compiling omnimon-desktop v6.8.2
     Finished `dev` profile [unoptimized + debuginfo]
 ```
 
@@ -201,10 +201,10 @@ for /f "tokens=5" %a in ('netstat -ano ^| findstr :1420') do taskkill /F /PID %a
 - Windows: `$env:PATH += ";$env:USERPROFILE\.cargo\bin"`
 
 ### "tauri: command not found"
-Las dependencias de npm/bun no están instaladas:
+Las dependencias de Bun no están instaladas:
 ```bash
 cd apps/desktop
-bun install   # o npm install
+bun install
 ```
 
 ### "LINK: fatal error" o "linker not found" (Windows)
