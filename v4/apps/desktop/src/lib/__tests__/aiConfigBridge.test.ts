@@ -47,6 +47,12 @@ describe("validateConfigPatch", () => {
     );
   });
 
+  it("accepts custom theme aligned with ThemeMode (#324)", () => {
+    expect(validateConfigPatch({ theme: "custom" })).toEqual({ theme: "custom" });
+    const prompt = buildConfigPrompt("use custom theme", { fontSize: 12, theme: "dark" });
+    expect(prompt).toContain('|"custom")');
+  });
+
   it("rejects non-object input", () => {
     expect(() => validateConfigPatch("hello")).toThrow("expected a plain object");
     expect(() => validateConfigPatch(null)).toThrow("expected a plain object");

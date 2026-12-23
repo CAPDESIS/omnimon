@@ -111,7 +111,10 @@ function validateValue(key: string, value: unknown): boolean {
     case "fontSize":
       return typeof value === "number" && value >= 8 && value <= 48 && Number.isInteger(value);
     case "theme":
-      return typeof value === "string" && ["auto", "light", "dark", "cyberpunk"].includes(value);
+      return (
+        typeof value === "string" &&
+        ["auto", "light", "dark", "cyberpunk", "custom"].includes(value)
+      );
     case "locale":
       return typeof value === "string" && ["auto", "en", "es"].includes(value);
     case "aiProfile":
@@ -308,7 +311,7 @@ Available settings you can modify:
 - pollIntervalMs (integer 500-10000): refresh cadence for metrics polling
 - automationIntervalSecs (integer 1-300): cadence used by persistent automations
 - fontSize (integer 8-48): UI font size in pixels
-- theme ("auto"|"light"|"dark"|"cyberpunk"): UI theme
+- theme ("auto"|"light"|"dark"|"cyberpunk"|"custom"): UI theme
 - locale ("auto"|"en"|"es"): UI language
 - aiProfile ("general"|"developer"|"gaming"|"battery"): AI analysis profile
 - activeProfilePreset (string): shared preset id that coordinates thresholds and intervals
