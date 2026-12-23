@@ -151,7 +151,7 @@ fn classify_process(
     }
 
     // start_time == 0 significa "arranque desconocido" (sysinfo sin
-    // dato): sin edad demostrable no hay candidato — fail closed, como
+    // dato): sin edad demostrable no hay candidato (fail closed), como
     // en killer::kill_process_current (#363).
     if proc.start_time == 0 {
         return None;

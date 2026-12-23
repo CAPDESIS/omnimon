@@ -340,7 +340,7 @@
       return t("aiChat.killByNameDesc", { count: parsed.targets.length, name: parsed.name, pids: pids.join(", ") });
     }
     if (details.startsWith("add_automation_rule:")) {
-      // El patrón puede contener ':' — anclar metric/action por la derecha
+      // El patrón puede contener ':': anclar metric/action por la derecha
       // y preferir el payload cuando el backend lo adjunta (#304).
       const parts = details.replace("add_automation_rule:", "").split(":");
       return t("aiChat.addRuleDesc", {
@@ -407,7 +407,7 @@
   }
 
   // Los campos de confirmación llegan en `details` como texto separado
-  // por ':' — ambiguo para IPv6 y nombres POSIX con ':'. Camino principal:
+  // por ':', ambiguo para IPv6 y nombres POSIX con ':'. Camino principal:
   // el payload estructurado del backend (#304). Respaldo: anclar por la
   // derecha, porque pid/start_time/port son numéricos sin ':'.
   function parseKillProcessDetails(result: ToolResult): { pid: number; name: string; startTime?: number } {

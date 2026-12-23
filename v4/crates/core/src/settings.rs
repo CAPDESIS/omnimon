@@ -171,7 +171,7 @@ pub fn sanitize_settings(settings: &mut Settings) {
 
     // Some(0) es el centinela documentado de "sin cap" (proveedores
     // locales): min() lo preserva. El resto se acota a MAX_AI_DAILY_LIMIT
-    // —el mismo techo que rate_limit ya exige al default— para que un
+    // (el mismo techo que rate_limit ya exige al default) para que un
     // JSON editado a mano no anule la protección con u32::MAX (#355).
     settings.ai_daily_limit = settings.ai_daily_limit.map(|v| v.min(MAX_AI_DAILY_LIMIT));
 

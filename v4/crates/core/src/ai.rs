@@ -1449,7 +1449,7 @@ pub fn execute_tool_call(
             }
             // El schema del rules_engine core no tiene kind de CPU
             // (RuleKind no lo incluye): una regla "cpu" se persistiría como
-            // ProcessMemory sin umbral —que nunca dispara— reportando
+            // ProcessMemory sin umbral (que nunca dispara) reportando
             // éxito. Fallo explícito en su lugar (#331); las reglas CPU
             // viven en el AutomationRule del desktop, que intercepta esta
             // tool antes de llegar aquí.
@@ -3497,7 +3497,7 @@ mod tests {
             }))
         );
 
-        // IPv6: dst_ip contiene ':' — solo el payload es parseable sin
+        // IPv6: dst_ip contiene ':': solo el payload es parseable sin
         // ambigüedad (#304).
         for dst_ip in ["::1", "2606:4700:4700::1111"] {
             let v6 = execute_tool_call(
