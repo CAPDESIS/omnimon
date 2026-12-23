@@ -80,7 +80,7 @@
     gap: 12px;
   }
   .ai-suggestion-pid {
-    color: var(--fg-muted);
+    color: var(--text-secondary);
     font-size: 0.85em;
   }
   .ai-suggestion-reason {

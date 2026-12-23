@@ -28,8 +28,9 @@ describe("AiSuggestionsPanel", () => {
     expect(screen.getByText("Slack")).toBeInTheDocument();
     expect(screen.getByText("Idle with 2 GB")).toBeInTheDocument();
 
-    // CLAUDE.md: never attenuate text with opacity < 1 — use solid theme
-    // color tokens instead (#370). happy-dom does not cascade component
+    // UI rule: never attenuate text with opacity < 1, use solid theme
+    // color tokens instead (#370). --fg-muted is not enough here: on the
+    // dark card (#71717a on #161618) it stays below 4.5:1. happy-dom does not cascade component
     // <style> into getComputedStyle (verified: pre-fix computed opacity
     // is ""), so the contract is asserted on the shipped stylesheet,
     // with the rendered elements as behavioral anchor.
@@ -47,7 +48,7 @@ describe("AiSuggestionsPanel", () => {
 
     const pidRule = source.match(/\.ai-suggestion-pid\s*\{([^}]*)\}/)?.[1] ?? "";
     const reasonRule = source.match(/\.ai-suggestion-reason\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(pidRule).toContain("color: var(--fg-muted)");
+    expect(pidRule).toContain("color: var(--text-secondary)");
     expect(reasonRule).toContain("color: var(--text-secondary)");
     await fireEvent.click(screen.getByText("Inspect"));
     expect(h.oninspect).toHaveBeenCalledWith(42);
