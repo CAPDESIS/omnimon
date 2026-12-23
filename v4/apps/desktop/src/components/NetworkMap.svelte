@@ -3,7 +3,7 @@
   import ContextAiChat from "./ContextAiChat.svelte";
   import ConnectionDetail from "./network/ConnectionDetail.svelte";
   import NetworkAlertConfig from "./NetworkAlertConfig.svelte";
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { networkConnections, networkTelemetryStatus } from "../stores/security";
   import { metricsHistory } from "../stores/metricsHistory";
   import { theme } from "../stores/preferences";
@@ -272,8 +272,11 @@
   let chartInstance: TrafficChartApi | undefined = $state(undefined);
   let rxSeriesInstance: TrafficSeriesApi | undefined = $state(undefined);
   let txSeriesInstance: TrafficSeriesApi | undefined = $state(undefined);
-  let lastTrafficPointTime = $state<number | null>(null);
-  let lastTrafficHistoryIndex = $state(-1);
+  // Non-reactive sync cursors (same pattern as TvChart): the traffic
+  // $effect below writes these on every tick, so keeping them in $state
+  // would make the effect re-trigger itself. Plain locals avoid that.
+  let lastTrafficPointTime: number | null = null;
+  let lastTrafficLen = 0;
 
   function mountTrafficChart(node: HTMLDivElement) {
     trafficChartEl = node;
@@ -314,7 +317,7 @@
     rxSeriesInstance = undefined;
     txSeriesInstance = undefined;
     lastTrafficPointTime = null;
-    lastTrafficHistoryIndex = -1;
+    lastTrafficLen = 0;
   }
 
   function toTrafficPoint(snapshot: MetricsSnapshot, direction: "rx" | "tx"): TrafficPoint {
@@ -324,19 +327,23 @@
     };
   }
 
+  // Snapshots carry wall-clock seconds, so a clock correction can leave
+  // newer entries with older times. The chart needs ascending times: keep
+  // only the latest non-decreasing run.
+  function latestAscendingRun(history: MetricsSnapshot[]): MetricsSnapshot[] {
+    let start = history.length - 1;
+    while (start > 0 && history[start - 1].time <= history[start].time) start--;
+    return start > 0 ? history.slice(start) : history;
+  }
+
   function resetTrafficSeries(history: MetricsSnapshot[]) {
     if (!rxSeriesInstance || !txSeriesInstance) return;
     const rxData = history.map((entry) => toTrafficPoint(entry, "rx"));
     const txData = history.map((entry) => toTrafficPoint(entry, "tx"));
     rxSeriesInstance.setData(rxData);
     txSeriesInstance.setData(txData);
-    if (history.length > 0) {
-      lastTrafficHistoryIndex = history.length - 1;
-      lastTrafficPointTime = history[history.length - 1].time;
-    } else {
-      lastTrafficHistoryIndex = -1;
-      lastTrafficPointTime = null;
-    }
+    lastTrafficLen = history.length;
+    lastTrafficPointTime = history.length > 0 ? history[history.length - 1].time : null;
   }
 
   async function initTrafficChart(container: HTMLDivElement) {
@@ -388,7 +395,7 @@
       chartInstance = chart as TrafficChartApi;
       chartLoadFailed = false;
 
-      untrack(() => resetTrafficSeries($metricsHistory));
+      untrack(() => resetTrafficSeries(latestAscendingRun($metricsHistory)));
       chart.timeScale().fitContent();
     } catch (err) {
       console.warn("[NetworkMap] Chart init failed:", err);
@@ -427,7 +434,7 @@
 
   // Push traffic updates in real time
   $effect(() => {
-    const history = $metricsHistory;
+    const history = latestAscendingRun($metricsHistory);
     const chart = untrack(() => chartInstance);
     const rxSeries = untrack(() => rxSeriesInstance);
     const txSeries = untrack(() => txSeriesInstance);
@@ -440,31 +447,46 @@
 
     const last = history[history.length - 1];
 
-    const needsReset =
-      lastTrafficHistoryIndex < 0 ||
-      lastTrafficHistoryIndex >= history.length ||
-      (lastTrafficHistoryIndex >= 0 &&
-        history[lastTrafficHistoryIndex]?.time !== lastTrafficPointTime);
-
-    if (needsReset) {
+    if (lastTrafficPointTime === null) {
       resetTrafficSeries(history);
-      chart.timeScale().fitContent();
+      return;
+    }
+    const prevTime = lastTrafficPointTime;
+
+    // Genuine buffer-reset detection (same heuristic as TvChart): history
+    // is a rolling buffer capped at 300, so once full every tick splices
+    // the oldest point out; index-based continuity then reports a reset
+    // on EVERY tick forever, forcing setData(300) + fitContent() and
+    // destroying the user's zoom/pan. A real reset shrinks the buffer by
+    // more than one splice, or its oldest point is newer than everything
+    // synced so far. A wall clock stepping backwards also needs a reload:
+    // update() throws for points older than the last one in the series.
+    const bufferReset =
+      history.length < lastTrafficLen - 1 ||
+      history[0].time > prevTime ||
+      last.time < prevTime;
+
+    if (bufferReset) {
+      resetTrafficSeries(history);
       return;
     }
 
-    if (last.time === lastTrafficPointTime) {
+    if (last.time === prevTime) {
       rxSeries.update(toTrafficPoint(last, "rx"));
       txSeries.update(toTrafficPoint(last, "tx"));
       return;
     }
 
-    for (let i = lastTrafficHistoryIndex + 1; i < history.length; i++) {
-      const point = history[i];
+    // Incremental sync only: push points newer than the last synced one.
+    // In steady state (including at the 300-point cap) that is just the
+    // newest snapshot. No setData, no fitContent on periodic updates.
+    for (const point of history) {
+      if (point.time <= prevTime) continue;
       rxSeries.update(toTrafficPoint(point, "rx"));
       txSeries.update(toTrafficPoint(point, "tx"));
-      lastTrafficHistoryIndex = i;
-      lastTrafficPointTime = point.time;
     }
+    lastTrafficPointTime = last.time;
+    lastTrafficLen = history.length;
   });
 
   // --- Connections table sort ---
@@ -522,6 +544,13 @@
   function setPanelSize(delta: number) {
     panelHeight = clampPanelHeight(panelHeight + delta);
   }
+
+  // If the panel unmounts mid-drag, the window-level mousemove/mouseup
+  // listeners registered by startResize/startSideResize must not leak.
+  onDestroy(() => {
+    stopResize();
+    stopSideResize();
+  });
 
   function startResize(event: MouseEvent) {
     event.preventDefault();
@@ -654,6 +683,35 @@
     if (tab === "traffic") chartLoadFailed = false;
   }
 
+  // WAI-ARIA Tabs keyboard pattern (#365): with roving tabindex the
+  // inactive tabs are unreachable by Tab alone, so arrows/Home/End must
+  // move focus AND activate the target tab.
+  function onTabBarKeydown(event: KeyboardEvent) {
+    const tabs: ("map" | "table" | "traffic")[] = proMode ? ["map", "table", "traffic"] : ["map"];
+    const current = tabs.indexOf(activeTab);
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowRight":
+        nextIndex = (current + 1) % tabs.length;
+        break;
+      case "ArrowLeft":
+        nextIndex = (current - 1 + tabs.length) % tabs.length;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = tabs.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const next = tabs[nextIndex];
+    setActiveTab(next);
+    document.getElementById(`network-tab-${next}`)?.focus();
+  }
+
   function sortHeaderLabel(key: typeof tableSortKey): string {
     const direction = tableSortKey === key ? (tableSortAsc ? "ascending" : "descending") : "sortable";
     return `${key} ${direction}`;
@@ -680,7 +738,7 @@
         </div>
 
         <!-- Tab bar -->
-        <div class="tab-bar" role="tablist">
+        <div class="tab-bar" role="tablist" tabindex="-1" onkeydown={onTabBarKeydown}>
           <button
             class="tab-btn"
             class:active={activeTab === "map"}
@@ -1094,6 +1152,11 @@
   .tab-btn.active {
     color: var(--accent);
     border-bottom-color: var(--accent);
+  }
+  .tab-btn:focus-visible {
+    color: var(--fg);
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .tab-content {

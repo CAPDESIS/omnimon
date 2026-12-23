@@ -26,6 +26,8 @@
     localePreference,
     columns,
     columnOrder,
+    type ColumnConfig,
+    type ColumnKey,
   } from "../stores/preferences";
   import { aiProfile } from "../stores/processes";
   import { addAlertRule } from "../stores/alerts";
@@ -124,6 +126,17 @@
     }
     if ("profilePresets" in patch && Array.isArray(patch.profilePresets)) {
       setProfilePresets(patch.profilePresets as ProfilePreset[]);
+    }
+    // columns/columnOrder estaban anunciadas y validadas pero applyPatch
+    // las omitía: confirmar el parche era un no-op silencioso (#364). El
+    // patch ya pasó validateConfigPatch; aquí solo se combinan stores.
+    if ("columns" in patch && typeof patch.columns === "object" && patch.columns !== null && !Array.isArray(patch.columns)) {
+      columns.set({ ...get(columns), ...(patch.columns as Partial<ColumnConfig>) });
+    }
+    if ("columnOrder" in patch && Array.isArray(patch.columnOrder)) {
+      const requested = [...new Set(patch.columnOrder.filter((key): key is ColumnKey => typeof key === "string"))];
+      const missing = get(columnOrder).filter((key) => !requested.includes(key));
+      columnOrder.set([...requested, ...missing]);
     }
   }
 
@@ -481,6 +494,7 @@
       <span class="command-prefix">&gt;</span>
       <textarea
         class="command-input"
+        aria-label={t("aiConfig.placeholder")}
         placeholder={t("aiConfig.placeholder")}
         bind:value={input}
         bind:this={inputRef}

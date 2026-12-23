@@ -4,6 +4,7 @@
   import {
     getNetworkState,
     getFilteredConnections,
+    type NetworkConnection,
   } from "../stores/network.svelte";
 
   const networkState = getNetworkState();
@@ -34,7 +35,20 @@
 
   let sortColumn = $state("bytes_up");
   let sortDirection = $state(-1);
-  let expandedRow = $state<number | null>(null);
+  let expandedRow = $state<string | null>(null);
+
+  // Unique per-connection identity (pid + socket 4-tuple): a process can own
+  // many sockets, so keying expansion by pid alone expands every row of it.
+  function connectionKey(conn: NetworkConnection): string {
+    return [
+      conn.process_id,
+      conn.protocol,
+      conn.local_address,
+      conn.local_port,
+      conn.remote_address,
+      conn.remote_port,
+    ].join("|");
+  }
 
   function toggleSort(col: string) {
     if (sortColumn === col) {
@@ -109,7 +123,12 @@
     </thead>
     <tbody>
       {#each sortedConnections as conn}
-        <tr onclick={() => expandedRow = expandedRow === conn.process_id ? null : conn.process_id}>
+        <tr
+          onclick={() => {
+            const key = connectionKey(conn);
+            expandedRow = expandedRow === key ? null : key;
+          }}
+        >
           <td>{conn.process_name || t("networkConnections.unknownProcess")} ({conn.process_id})</td>
           <td>{formatProtocolLabel(conn.protocol)}</td>
           <td>{conn.local_address}:{conn.local_port}</td>
@@ -119,7 +138,7 @@
           <td class={getSpeedColor(conn.bytes_per_sec_down)}>{formatSpeed(conn.bytes_per_sec_down)}</td>
           <td>{formatConnectionState(conn.state)}</td>
         </tr>
-        {#if expandedRow === conn.process_id}
+        {#if expandedRow === connectionKey(conn)}
           <tr class="expanded-row">
             <td colspan="8">
               <div class="expanded-details">

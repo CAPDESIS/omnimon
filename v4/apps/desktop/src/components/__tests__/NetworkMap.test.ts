@@ -1,16 +1,37 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/svelte";
 import type { NetworkConnection } from "../../lib/types";
+import type { MetricsSnapshot } from "../../stores/metricsHistory";
+
+const { mockChartRecords } = vi.hoisted(() => {
+  interface SeriesRecord {
+    setData: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+  }
+  return {
+    mockChartRecords: [] as Array<{
+      fitContent: ReturnType<typeof vi.fn>;
+      series: SeriesRecord[];
+    }>,
+  };
+});
 
 vi.mock("lightweight-charts", async () => {
-  const createChart = vi.fn(() => ({
-    addSeries: () => ({
+  const createChart = vi.fn(() => {
+    const fitContent = vi.fn();
+    const makeSeries = (): { setData: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> } => ({
       setData: vi.fn(),
       update: vi.fn(),
-    }),
-    timeScale: () => ({ fitContent: vi.fn() }),
-    applyOptions: vi.fn(),
-    remove: vi.fn(),
-  }));
+    });
+    const record = { fitContent, series: [makeSeries(), makeSeries()] };
+    mockChartRecords.push(record);
+    let seriesIndex = 0;
+    return {
+      addSeries: () => record.series[seriesIndex++],
+      timeScale: () => ({ fitContent }),
+      applyOptions: vi.fn(),
+      remove: vi.fn(),
+    };
+  });
 
   return {
     createChart,
@@ -36,7 +57,7 @@ const {
       totalRxBytesPerSec: 0,
       totalTxBytesPerSec: 0,
     }),
-    mockMetricsHistory: writable([]),
+    mockMetricsHistory: writable<MetricsSnapshot[]>([]),
     mockTheme: writable("dark"),
   };
 });
@@ -243,4 +264,136 @@ describe("NetworkMap", () => {
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
   });
 
+  it("moves focus and activates tabs with Arrow/Home/End keys (#365)", async () => {
+    mockNetworkConnections.set([
+      makeConn({ process_name: "Chrome", remote_addr: "google.com", remote_port: 443 }),
+    ]);
+    render(NetworkMap);
+
+    const mapTab = document.getElementById("network-tab-map")!;
+    const tableTab = document.getElementById("network-tab-table")!;
+    const trafficTab = document.getElementById("network-tab-traffic")!;
+    expect(mapTab).not.toBeNull();
+    expect(tableTab).not.toBeNull();
+    expect(trafficTab).not.toBeNull();
+
+    mapTab.focus();
+    expect(document.activeElement).toBe(mapTab);
+
+    await fireEvent.keyDown(mapTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tableTab);
+    expect(tableTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(tableTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(trafficTab);
+    expect(trafficTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(trafficTab, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(tableTab);
+    expect(tableTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(tableTab, { key: "Home" });
+    expect(document.activeElement).toBe(mapTab);
+    expect(mapTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(mapTab, { key: "End" });
+    expect(document.activeElement).toBe(trafficTab);
+    expect(trafficTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+});
+
+describe("NetworkMap traffic chart sync (#308)", () => {
+  function snap(time: number) {
+    return {
+      time,
+      cpuAvg: 1,
+      ramPct: 2,
+      netRx: 1024 * (time % 10),
+      netTx: 512,
+      swapMb: 0,
+      processCount: 42,
+    };
+  }
+
+  async function renderTrafficTab() {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    render(NetworkMap);
+    await fireEvent.click(document.getElementById("network-tab-traffic")!);
+    await waitFor(() => expect(mockChartRecords.length).toBeGreaterThan(0));
+  }
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    mockChartRecords.length = 0;
+  });
+
+  it("syncs incrementally at the 300-point cap without repeated setData/fitContent", async () => {
+    mockMetricsHistory.set(Array.from({ length: 300 }, (_, i) => snap(1000 + i)));
+    mockChartRecords.length = 0;
+    await renderTrafficTab();
+
+    const chart = mockChartRecords[0];
+    const [rx, tx] = chart.series;
+    // Initial load only: one setData per series + one fitContent from init.
+    await waitFor(() => expect(rx.setData).toHaveBeenCalledTimes(1));
+    expect(tx.setData).toHaveBeenCalledTimes(1);
+    expect(chart.fitContent).toHaveBeenCalledTimes(1);
+    expect(rx.update).not.toHaveBeenCalled();
+
+    for (let tick = 1; tick <= 5; tick++) {
+      mockMetricsHistory.update((h) => [...h, snap(1299 + tick)].slice(-300));
+      await waitFor(() => expect(rx.update).toHaveBeenCalledTimes(tick));
+      expect(tx.update).toHaveBeenCalledTimes(tick);
+    }
+
+    expect(rx.setData).toHaveBeenCalledTimes(1);
+    expect(tx.setData).toHaveBeenCalledTimes(1);
+    expect(chart.fitContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads the series when the wall clock steps backwards", async () => {
+    mockMetricsHistory.set([snap(1000), snap(1001), snap(1002)]);
+    await renderTrafficTab();
+
+    const [rx, tx] = mockChartRecords[0].series;
+    await waitFor(() => expect(rx.setData).toHaveBeenCalledTimes(1));
+    rx.update.mockClear();
+    tx.update.mockClear();
+
+    // update() rejects points older than the last one: reload instead.
+    mockMetricsHistory.update((h) => [...h, snap(990)]);
+    await waitFor(() => expect(rx.setData).toHaveBeenCalledTimes(2));
+    expect(tx.setData).toHaveBeenCalledTimes(2);
+    expect(rx.setData.mock.lastCall?.[0]).toEqual([{ time: 990, value: 0 }]);
+    expect(rx.update).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+
+    // The next tick is incremental again and never resends the old times.
+    mockMetricsHistory.update((h) => [...h, snap(991)]);
+    await waitFor(() => expect(rx.update).toHaveBeenCalledTimes(1));
+    expect(rx.update).toHaveBeenCalledWith({ time: 991, value: 1 });
+    expect(rx.setData).toHaveBeenCalledTimes(2);
+  });
+
+  it("removes window drag listeners on unmount during resize", async () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    const { unmount } = render(NetworkMap);
+
+    await fireEvent.mouseDown(document.querySelector(".side-resize-divider")!);
+    await fireEvent.mouseDown(document.querySelector(".netmap-resize-divider")!);
+    expect(addSpy.mock.calls.some(([type]) => type === "mousemove")).toBe(true);
+    expect(addSpy.mock.calls.some(([type]) => type === "mouseup")).toBe(true);
+
+    const removalsBefore = removeSpy.mock.calls.length;
+    unmount();
+    const removedDuringUnmount = removeSpy.mock.calls
+      .slice(removalsBefore)
+      .map(([type]) => type);
+    expect(removedDuringUnmount).toContain("mousemove");
+    expect(removedDuringUnmount).toContain("mouseup");
+  });
 });

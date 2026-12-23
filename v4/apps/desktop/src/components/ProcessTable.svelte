@@ -747,6 +747,14 @@
     width: 76px;
     text-align: right;
   }
+  .col-energy {
+    width: 64px;
+    text-align: right;
+  }
+  .col-network {
+    width: 84px;
+    text-align: right;
+  }
   .col-uptime {
     width: 72px;
     text-align: right;

@@ -101,6 +101,15 @@
     color: var(--text-primary, #ededef);
     background: var(--bg-hover, #1a1a1e);
   }
+
+  /* Visible keyboard focus (WCAG 2.4.7): .tab removes the outline, so
+     :focus-visible must restore an unmistakable indicator. */
+  .tab:focus-visible {
+    color: var(--text-primary, #ededef);
+    background: var(--bg-hover, #1a1a1e);
+    outline: 2px solid var(--accent, #007aff);
+    outline-offset: -2px;
+  }
   
   .tab.active {
     color: var(--accent, #007aff);

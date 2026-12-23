@@ -6,6 +6,7 @@
  */
 
 import type { AiRuleV1, AiRulesPayload, AiRuleKind } from "./types";
+import { COLUMN_KEYS } from "../stores/preferences";
 
 const INJECTION_PATTERNS = [
   /ignore\s+(all\s+)?(previous|above|prior)\s+(instructions|prompts)/i,
@@ -110,7 +111,10 @@ function validateValue(key: string, value: unknown): boolean {
     case "fontSize":
       return typeof value === "number" && value >= 8 && value <= 48 && Number.isInteger(value);
     case "theme":
-      return typeof value === "string" && ["auto", "light", "dark", "cyberpunk"].includes(value);
+      return (
+        typeof value === "string" &&
+        ["auto", "light", "dark", "cyberpunk", "custom"].includes(value)
+      );
     case "locale":
       return typeof value === "string" && ["auto", "en", "es"].includes(value);
     case "aiProfile":
@@ -124,9 +128,23 @@ function validateValue(key: string, value: unknown): boolean {
     case "profilePresets":
       return Array.isArray(value);
     case "columns":
-      return typeof value === "object" && value !== null && !Array.isArray(value);
+      // Solo claves de columna reales con valores booleanos (#364):
+      // cualquier objeto pasaba antes, y applyPatch lo ignoraba en silencio.
+      return (
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        Object.entries(value).every(
+          ([key, v]) => (COLUMN_KEYS as string[]).includes(key) && typeof v === "boolean",
+        )
+      );
     case "columnOrder":
-      return Array.isArray(value) && value.every((v) => typeof v === "string");
+      // Claves válidas y sin duplicados (#364).
+      return (
+        Array.isArray(value) &&
+        value.every((v) => typeof v === "string" && (COLUMN_KEYS as string[]).includes(v)) &&
+        new Set(value).size === value.length
+      );
     default:
       return false;
   }
@@ -293,7 +311,7 @@ Available settings you can modify:
 - pollIntervalMs (integer 500-10000): refresh cadence for metrics polling
 - automationIntervalSecs (integer 1-300): cadence used by persistent automations
 - fontSize (integer 8-48): UI font size in pixels
-- theme ("auto"|"light"|"dark"|"cyberpunk"): UI theme
+- theme ("auto"|"light"|"dark"|"cyberpunk"|"custom"): UI theme
 - locale ("auto"|"en"|"es"): UI language
 - aiProfile ("general"|"developer"|"gaming"|"battery"): AI analysis profile
 - activeProfilePreset (string): shared preset id that coordinates thresholds and intervals

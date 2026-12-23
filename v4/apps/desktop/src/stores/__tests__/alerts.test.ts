@@ -539,6 +539,70 @@ describe("Smart Health Alerts", () => {
     expect(get(smartAlerts)).toHaveLength(0);
   });
 
+  it("mismo nombre en otro PID no hereda la racha sostenida (#321)", async () => {
+    const stats = makeStats();
+    const pid1 = makeProc({ pid: 1, name: "Chrome", cpu_pct: 90 });
+    const pid2 = makeProc({ pid: 2, name: "Chrome", cpu_pct: 90 });
+
+    evaluateAlerts(stats, [pid1]);
+    await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [pid1]);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    // Otro proceso con el mismo nombre: su racha empieza de cero.
+    evaluateAlerts(stats, [pid2]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(0);
+
+    evaluateAlerts(stats, [pid2]);
+    await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [pid2]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(1);
+  });
+
+  it("un homonimo frio en el mismo snapshot no borra la racha del caliente (#321)", async () => {
+    const stats = makeStats();
+    const hot = makeProc({ pid: 1, name: "Chrome", cpu_pct: 90 });
+    const cold = makeProc({ pid: 2, name: "Chrome", cpu_pct: 5 });
+
+    // El frio va detras del caliente: con clave por nombre borraba el
+    // contador recien incrementado en cada evaluacion.
+    evaluateAlerts(stats, [hot, cold]);
+    await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [hot, cold]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(0);
+
+    evaluateAlerts(stats, [hot, cold]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(1);
+  });
+
+  it("un proceso que sale y vuelve no hereda su racha (#321)", async () => {
+    const stats = makeStats();
+    const proc = makeProc({ pid: 9, name: "ShortLived", cpu_pct: 90 });
+
+    evaluateAlerts(stats, [proc]);
+    await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [proc]);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    // Desaparece una evaluación (salió) y vuelve a aparecer caliente:
+    // su racha debe empezar de cero, no heredar las 2 lecturas previas.
+    evaluateAlerts(stats, []);
+    await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [proc]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(0);
+
+    evaluateAlerts(stats, [proc]);
+    await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [proc]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(1);
+  });
+
   it("segunda alerta del mismo proceso actualiza la existente y updateCount se incrementa correctamente", async () => {
     const stats = makeStats();
     const proc = makeProc({ name: "duetexpertd", cpu_pct: 90 });

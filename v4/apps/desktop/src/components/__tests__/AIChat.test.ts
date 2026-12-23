@@ -187,6 +187,13 @@ describe("AIChat", () => {
     expect(screen.getByText("Send")).toBeInTheDocument();
   });
 
+  it("etiqueta accesible en el textarea de chat (#366)", () => {
+    const { container } = render(AIChat);
+    const textarea = container.querySelector("textarea.chat-input");
+    expect(textarea).not.toBeNull();
+    expect(textarea!.getAttribute("aria-label")).toBeTruthy();
+  });
+
   it("muestra mensajes en la lista", async () => {
     render(AIChat);
 

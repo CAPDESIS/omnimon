@@ -8,6 +8,8 @@ import { ipcAnalyzeContext } from "../lib/ipc";
 import { startPolling } from "../stores/processes";
 import { loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 vi.mock("../lib/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/ipc")>();
@@ -338,6 +340,46 @@ describe("App AI Command Bar", () => {
     });
   });
 
+  it("stacks numeric-field hints under their inputs without double indent (#368)", async () => {
+    render(App);
+    const settingsButton = document.querySelector(
+      '.toolbar-actions button[title="AI Settings"]',
+    ) as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+    });
+
+    for (const id of ["idle-threshold", "ai-cache-ttl"]) {
+      const input = document.getElementById(id);
+      expect(input).not.toBeNull();
+      const stack = input!.closest(".settings-field-stack");
+      expect(stack).not.toBeNull();
+      expect(stack!.querySelector(".settings-hint")).not.toBeNull();
+    }
+
+    // The hint must not add its own 152px indent inside the stack.
+    const source = readFileSync(path.resolve(__dirname, "..", "App.svelte"), "utf8");
+    const hintRule = source.match(/\.settings-hint\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(hintRule).not.toContain("margin-left: 152px");
+    const stackHintRule =
+      source.match(/\.settings-field-stack\s+\.settings-hint\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(stackHintRule).not.toContain("margin-left: 152px");
+  });
+
+  it("gives settings column checkboxes accessible names (#366)", async () => {
+    render(App);
+    const settingsButton = document.querySelector(
+      '.toolbar-actions button[title="AI Settings"]',
+    ) as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("checkbox", { name: "Energy" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Network" })).toBeInTheDocument();
+  });
+
   it("shows workspace mode selector in settings", async () => {
     render(App);
     const settingsButton = document.querySelector('.toolbar-actions button[title="AI Settings"]') as HTMLButtonElement;
@@ -345,6 +387,39 @@ describe("App AI Command Bar", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
     });
+  });
+
+  it("shows localized column names and aria-labels in settings (es) (#369)", async () => {
+    // App syncs UI locale from the localePreference store on mount, so
+    // set the saved preference (mocked store) before rendering.
+    const { localePreference } = await import("../stores/preferences");
+    localePreference.set("es");
+    locale.set("es");
+    try {
+      const { container } = render(App);
+      await waitFor(() => {
+        expect(
+          document.querySelector('.toolbar-actions button[title="Ajustes de IA"]'),
+        ).not.toBeNull();
+      });
+      const settingsButton = document.querySelector(
+        '.toolbar-actions button[title="Ajustes de IA"]',
+      ) as HTMLButtonElement;
+      await fireEvent.click(settingsButton);
+      await waitFor(() => {
+        expect(container.querySelector(".col-order-name")).not.toBeNull();
+      });
+      const names = [...container.querySelectorAll(".col-order-name")].map((el) =>
+        el.textContent?.trim(),
+      );
+      expect(names).toEqual(
+        expect.arrayContaining(["Energía", "Red", "Tiempo", "Detalle", "Nombre", "Grupo", "Estado"]),
+      );
+      expect(screen.getByLabelText("Subir columna Energía")).toBeInTheDocument();
+    } finally {
+      localePreference.set("en");
+      locale.set("en");
+    }
   });
 
   it("renders network basic mode hint when simplified mode is active", async () => {

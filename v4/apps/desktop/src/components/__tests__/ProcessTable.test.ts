@@ -1,4 +1,6 @@
 import { render, screen, fireEvent } from "@testing-library/svelte";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import ProcessTable from "../ProcessTable.svelte";
 import type { ProcessEntry } from "../../lib/types";
 import { selectedPids, focusedPid, browserTabs, _resetForTest } from "../../stores/processes";
@@ -39,6 +41,17 @@ beforeEach(() => {
 });
 
 describe("rendering", () => {
+  it("defines explicit legible widths for energy and network columns (#367)", () => {
+    // happy-dom has no table layout engine, so the 800px width budget is
+    // asserted on the shipped stylesheet: energy/network must carry
+    // explicit widths instead of collapsing into the residual space.
+    const source = readFileSync(path.resolve(__dirname, "..", "ProcessTable.svelte"), "utf8");
+    const widthOf = (cls: string) =>
+      Number(source.match(new RegExp(`\\.${cls}\\s*\\{[^}]*width:\\s*(\\d+)px`))?.[1]);
+    expect(widthOf("col-energy")).toBeGreaterThanOrEqual(64);
+    expect(widthOf("col-network")).toBeGreaterThanOrEqual(84);
+  });
+
   it("shows translated empty copy instead of i18n keys", () => {
     render(ProcessTable, { props: { processes: [] } });
     expect(screen.getByText("No processes to show")).toBeInTheDocument();

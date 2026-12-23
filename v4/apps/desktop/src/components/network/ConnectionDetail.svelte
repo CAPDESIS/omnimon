@@ -50,10 +50,6 @@
       <span class="value">{formatBytes(totalBytes)}</span>
     </div>
     <div class="info-row">
-      <span class="label">{t("networkDetail.geoRegion")}</span>
-      <span class="value">{t("networkDetail.unknownRegion")}</span>
-    </div>
-    <div class="info-row">
       <span class="label">{t("networkDetail.duration")}</span>
       <span class="value">{t("networkDetail.active")}</span>
     </div>
@@ -61,7 +57,11 @@
 
   <div class="detail-actions">
     <Button variant="primary" size="sm" onclick={() => onAskAi(nodeId)}>{t("networkDetail.titleAskAi")}</Button>
-    <Button variant="danger" size="sm" onclick={() => alert(t("networkDetail.blockPlaceholder"))}>{t("networkDetail.block")}</Button>
+    <!-- Disabled buttons have pointer-events: none, so the hover tooltip
+         must live on a wrapper; the button keeps it for assistive tech. -->
+    <span class="block-unavailable" title={t("networkDetail.blockPlaceholder")}>
+      <Button variant="danger" size="sm" disabled title={t("networkDetail.blockPlaceholder")}>{t("networkDetail.block")}</Button>
+    </span>
   </div>
 </div>
 
@@ -121,5 +121,10 @@
     display: flex;
     gap: 8px;
     margin-top: 8px;
+  }
+
+  .block-unavailable {
+    display: inline-flex;
+    cursor: not-allowed;
   }
 </style>

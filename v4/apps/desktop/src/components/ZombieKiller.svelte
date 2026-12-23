@@ -371,6 +371,7 @@
             <div class="zk-blocklist-add">
               <input
                 type="text"
+                aria-label={t("zombieKiller.neverKillLabel")}
                 placeholder={t("zombieKiller.neverKillPlaceholder")}
                 bind:value={newBlocklistEntry}
                 onkeydown={(e) => {
