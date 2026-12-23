@@ -87,6 +87,9 @@ describe("ConnectionDetail", () => {
     const block = screen.getByRole("button", { name: "Block" });
     expect(block).toBeDisabled();
     expect(block).toHaveAttribute("title", "Blocking is not implemented yet.");
+    // The disabled button ignores the pointer: the hoverable tooltip has to
+    // be on an enabled ancestor.
+    expect(block.parentElement).toHaveAttribute("title", "Blocking is not implemented yet.");
     await fireEvent.click(block);
     expect(alertSpy).not.toHaveBeenCalled();
   });
