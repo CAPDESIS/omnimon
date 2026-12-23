@@ -1155,8 +1155,11 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                 .map_err(|e| e.to_string())
         },
         |rule, proc_name, pid, is_kill| {
+            if !crate::os_notification_allowed(crate::read_notification_level(app), is_kill) {
+                return;
+            }
             let locale = read_ui_locale(app);
-            let _ = app
+            if let Err(e) = app
                 .notification()
                 .builder()
                 .title(notification_title(locale, is_kill))
@@ -1168,7 +1171,10 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     rule.threshold,
                     &rule.metric,
                 ))
-                .show();
+                .show()
+            {
+                eprintln!("[automations] notification show failed: {e}");
+            }
         },
         |rule, proc_name, pid, err| {
             tracing::error!(
@@ -1191,13 +1197,18 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     "error": err,
                 }),
             );
-            let locale = read_ui_locale(app);
-            let _ = app
-                .notification()
-                .builder()
-                .title(notification_title(locale, false))
-                .body(kill_failed_notification_body(locale, proc_name, pid, err))
-                .show();
+            if crate::os_notification_allowed(crate::read_notification_level(app), true) {
+                let locale = read_ui_locale(app);
+                if let Err(e) = app
+                    .notification()
+                    .builder()
+                    .title(notification_title(locale, false))
+                    .body(kill_failed_notification_body(locale, proc_name, pid, err))
+                    .show()
+                {
+                    eprintln!("[automations] notification show failed: {e}");
+                }
+            }
         },
     );
 }

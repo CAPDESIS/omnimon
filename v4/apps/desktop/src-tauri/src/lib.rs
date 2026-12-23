@@ -75,6 +75,45 @@ fn read_ui_locale(app: &AppHandle) -> UiLocale {
     detect_system_locale()
 }
 
+/// User-selected OS-notification level, mirrored from the frontend
+/// `notificationLevel` preference (`preferences.json`), same pattern as
+/// `read_ui_locale` (#190). Unknown/missing values fall back to `All`,
+/// matching the frontend default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotificationLevel {
+    Off,
+    Critical,
+    All,
+}
+
+fn parse_notification_level(raw: Option<&str>) -> NotificationLevel {
+    match raw {
+        Some("off") => NotificationLevel::Off,
+        Some("critical") => NotificationLevel::Critical,
+        _ => NotificationLevel::All,
+    }
+}
+
+/// Whether an OS notification may be shown under `level`. `critical`
+/// notifications (kills, kill failures) pass `Critical`; routine alerts
+/// only pass `All`.
+fn os_notification_allowed(level: NotificationLevel, critical: bool) -> bool {
+    match level {
+        NotificationLevel::Off => false,
+        NotificationLevel::Critical => critical,
+        NotificationLevel::All => true,
+    }
+}
+
+fn read_notification_level(app: &AppHandle) -> NotificationLevel {
+    if let Ok(store) = app.store("preferences.json") {
+        if let Some(value) = store.get("notificationLevel") {
+            return parse_notification_level(value.as_str());
+        }
+    }
+    NotificationLevel::All
+}
+
 fn tr(locale: UiLocale, key: &str) -> &'static str {
     match (locale, key) {
         (UiLocale::Es, "about.more_info") => "Más información",
@@ -1723,6 +1762,37 @@ mod tests {
     #[test]
     fn reopen_with_visible_windows_leaves_them_alone_317() {
         assert!(!super::should_show_window_on_reopen(true));
+    }
+
+    #[test]
+    fn os_notification_gating_respects_level() {
+        assert!(!os_notification_allowed(NotificationLevel::Off, true));
+        assert!(!os_notification_allowed(NotificationLevel::Off, false));
+        assert!(os_notification_allowed(NotificationLevel::Critical, true));
+        assert!(!os_notification_allowed(NotificationLevel::Critical, false));
+        assert!(os_notification_allowed(NotificationLevel::All, true));
+        assert!(os_notification_allowed(NotificationLevel::All, false));
+    }
+
+    #[test]
+    fn parse_notification_level_defaults_to_all_for_unknown_values() {
+        assert_eq!(
+            parse_notification_level(Some("off")),
+            NotificationLevel::Off
+        );
+        assert_eq!(
+            parse_notification_level(Some("critical")),
+            NotificationLevel::Critical
+        );
+        assert_eq!(
+            parse_notification_level(Some("all")),
+            NotificationLevel::All
+        );
+        assert_eq!(
+            parse_notification_level(Some("bogus")),
+            NotificationLevel::All
+        );
+        assert_eq!(parse_notification_level(None), NotificationLevel::All);
     }
 
     #[test]
