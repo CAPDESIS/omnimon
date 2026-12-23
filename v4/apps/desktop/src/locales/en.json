@@ -755,7 +755,8 @@
     "alertsCreatedTitle": "Alerts Created",
     "rulesAppliedTitle": "Rules Applied",
     "rulesErrorTitle": "Rules Error",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "preferencesLoadFailedTitle": "Could not load saved preferences"
   },
   "cdpHelp": {
     "automationTitle": "Browser tabs need permission",
