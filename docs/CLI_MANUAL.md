@@ -122,7 +122,7 @@ omnimon settings get
 omnimon settings set theme dark
 omnimon settings set idle-threshold 2.5
 omnimon settings presets
-omnimon settings use battery-saver
+omnimon settings use battery
 ```
 
 ### 8. `auth`
@@ -310,7 +310,7 @@ omnimon release manifest --version 6.3.0 --dir ./dist
 omnimon release manifest --version 6.3.0 --dir ./dist --output ./releases.json
 ```
 
-#### `verify-manifest --pubkey <KEY> <FILE>`
+#### `verify-manifest [--pubkey <KEY>] <FILE>`
 Verify a release manifest.
 
 ```bash

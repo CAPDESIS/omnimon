@@ -12,9 +12,7 @@ $errorsFound = $false
 Write-Host "[1/4] Verificando Node.js..." -ForegroundColor Yellow
 try {
     $nodeVersion = node --version 2>&1
-    $npmVersion = npm --version 2>&1
     Write-Host "  Node.js: $nodeVersion" -ForegroundColor Green
-    Write-Host "  npm: $npmVersion" -ForegroundColor Green
     Write-Host "  [OK] Node.js ya esta instalado" -ForegroundColor Green
 } catch {
     Write-Host "  [X] Node.js NO esta instalado" -ForegroundColor Red
@@ -109,9 +107,9 @@ try {
 Write-Host ""
 
 # ============================================
-# Paso 4: Instalar Bun (Opcional)
+# Paso 4: Instalar Bun (requerido)
 # ============================================
-Write-Host "[4/4] Verificando Bun (opcional)..." -ForegroundColor Yellow
+Write-Host "[4/4] Verificando Bun..." -ForegroundColor Yellow
 
 try {
     $bunVersion = bun --version 2>&1
@@ -129,10 +127,12 @@ try {
             Write-Host "  [OK] Bun instalado exitosamente!" -ForegroundColor Green
         } catch {
             Write-Host "  [!] No se pudo instalar Bun automaticamente" -ForegroundColor DarkYellow
-            Write-Host "  No es critico - puedes usar npm en su lugar" -ForegroundColor DarkYellow
+            Write-Host "  Instalalo manualmente desde https://bun.sh/" -ForegroundColor Yellow
+            $errorsFound = $true
         }
     } else {
-        Write-Host "  [!] Saltando instalacion de Bun (npm sera usado)" -ForegroundColor DarkYellow
+        Write-Host "  [!] Bun es necesario: instalalo desde https://bun.sh/" -ForegroundColor Yellow
+        $errorsFound = $true
     }
 }
 
@@ -177,13 +177,14 @@ if (Test-Path "C:\Program Files\Microsoft Visual Studio") {
     $allOk = $false
 }
 
-# Bun (opcional)
-Write-Host "  Bun (opcional): " -NoNewline
+# Bun
+Write-Host "  Bun: " -NoNewline
 try {
     $null = bun --version 2>&1
     Write-Host "OK" -ForegroundColor Green
 } catch {
-    Write-Host "No instalado (npm funciona)" -ForegroundColor DarkYellow
+    Write-Host "FALTA" -ForegroundColor Red
+    $allOk = $false
 }
 
 Write-Host ""

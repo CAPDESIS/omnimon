@@ -276,10 +276,10 @@ All API keys and secrets are stored in native OS keyrings:
 Immutable blocklists prevent killing critical OS processes (`launchd`, `csrss.exe`, `systemd`, etc.). Path validation ensures only trusted OS directories are protected.
 
 ### Content Security Policy
-Strict CSP in `tauri.conf.json`: only `self` plus explicitly allowed LLM API domains.
+Strict CSP in `tauri.conf.json`: `connect-src 'self'` only. LLM provider calls originate from native Rust via Tauri IPC, never from the webview (see `SECURITY.md` §8).
 
 ### Cryptographic Operations
-- **AES-256-GCM:** Encryption for security reports and audit trails
+- **AES-256-GCM:** Encryption for security reports and the audit-trail primitive (tested library; no production writer yet, see `NIST_COMPLIANCE.md` AU-9)
 - **Ed25519:** Digital signatures for release binaries
 - **SHA-256:** Integrity checksums
 - **HKDF:** Key derivation

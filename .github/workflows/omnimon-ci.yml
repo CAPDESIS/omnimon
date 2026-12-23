@@ -114,6 +114,9 @@ jobs:
         run: |
           python3 scripts/test_release_pipeline.py -v
           python3 scripts/test_docs_contract.py -v
+          bash scripts/test-demo-mode.sh
+          python3 scripts/test_cve_report.py -v
+          python3 scripts/check-e2e-ci.py
 
       - name: Lint release scripts
         run: shellcheck scripts/sign-release.sh scripts/release-checksums.sh scripts/release-assets.sh
@@ -342,13 +345,14 @@ jobs:
         run: |
           echo "## Cargo Audit Results"
           # Fail the build on actual vulnerabilities (RUSTSEC advisories with a
-          # security impact). Plain `cargo audit` exits non-zero only on
-          # vulnerabilities, not on `unmaintained`/`unsound`/`yanked` warnings:
-          # the latter are dominated by upstream GTK3 bindings that tauri/wry
-          # require on Linux and cannot be fixed from this repository. The CVE
-          # report artifact (generated above and uploaded below) captures those
-          # warnings for tracking.
-          cargo audit
+          # security impact) and on yanked pins in Cargo.lock: update the
+          # crate, or replace `--deny yanked` with a dated exception here if
+          # no other version exists. `unmaintained`/`unsound` warnings only
+          # print to this log and into the CVE report artifact below.
+          # Remaining known warnings (2026-12-20): unmaintained
+          # zbus_names/zvariant/zvariant_derive, transitive via Tauri's Linux
+          # stack and not fixable from this repository.
+          cargo audit --deny yanked
         working-directory: ./v4
 
       - name: Set up Node

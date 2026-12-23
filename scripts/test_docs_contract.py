@@ -41,6 +41,127 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_dev_scripts_use_bun_and_relative_paths(self):
+        dev_files = [
+            "v4/run-dev.ps1",
+            "v4/run-dev-auto.ps1",
+            "v4/setup-dev.ps1",
+            "v4/setup-dev.sh",
+            "v4/README.md",
+            "v4/EJECUTAR_DEV.md",
+            "v4/INSTALACION_PREREQUISITOS.md",
+            "v4/instalar-bun.ps1",
+            "v4/instalar-todo.ps1",
+        ]
+        for path in dev_files:
+            content = read(path)
+            self.assertNotIn("ohcho", content, path)
+            self.assertNotIn("npm install", content, path)
+            self.assertNotIn("npx tauri", content, path)
+            self.assertNotRegex(content, r"(?i)\bnpm (--version|funciona|sera usado|tambien)", path)
+        for path in ("v4/run-dev.ps1", "v4/run-dev-auto.ps1"):
+            self.assertIn('Join-Path $PSScriptRoot "apps\\desktop"', read(path))
+        readme = read("v4/README.md")
+        block = readme.split("## Desarrollo", 1)[1].split("---", 1)[0]
+        self.assertLess(block.index("apps/desktop"), block.index("bun run test"))
+        workspace = read("v4/Cargo.toml").split("[workspace.package]", 1)[1].split("[", 1)[0]
+        version = re.search(r'version = "([^"]+)"', workspace).group(1)
+        self.assertIn("Compiling omnimon-desktop v" + version, read("v4/EJECUTAR_DEV.md"))
+
+    def test_cli_manual_tracks_preset_ids_and_optional_args(self):
+        settings_source = read("v4/crates/core/src/settings.rs")
+        self.assertIn('id: "battery".to_string()', settings_source)
+        cli_source = read("v4/crates/cli/src/lib.rs")
+        self.assertIn("pubkey: Option<String>", cli_source)
+        manual = read("docs/CLI_MANUAL.md")
+        reference = read("COMMANDS_REFERENCE.md")
+        for doc in (manual, reference):
+            self.assertNotIn("battery-saver", doc)
+        self.assertIn("omnimon settings use battery\n", manual)
+        self.assertIn("`omnimon settings use battery`", reference)
+        self.assertIn("verify-manifest [--pubkey <KEY>] <FILE>", manual)
+
+    def test_distribution_doc_matches_pipeline_reality(self):
+        dist = read("docs/v6_global_distribution.md")
+        workflow = read(".github/workflows/omnimon-ci.yml")
+        self.assertNotIn("APPLE_CERTIFICATE", workflow)
+        self.assertNotIn("notarytool", workflow)
+        self.assertIn("TAURI_SIGNING_PRIVATE_KEY", workflow)
+        conf = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        targets = conf["bundle"]["targets"]
+        self.assertIn("msi", targets)
+        self.assertNotIn("msix", targets)
+        self.assertIn('cask "omnimon" do', read("distribution/homebrew/omnimon.rb"))
+        for stale in (
+            "Notarización automática",
+            "APPLE_CERTIFICATE",
+            "Soporte `msix` habilitado",
+            "brew install omnimon",
+        ):
+            self.assertNotIn(stale, dist)
+        self.assertIn("pendiente", dist)
+        self.assertIn("brew install --cask omnimon", dist)
+        self.assertIn("ROADMAP.md", dist)
+
+    def test_root_readme_tracks_toolchain_and_policy_versions(self):
+        readme = read("README.md")
+        lock = read("v4/apps/desktop/bun.lock")
+        locked_ts = re.search(r'"typescript@(\d+\.\d+\.\d+)"', lock).group(1)
+        self.assertEqual(readme.count(f"TypeScript `{locked_ts}`"), 2)
+        for label, package in (("Svelte", "svelte"), ("Vite", "vite"), ("Vitest", "vitest")):
+            locked = re.search(rf'"{package}": \["{package}@([^"]+)"', lock).group(1)
+            self.assertEqual(readme.count(f"{label} `{locked}`"), 2, label)
+        tauri = re.search(r'name = "tauri"\nversion = "([^"]+)"', read("v4/Cargo.lock")).group(1)
+        self.assertEqual(readme.count(f"Tauri `{tauri}`"), 2)
+        cask_version = re.search(
+            r'version "([^"]+)"', read("distribution/homebrew/omnimon.rb")
+        ).group(1)
+        self.assertIn(f"currently {cask_version}", readme)
+        cron = re.search(
+            r"cron: '([^']+)'", read(".github/workflows/release-policy.yml")
+        ).group(1)
+        self.assertNotIn("on daily schedule", readme)
+        self.assertIn(f"`{cron}`", readme)
+
+    def test_homebrew_readme_matches_cask_only_distribution(self):
+        readme = read("distribution/homebrew/README.md")
+        self.assertIn('cask "omnimon" do', read("distribution/homebrew/omnimon.rb"))
+        self.assertFalse(
+            (ROOT / "distribution" / "homebrew" / "Formula" / "omnimon.rb").exists()
+        )
+        self.assertNotIn("Formula/omnimon.rb", readme)
+        self.assertNotIn("brew install omnimon", readme)
+        self.assertIn("brew install --cask omnimon", readme)
+
+    def test_architecture_and_e2e_docs_match_csp_and_ci_reality(self):
+        conf = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        csp = conf["app"]["security"]["csp"]
+        self.assertIn("connect-src 'self';", csp)
+        self.assertNotIn("openrouter", csp.lower())
+        self.assertNotIn("anthropic", csp.lower())
+        architecture = read("docs/ARCHITECTURE.md")
+        self.assertNotIn("explicitly allowed LLM API domains", architecture)
+        self.assertIn("connect-src 'self'", architecture)
+        workflow = read(".github/workflows/omnimon-ci.yml")
+        self.assertIn("bunx playwright install --with-deps chromium", workflow)
+        self.assertIn("bun run test:e2e", workflow)
+        e2e_readme = read("v4/apps/desktop/e2e/README.md")
+        self.assertNotIn("are not installed automatically in CI", e2e_readme)
+        self.assertIn("bunx playwright install --with-deps chromium", e2e_readme)
+
+    def test_audit_trail_claims_match_production_reality(self):
+        nist = read("NIST_COMPLIANCE.md")
+        self.assertIn("not yet written in production", nist)
+        self.assertIn("Encrypted security heartbeat persistence", nist)
+        architecture = read("docs/ARCHITECTURE.md")
+        self.assertNotIn(
+            "Encryption for security reports and audit trails", architecture
+        )
+        self.assertIn("no production writer yet", architecture)
+        roadmap = read("docs/security_crypto_roadmap.md")
+        self.assertNotIn("AES-256-GCM encrypted audit trails, OS keychain", roadmap)
+        self.assertIn("production writer pending", roadmap)
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)
