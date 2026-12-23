@@ -888,6 +888,7 @@ fn is_private_ip(ip: &std::net::IpAddr) -> bool {
             v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
+                || v4.is_broadcast()
                 || v4.is_multicast()
                 || v4.octets()[0] == 0 // 0.0.0.0/8 (incluye la wildcard 0.0.0.0)
         }
@@ -3816,6 +3817,7 @@ mod tests {
         assert!(is_private_ip(&"0.0.0.0".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"0.1.2.3".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"224.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"255.255.255.255".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"::".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"fe80::1".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"fd00::1".parse::<IpAddr>().unwrap()));

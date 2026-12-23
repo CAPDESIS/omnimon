@@ -405,7 +405,14 @@ impl DnsCache {
 
     /// Look up a cached hostname. Returns `Some` if resolved, `None` if not
     /// in cache or expired. Expired entries trigger a background re-resolve.
+    ///
+    /// Private/reserved addresses never have a public PTR record, so they
+    /// return immediately without spawning a resolver thread (#362).
     fn lookup(&self, ip: &IpAddr) -> Option<String> {
+        if is_private_ip(ip) {
+            return None;
+        }
+
         if let Ok(entries) = self.entries.read() {
             if let Some(entry) = entries.get(ip) {
                 if entry.resolved_at.elapsed() < DNS_CACHE_TTL {
@@ -499,6 +506,7 @@ fn is_private_ip(ip: &IpAddr) -> bool {
             v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
+                || v4.is_broadcast()
                 || v4.is_multicast()
                 || v4.octets()[0] == 0 // 0.0.0.0/8 (incluye la wildcard 0.0.0.0)
         }
@@ -597,7 +605,7 @@ fn resolve_hostname_windows(ip: &IpAddr) -> Option<String> {
 /// for background resolution and returns immediately.
 pub fn enqueue_dns_resolution(connections: &[NetworkConnection]) {
     for conn in connections {
-        if conn.remote_hostname.is_none() && !conn.remote_addr.is_loopback() {
+        if conn.remote_hostname.is_none() && !is_private_ip(&conn.remote_addr) {
             let ip = conn.remote_addr;
             // Check if already cached
             if let Ok(entries) = dns_cache().entries.read() {
@@ -2259,6 +2267,7 @@ Address:  93.184.216.34\n";
         assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
         assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::new(0, 1, 2, 3))));
         assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1))));
+        assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::BROADCAST)));
         assert!(is_private_ip(&IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
         assert!(is_private_ip(&IpAddr::V6(Ipv6Addr::new(
             0xfe80, 0, 0, 0, 0, 0, 0, 1
@@ -2737,6 +2746,20 @@ short line
             .unwrap_or(false);
         assert!(!contains);
         DNS_ACTIVE_LOOKUPS.store(0, Ordering::SeqCst);
+        clear_dns_cache();
+    }
+
+    #[test]
+    fn dns_cache_lookup_never_consults_the_cache_for_private_ips() {
+        // The early return happens before the cache read and the resolver
+        // spawn: a poisoned entry for a private address proves the path.
+        let _guard = dns_test_guard();
+        clear_dns_cache();
+        for ip in ["0.0.0.0", "::", "fe80::1", "fd00::1", "ff02::1"] {
+            let ip: IpAddr = ip.parse().expect("ip literal");
+            dns_cache().insert(ip, Some("must-not-surface.example".to_string()));
+            assert_eq!(dns_cache().lookup(&ip), None, "{ip}");
+        }
         clear_dns_cache();
     }
 
