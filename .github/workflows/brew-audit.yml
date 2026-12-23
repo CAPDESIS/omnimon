@@ -38,7 +38,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Public repo: GitHub-hosted runners only, never the CAPDESIS fleet
     # runners (same policy as omnimon-ci.yml).
-    runs-on: macos-latest
+    # Linux runner: without --online the audit reads only the cask source, and
+    # --os=macos evaluates it as macOS would, so no macOS machine is needed.
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,8 +48,12 @@ jobs:
       - name: Stage cask in a local tap and audit --strict
         run: |
           set -euo pipefail
+          # Preinstalled on the Ubuntu image, but not on PATH.
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           TAP_DIR="$(brew --repo)/Library/Taps/local/homebrew-omnimon/Casks"
           mkdir -p "$TAP_DIR"
           cp distribution/homebrew/omnimon.rb "$TAP_DIR/omnimon.rb"
           brew trust local/omnimon
-          HOMEBREW_NO_INSTALL_FROM_API=1 brew audit --cask --strict local/omnimon/omnimon
+          # Keep the Homebrew API enabled: disabling it clones homebrew/core
+          # (1.5 GB) only to compare the cask name with formula names.
+          brew audit --cask --strict --os=macos --arch=all local/omnimon/omnimon

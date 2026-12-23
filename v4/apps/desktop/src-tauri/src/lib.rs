@@ -1520,7 +1520,7 @@ pub fn run() {
                 version: Some(env!("CARGO_PKG_VERSION").into()),
                 authors: Some(vec!["Jorge Salgado Miranda".into()]),
                 copyright: Some("© 2024-2026 Jorge Salgado Miranda".into()),
-                website: Some("https://github.com/chochy2001/omnimon".into()),
+                website: Some("https://github.com/CAPDESIS/omnimon".into()),
                 website_label: Some(tr(locale, "about.more_info").into()),
                 comments: Some(tr(locale, "about.comments").into()),
                 ..Default::default()
@@ -1599,7 +1599,7 @@ pub fn run() {
                                 tracing::debug!(error = %e, "emit security-alert failed");
                             }
 
-                            // TODO: Add notification actions when user clicks
+                            // TODO(#143): Add notification actions when user clicks
                             // tauri-plugin-notification supports actions on Windows/macOS
                             // but requires frontend to handle the response via event listeners
                         }
@@ -1614,7 +1614,7 @@ pub fn run() {
                                 tracing::debug!(error = %e, "emit network-alert failed");
                             }
 
-                            // TODO: Add notification actions when user clicks
+                            // TODO(#143): Add notification actions when user clicks
                             // Example: Show "Terminate Process" and "Ignore" buttons
                             // The frontend should register event listeners for these actions
                         }
