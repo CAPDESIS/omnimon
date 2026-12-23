@@ -205,7 +205,7 @@
   .connections-table th {
     cursor: pointer;
     padding: 0.5rem;
-    background: var(--bg-header, #e0e0e0);
+    background: var(--bg-alt);
   }
 
   .connections-table th .sort-button {
@@ -214,13 +214,14 @@
     font: inherit;
     color: inherit;
     cursor: pointer;
+    width: 100%;
     padding: 0;
     text-align: inherit;
   }
 
   .connections-table td {
     padding: 0.5rem;
-    border-bottom: 1px solid var(--border-color, #ccc);
+    border-bottom: 1px solid var(--border);
   }
 
   .connections-table tr:hover td {
@@ -228,13 +229,13 @@
     cursor: pointer;
   }
 
-  .text-red-500 { color: #ef4444; }
-  .text-yellow-500 { color: #eab308; }
-  .text-green-500 { color: #22c55e; }
+  .text-red-500 { color: var(--danger); }
+  .text-yellow-500 { color: var(--warning); }
+  .text-green-500 { color: var(--success); }
 
   .expanded-row td {
-    background: var(--bg-expanded, #fafafa);
+    background: var(--bg-secondary);
     padding: 1rem;
-    border-bottom: 2px solid var(--border-color, #ccc);
+    border-bottom: 2px solid var(--border);
   }
 </style>

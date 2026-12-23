@@ -266,7 +266,9 @@ describe("WCAG AA contrast (#343)", () => {
   const textTokens = ["--text-primary", "--fg", "--text-secondary", "--fg-dim", "--fg-muted"] as const;
   const stateTokens = ["--accent", "--danger", "--success", "--warning"] as const;
   const allSurfaces = ["--bg", "--bg-secondary", "--bg-alt", "--bg-card", "--bg-surface", "--bg-hover", "--bg-selected"] as const;
-  const surfaces = ["--bg", "--bg-alt", "--bg-card", "--bg-secondary", "--bg-surface"] as const;
+  // Alert colors also land on hovered and selected rows, and the accent on
+  // its own dim chip.
+  const surfaces = [...allSurfaces, "--accent-dim"] as const;
 
   it("normal text reaches 4.5:1 on every surface in all themes", () => {
     for (const [name, tokens] of Object.entries(themes)) {

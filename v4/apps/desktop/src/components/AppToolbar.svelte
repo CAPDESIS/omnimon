@@ -194,13 +194,15 @@
           aria-label={t("toolbar.fontSize")}
           oninput={(e) => {
             const raw = Number(e.currentTarget.value);
-            if (!Number.isFinite(raw)) return;
-            const clamped = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(raw)));
-            onsetfont?.(clamped);
-            e.currentTarget.value = String(clamped);
+            // Clamping here would turn the "1" of "16" into 8 while typing.
+            if (raw >= MIN_FONT_SIZE && raw <= MAX_FONT_SIZE) onsetfont?.(Math.round(raw));
           }}
           onchange={(e) => {
-            e.currentTarget.value = String(fontSize);
+            const raw = Number(e.currentTarget.value);
+            const typed = e.currentTarget.value.trim() !== "" && Number.isFinite(raw);
+            const next = typed ? Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(raw))) : fontSize;
+            onsetfont?.(next);
+            e.currentTarget.value = String(next);
           }}
         />
         <Button variant="ghost" size="icon" cooldownMs={0} onclick={onincreasefont} title={t("toolbar.increaseFont", { mod: modKey() })} aria-label={t("toolbar.increaseFontLabel")}>A+</Button>

@@ -5,7 +5,7 @@ import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetApiKeyStatus, ipcGetWindowVisible } from "../lib/ipc";
-import { startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
+import { setWindowHidden, startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
 import { aiProviderConfig, initPreferenceSubscriptions, loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
@@ -91,6 +91,7 @@ vi.mock("../stores/processes", () => {
     metricsError: writable<string | null>(null),
     fetchMetrics: vi.fn(async () => {}),
     stopPolling: vi.fn(),
+    setWindowHidden: vi.fn(),
     setPollingTarget: vi.fn(),
     killSelected: vi.fn(async () => []),
     killSingle: vi.fn(async () => true),
@@ -516,32 +517,22 @@ describe("App AI Command Bar", () => {
     expect(startPolling).not.toHaveBeenCalled();
   });
 
-  it("stops polling on mount when the window starts hidden", async () => {
+  it("keeps metrics running and only marks the window hidden when it starts hidden", async () => {
     vi.mocked(startPolling).mockClear();
     vi.mocked(stopPolling).mockClear();
+    vi.mocked(setWindowHidden).mockClear();
     vi.mocked(ipcGetWindowVisible).mockResolvedValueOnce(false);
-    let resolvePrefs: (() => void) | undefined;
-    vi.mocked(loadPreferences).mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          resolvePrefs = resolve;
-        }),
-    );
 
     render(App);
 
     await waitFor(() => {
-      expect(stopPolling).toHaveBeenCalled();
+      expect(setWindowHidden).toHaveBeenLastCalledWith(true);
+      expect(startPolling).toHaveBeenCalled();
     });
+    expect(stopPolling).not.toHaveBeenCalled();
 
-    // Preferences finishing later must not start polling behind a hidden window.
-    resolvePrefs!();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(startPolling).not.toHaveBeenCalled();
-
-    // Once the window is back in front, polling starts.
     window.dispatchEvent(new Event("focus"));
-    expect(startPolling).toHaveBeenCalled();
+    expect(setWindowHidden).toHaveBeenLastCalledWith(false);
   });
 
   it("shows metrics error banner with retry when metricsError is set (#130)", async () => {

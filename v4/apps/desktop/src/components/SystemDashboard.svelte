@@ -1,10 +1,14 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { stats, processes } from "../stores/processes";
   import { cpuSeries, ramSeries, netRxSeries, netTxSeries } from "../stores/metricsHistory";
   import { t } from "../lib/i18n";
+  import { logger } from "../lib/logger";
   // Lazy (#144): TvChart pulls the lightweight-charts chunk (~195KB);
   // keep it out of the first-paint module graph until sparklines show.
-  let tvChartPromise = $state<Promise<any> | null>(null);
+  // A failed load only leaves the sparkline empty; it is retried the next
+  // time the sparklines are shown.
+  let TvChart = $state.raw<typeof import("./TvChart.svelte").default | null>(null);
 
   interface Props {
     collapsed?: boolean;
@@ -15,7 +19,10 @@
 
   let { collapsed = false, mode = "pro", layout = "standard", onopenmetric }: Props = $props();
   $effect(() => {
-    if (showSparklines) tvChartPromise ??= import("./TvChart.svelte");
+    if (!showSparklines || collapsed || untrack(() => TvChart)) return;
+    import("./TvChart.svelte")
+      .then((module) => (TvChart = module.default))
+      .catch((e) => logger.warn("[dashboard] chart failed to load:", e));
   });
 
   let proMode = $derived(mode === "pro");
@@ -65,7 +72,7 @@
       {#if showSparklines}
         <div class="spark" class:spark-expanded={layout === "expanded"}>
           {#if $cpuSeries.length > 1}
-            {#if tvChartPromise}{#await tvChartPromise then TvChartModule}<TvChartModule.default series={cpuChartSeries} sparkline />{/await}{/if}
+            {#if TvChart}<TvChart series={cpuChartSeries} sparkline />{/if}
           {/if}
         </div>
       {/if}
@@ -81,7 +88,7 @@
       {#if showSparklines}
         <div class="spark" class:spark-expanded={layout === "expanded"}>
           {#if $ramSeries.length > 1}
-            {#if tvChartPromise}{#await tvChartPromise then TvChartModule}<TvChartModule.default series={ramChartSeries} sparkline />{/await}{/if}
+            {#if TvChart}<TvChart series={ramChartSeries} sparkline />{/if}
           {/if}
         </div>
       {/if}
@@ -99,7 +106,7 @@
         {#if showSparklines}
           <div class="spark" class:spark-expanded={layout === "expanded"}>
             {#if $netRxSeries.length > 1}
-              {#if tvChartPromise}{#await tvChartPromise then TvChartModule}<TvChartModule.default series={netChartSeries} sparkline />{/await}{/if}
+              {#if TvChart}<TvChart series={netChartSeries} sparkline />{/if}
             {/if}
           </div>
         {/if}

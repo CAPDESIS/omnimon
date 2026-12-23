@@ -142,6 +142,24 @@ describe("ModalShell single-close behavior", () => {
     }
   });
 
+  it("does not take the focus back from a dialog opened meanwhile", () => {
+    const trigger = document.createElement("button");
+    const next = document.createElement("button");
+    document.body.append(trigger, next);
+    trigger.focus();
+    try {
+      const { unmount } = render(ModalShell, {
+        props: { titleId: "m-title", children: modalWithButtonsSnippet() },
+      });
+      next.focus();
+      unmount();
+      expect(document.activeElement).toBe(next);
+    } finally {
+      trigger.remove();
+      next.remove();
+    }
+  });
+
   it("moves focus into the modal on mount and restores it to the trigger on unmount (#344)", () => {
     const trigger = document.createElement("button");
     trigger.textContent = "Abrir modal";

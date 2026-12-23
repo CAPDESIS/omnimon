@@ -4074,7 +4074,7 @@ mod tests {
         assert_eq!(first[0].pid, 9);
 
         // Second identical call must come from cache: point the endpoint at
-        // a server that would answer pid 10 (or fail) — result stays pid 9.
+        // a server that would answer pid 10 (or fail); the result stays pid 9.
         let mut server2 = mockito::Server::new_async().await;
         let body2 = serde_json::json!({
             "content": [{ "text": "[{\"pid\":10,\"name\":\"other\",\"reason\":\"fresh\"}]" }]

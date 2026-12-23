@@ -189,6 +189,7 @@ end`;
     }
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       onclose();
     }
   }
@@ -422,13 +423,13 @@ end`;
 
   .banner.success {
     background: color-mix(in srgb, var(--green) 28%, var(--bg));
-    color: color-mix(in srgb, var(--green) 70%, white 12%);
+    color: color-mix(in srgb, var(--green) 50%, var(--fg));
   }
 
   .banner.error,
   .error-box {
     background: color-mix(in srgb, var(--danger) 28%, var(--bg));
-    color: color-mix(in srgb, var(--danger) 78%, white 8%);
+    color: color-mix(in srgb, var(--danger) 50%, var(--fg));
   }
 
   .plugins-body {

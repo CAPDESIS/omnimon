@@ -43,8 +43,14 @@
   onMount(() => {
     if (!manageFocus) return;
     const previouslyFocused = rememberActiveElement();
-    focusFirstFocusable(panelEl);
-    return () => restoreFocus(previouslyFocused);
+    const panel = panelEl;
+    focusFirstFocusable(panel);
+    return () => {
+      // Another dialog may already own the focus (metric list -> process
+      // details, while this one fades out): do not pull it back behind it.
+      const active = document.activeElement;
+      if (!active?.isConnected || active === document.body || panel?.contains(active)) restoreFocus(previouslyFocused);
+    };
   });
 
   function triggerClose() {
@@ -65,6 +71,9 @@
 
   function handleBackdropKeydown(event: KeyboardEvent) {
     if (event.key === "Tab") {
+      // Consumed here: a dialog underneath also listens on window and would
+      // steal the focus from this one.
+      event.stopPropagation();
       trapFocus(event, panelEl);
       return;
     }

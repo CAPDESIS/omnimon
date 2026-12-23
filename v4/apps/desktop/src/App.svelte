@@ -36,6 +36,7 @@
     fetchMetrics,
     startPolling,
     stopPolling,
+    setWindowHidden,
     setPollingTarget,
     killSelected,
     killSingle,
@@ -549,16 +550,12 @@
     logger.debug(`[APP] Platform detected: ${platform}`);
     document.documentElement.setAttribute("data-platform", platform);
 
-    // Polling only runs while the window is visible. `null` until the first
+    // A hidden window pauses the timers but keeps evaluating alerts. `null` until the first
     // visibility event or the initial query answers.
     let windowVisible: boolean | null = null;
     const setWindowVisible = (visible: boolean) => {
       windowVisible = visible;
-      if (visible) {
-        startPolling($refreshInterval);
-      } else {
-        stopPolling();
-      }
+      setWindowHidden(!visible);
     };
     // A focused window is on screen even if no visibility event was emitted
     // (for example, macOS unhiding the app with Cmd+Tab).
@@ -582,7 +579,7 @@
       if (disposed) return;
       logger.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
-      if (windowVisible !== false) startPolling($refreshInterval);
+      startPolling($refreshInterval);
       preferencesReady = true;
       unsubPrefs = initPreferenceSubscriptions();
       // Restart polling when refreshInterval changes dynamically
@@ -591,7 +588,7 @@
         if (val !== lastInterval) {
           lastInterval = val;
           stopPolling();
-          if (windowVisible !== false) startPolling(val);
+          startPolling(val);
         }
       });
     });
@@ -993,7 +990,11 @@
             {/await}
           {/if}
           {#if aiChatPromise}
-            {#await aiChatPromise then AIChatModule}
+            {#await aiChatPromise}
+              <div class="lazy-panel-fallback">
+                <Skeleton width="100%" height="100%" borderRadius="12px" />
+              </div>
+            {:then AIChatModule}
               <AIChatModule.default onopensettings={() => { closeAllModals(); showSettings = true; }} />
             {:catch}
               <LazyLoadError onretry={() => retryLazy(() => (aiChatPromise = null), loadAIChat)} />

@@ -6,8 +6,8 @@
 // canvas accepts, so area series rendered invisibly under custom themes.
 //
 // Parseable formats (hex, rgb/rgba, hsl/hsla) become rgba(). Anything else
-// (oklch(), lab(), var(--x), named colors) falls back to color-mix(), which
-// modern WebViews accept in canvas fill styles.
+// (oklch(), lab(), var(--x), named colors) becomes transparent: the chart keeps
+// its line without the fill, while an unparseable color could throw on canvas.
 
 function clampAlpha(alpha: number): number {
   if (!Number.isFinite(alpha)) return 1;
@@ -58,5 +58,5 @@ export function withAlpha(color: string, alpha: number): string {
   const trimmed = color.trim();
   const parsed = parseHex(trimmed) ?? parseRgb(trimmed) ?? parseHsl(trimmed);
   if (parsed) return rgba(parsed[0], parsed[1], parsed[2], a);
-  return `color-mix(in srgb, ${trimmed} ${(a * 100).toFixed(1)}%, transparent)`;
+  return "transparent";
 }

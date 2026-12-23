@@ -89,6 +89,12 @@ describe("toasts store", () => {
     expect(vi.getTimerCount()).toBe(MAX_TOASTS);
   });
 
+  it("keeps an error when later notices fill the cap", () => {
+    addToast("error", "Boom", undefined, 0);
+    for (let i = 0; i < MAX_TOASTS; i++) addToast("info", `T${i}`, undefined, 4000);
+    expect(get(toasts).map((x) => x.title)).toEqual(["Boom", "T1", "T2", "T3"]);
+  });
+
   it("pauseToast freezes auto-dismiss until resumeToast (#132)", () => {
     const id = addToast("info", "Hover me", undefined, 2000);
     vi.advanceTimersByTime(1500);

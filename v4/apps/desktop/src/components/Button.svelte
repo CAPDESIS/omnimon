@@ -132,7 +132,11 @@
     background: var(--button-bg-hover);
     border-color: color-mix(in srgb, var(--button-border) 62%, var(--accent) 38%);
     box-shadow: var(--button-shadow);
-    outline: none;
+  }
+
+  .ui-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .ui-button:disabled,
@@ -146,7 +150,7 @@
   .ui-button.is-active {
     background: color-mix(in srgb, var(--accent) 25%, var(--bg-surface, var(--bg-alt)) 75%);
     border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    color: color-mix(in srgb, var(--accent) 70%, white 22%);
+    color: color-mix(in srgb, var(--accent) 60%, var(--fg) 40%);
   }
 
   .ui-button--primary {

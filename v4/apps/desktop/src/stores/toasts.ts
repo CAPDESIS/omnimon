@@ -15,7 +15,7 @@ let nextId = 0;
 
 export const toasts = writable<Toast[]>([]);
 
-/** Max simultaneous toasts (#132): beyond this the OLDEST is dropped. */
+/** Max simultaneous toasts (#132): beyond this the oldest is dropped, errors last. */
 export const MAX_TOASTS = 4;
 
 /** Add a toast notification. Returns the toast id for manual dismissal. */
@@ -66,15 +66,15 @@ export function addToast(
     const next = [...t, toast];
     if (next.length <= MAX_TOASTS) return next;
     // Cap (#132): drop the oldest beyond MAX_TOASTS and cancel their timers.
-    const evicted = next.slice(0, next.length - MAX_TOASTS);
-    for (const old of evicted) {
-      const entry = dismissTimers.get(old.id);
-      if (entry) {
-        clearTimeout(entry.timer);
-        dismissTimers.delete(old.id);
-      }
+    // Errors go last: a burst of notices must not hide one.
+    const older = next.slice(0, -1);
+    const evicted = older.find((x) => x.level !== "error") ?? older[0];
+    const entry = dismissTimers.get(evicted.id);
+    if (entry) {
+      clearTimeout(entry.timer);
+      dismissTimers.delete(evicted.id);
     }
-    return next.slice(next.length - MAX_TOASTS);
+    return next.filter((x) => x !== evicted);
   });
 
   if (duration > 0) {

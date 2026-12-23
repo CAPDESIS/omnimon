@@ -1465,7 +1465,7 @@
     text-decoration-style: dotted;
   }
   :global(.pid-link:hover) {
-    color: var(--accent-hover, #1d4ed8);
+    color: color-mix(in srgb, var(--accent) 75%, var(--fg));
     text-decoration-style: solid;
   }
 

@@ -5,7 +5,7 @@
 
   const THEME_OPTIONS: { id: ThemeId; name: string; accent: string; bg: string; border: string }[] = [
     { id: "dark", name: "themeSelector.dark", accent: "#3b82f6", bg: "#0a0a0b", border: "#27272a" },
-    { id: "light", name: "themeSelector.light", accent: "#2563eb", bg: "#fafafa", border: "#e4e4e7" },
+    { id: "light", name: "themeSelector.light", accent: "#1d4ed8", bg: "#fafafa", border: "#e4e4e7" },
     { id: "cyberpunk", name: "themeSelector.cyberpunk", accent: "#c026d3", bg: "#0b0014", border: "#2d1b4e" },
     { id: "auto", name: "themeSelector.auto", accent: "#a855f7", bg: "linear-gradient(135deg, #0a0a0b 50%, #fafafa 50%)", border: "#71717a" },
   ];

@@ -27,13 +27,9 @@ describe("withAlpha (#132)", () => {
     expect(withAlpha("hsl(217, 91%, 60%)", 1)).toBe("rgba(60, 131, 246, 1.000)");
   });
 
-  it("oklch() and var() fall back to color-mix", () => {
-    expect(withAlpha("oklch(0.6 0.15 230)", 0.25)).toBe(
-      "color-mix(in srgb, oklch(0.6 0.15 230) 25.0%, transparent)",
-    );
-    expect(withAlpha("var(--accent)", 0.02)).toBe(
-      "color-mix(in srgb, var(--accent) 2.0%, transparent)",
-    );
+  it("oklch() and var() fall back to no fill", () => {
+    expect(withAlpha("oklch(0.6 0.15 230)", 0.25)).toBe("transparent");
+    expect(withAlpha("var(--accent)", 0.02)).toBe("transparent");
   });
 
   it("alpha is clamped to 0..1", () => {
