@@ -540,27 +540,34 @@
     };
     window.addEventListener("focus", onWindowFocus);
 
+    // Preference subscriptions must only start AFTER loadPreferences()
+    // resolves (#155): Svelte stores fire immediately on subscribe, so
+    // subscribing earlier debounced-saves the in-memory defaults over
+    // the persisted store before the load lands.
+    let unsubPrefs: (() => void) | undefined;
+    let unsubLocale: (() => void) | undefined;
+    let unsubInterval: (() => void) | undefined;
     loadPreferences().then(() => {
       if (disposed) return;
       logger.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
       if (windowVisible !== false) startPolling($refreshInterval);
       preferencesReady = true;
+      unsubPrefs = initPreferenceSubscriptions();
+      unsubLocale = localePreference.subscribe((val) => {
+        locale.set(val);
+      });
+      // Restart polling when refreshInterval changes dynamically
+      let lastInterval = $refreshInterval;
+      unsubInterval = refreshInterval.subscribe((val) => {
+        if (val !== lastInterval) {
+          lastInterval = val;
+          stopPolling();
+          if (windowVisible !== false) startPolling(val);
+        }
+      });
     });
     loadAutostartState();
-    const unsubPrefs = initPreferenceSubscriptions();
-    const unsubLocale = localePreference.subscribe((val) => {
-      locale.set(val);
-    });
-    // Restart polling when refreshInterval changes dynamically
-    let lastInterval = $refreshInterval;
-    const unsubInterval = refreshInterval.subscribe((val) => {
-      if (val !== lastInterval) {
-        lastInterval = val;
-        stopPolling();
-        if (windowVisible !== false) startPolling(val);
-      }
-    });
 
     registerUnlistener(initSecurityAlertListener());
     registerUnlistener(
@@ -616,9 +623,9 @@
       window.removeEventListener("mouseup", onDividerMouseup);
       window.removeEventListener("mousemove", onAiChatDividerMousemove);
       window.removeEventListener("mouseup", onAiChatDividerMouseup);
-      unsubPrefs();
-      unsubLocale();
-      unsubInterval();
+      unsubPrefs?.();
+      unsubLocale?.();
+      unsubInterval?.();
       for (const unlisten of unlistenFns) {
         unlisten();
       }

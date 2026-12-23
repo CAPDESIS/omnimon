@@ -97,6 +97,7 @@
       <input
         class="search"
         type="text"
+        maxlength={256}
         placeholder={t("toolbar.searchPlaceholder", { mod: modKey() })}
         aria-label={t("toolbar.searchLabel")}
         value={searchValue}
