@@ -8,6 +8,8 @@ import { ipcAnalyzeContext } from "../lib/ipc";
 import { startPolling } from "../stores/processes";
 import { loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 vi.mock("../lib/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/ipc")>();
@@ -336,6 +338,33 @@ describe("App AI Command Bar", () => {
     await waitFor(() => {
       expect(screen.getByText("Deep Dive")).toBeInTheDocument();
     });
+  });
+
+  it("stacks numeric-field hints under their inputs without double indent (#368)", async () => {
+    render(App);
+    const settingsButton = document.querySelector(
+      '.toolbar-actions button[title="AI Settings"]',
+    ) as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+    });
+
+    for (const id of ["idle-threshold", "ai-cache-ttl"]) {
+      const input = document.getElementById(id);
+      expect(input).not.toBeNull();
+      const stack = input!.closest(".settings-field-stack");
+      expect(stack).not.toBeNull();
+      expect(stack!.querySelector(".settings-hint")).not.toBeNull();
+    }
+
+    // The hint must not add its own 152px indent inside the stack.
+    const source = readFileSync(path.resolve(__dirname, "..", "App.svelte"), "utf8");
+    const hintRule = source.match(/\.settings-hint\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(hintRule).not.toContain("margin-left: 152px");
+    const stackHintRule =
+      source.match(/\.settings-field-stack\s+\.settings-hint\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(stackHintRule).not.toContain("margin-left: 152px");
   });
 
   it("shows workspace mode selector in settings", async () => {
