@@ -92,7 +92,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, path)?;
+        replace_file(&tmp, path)?;
         sync_dir(&dir);
         Ok(())
     })();
@@ -100,6 +100,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Rename `from` over `to`. Windows refuses the replacement for a moment while
+/// another thread, the desktop app or an antivirus holds the target open, so
+/// the attempt is repeated there for up to 200 ms.
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for _ in 0..20 {
+        match fs::rename(from, to) {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+    fs::rename(from, to)
 }
 
 fn sync_dir(dir: &Path) {

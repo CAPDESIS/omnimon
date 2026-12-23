@@ -1626,7 +1626,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
         Commands::ImportBackup { path } => {
             let data_dir = core::settings::omnimon_data_dir();
             match core::backup::import_backup(path, &data_dir) {
-                Ok(()) => println!("Backup imported into {}", data_dir.display()),
+                Ok(summary) => {
+                    println!("Backup imported into {}", data_dir.display());
+                    if summary.kill_rules > 0 {
+                        println!(
+                            "Review the automation rules: {} of them terminate processes.",
+                            summary.kill_rules
+                        );
+                    }
+                    println!("If the desktop app is open, quit it and import again: it saves its own copy of the settings on exit.");
+                }
                 Err(e) => {
                     eprintln!("Error: {e}");
                     return Err(EXIT_IO);

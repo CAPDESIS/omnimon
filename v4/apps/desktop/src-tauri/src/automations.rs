@@ -195,6 +195,29 @@ fn ensure_private_store_dir() {
     }
 }
 
+/// Why the store plugin would drop the contents of `path`, if it would. A
+/// missing file is a normal first run.
+fn unreadable_store(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice::<HashMap<String, serde_json::Value>>(&bytes)
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// Move the store file aside. Returns whether its bytes are safe.
+fn quarantine_automations(path: &std::path::Path, reason: &str) -> bool {
+    match macmon_core::secure_fs::quarantine_corrupt(path) {
+        Ok(backup) => {
+            tracing::error!(reason, backup = %backup.display(), "automations store is corrupt; moved aside and starting with no rules");
+            true
+        }
+        Err(e) => {
+            tracing::error!(reason, error = %e, "automations store is corrupt and could not be moved aside");
+            false
+        }
+    }
+}
+
 fn save_rules(app: &AppHandle, rules: &[AutomationRule]) -> Result<(), String> {
     ensure_private_store_dir();
     save_rules_with(rules, |value| {
@@ -306,6 +329,12 @@ pub fn get_automation_rules(app: AppHandle) -> Vec<AutomationRule> {
     let mut is_init = write_lock_or_recover(init_flag);
     if !*is_init {
         ensure_private_store_dir();
+        let store_path = macmon_core::settings::omnimon_data_dir().join("automations.json");
+        // The store plugin ignores a file it cannot parse and the next save
+        // replaces it, so broken JSON has to be moved aside before opening it.
+        if let Some(reason) = unreadable_store(&store_path) {
+            quarantine_automations(&store_path, &reason);
+        }
         match app.store("automations.json") {
             Ok(store) => {
                 if let Some(val) = store.get("rules") {
@@ -316,19 +345,15 @@ pub fn get_automation_rules(app: AppHandle) -> Vec<AutomationRule> {
                             *rules = stored_rules.into_iter().map(sanitize_rule).collect();
                         }
                         Err(e) => {
-                            // Never silently drop rules (#149): preserve the
-                            // corrupt store bytes aside, then start empty.
-                            // The store instance keeps serving from memory;
-                            // the next save recreates a fresh file.
-                            let store_path =
-                                macmon_core::settings::omnimon_data_dir().join("automations.json");
-                            let backup =
-                                macmon_core::secure_fs::quarantine_corrupt(&store_path).ok();
-                            tracing::error!(
-                                error = %e,
-                                backup = ?backup,
-                                "automations store is corrupt; moved aside and starting with no rules"
-                            );
+                            // Never silently drop rules (#149): keep the bytes
+                            // aside, then start empty.
+                            let kept = quarantine_automations(&store_path, &e.to_string());
+                            // The plugin writes every open store back on exit:
+                            // without this the bad value would return to the
+                            // file and be moved aside again on each start.
+                            if kept {
+                                store.delete("rules");
+                            }
                         }
                     }
                 }
@@ -581,6 +606,27 @@ mod tests {
         let arc = get_rules();
         let rules = read_lock_or_recover(&arc);
         assert!(!rules.iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn unreadable_store_is_moved_aside_with_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("omnimon-automations-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("automations.json");
+        assert!(unreadable_store(&path).is_none(), "missing file");
+        std::fs::write(&path, br#"{"rules":[]}"#).unwrap();
+        assert!(unreadable_store(&path).is_none());
+        std::fs::write(&path, br#"{"rules":[{"id""#).unwrap();
+        let reason = unreadable_store(&path).expect("truncated JSON");
+        assert!(quarantine_automations(&path, &reason));
+        assert!(!path.exists());
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .find(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .expect("quarantined copy");
+        assert_eq!(std::fs::read(kept.path()).unwrap(), br#"{"rules":[{"id""#);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

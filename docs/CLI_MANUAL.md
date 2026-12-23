@@ -183,6 +183,21 @@ omnimon doctor
 - Network capture driver (libpcap/eBPF; WinDivert is not included in Windows builds, so capture is unsupported there)
 - Native OS keyring accessibility
 
+### `export-backup` and `import-backup`
+
+Save and restore the local settings, automation rules and plugin list as one JSON file.
+
+```bash
+omnimon export-backup ./omnimon-backup.json
+omnimon import-backup ./omnimon-backup.json
+```
+
+- API keys and plugin scripts are not included.
+- `export-backup` never overwrites an existing file.
+- `import-backup` validates the whole file first and keeps a private `.bak` copy of each file it replaces.
+- Quit the desktop app before importing: it saves its own copy of the settings on exit.
+- Import only files you trust, and review the automation rules: a rule can terminate processes.
+
 ### 12. `tui`
 
 Launch the interactive terminal UI (htop-style dashboard).
