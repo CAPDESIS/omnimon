@@ -336,8 +336,9 @@ describe("SystemMetricModal", () => {
       props: { metric: "network", onclose: vi.fn() },
     });
 
-    expect(screen.getByText("3.00 MB/s")).toBeInTheDocument();
-    expect(screen.getByText("2.00 MB/s")).toBeInTheDocument();
+    // Precisión unificada del formateador central (#166): 1 decimal.
+    expect(screen.getByText("3.0 MB/s")).toBeInTheDocument();
+    expect(screen.getByText("2.0 MB/s")).toBeInTheDocument();
   });
 
   it("usa 0 cuando faltan stats de red", () => {

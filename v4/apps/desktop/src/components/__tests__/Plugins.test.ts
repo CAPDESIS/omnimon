@@ -270,6 +270,23 @@ describe("Plugins", () => {
     });
   });
 
+  it("usa floor en los bordes: 90s -> 1m y 90min -> 1h, no 2m/2h (#166)", async () => {
+    const now = Date.now();
+    mockListPlugins.mockResolvedValueOnce([
+      makePlugin({ id: "ninety-seconds", name: "NinetySeconds", last_run_ms: now - 90_000 }),
+      makePlugin({ id: "ninety-minutes", name: "NinetyMinutes", last_run_ms: now - 5_400_000 }),
+    ]);
+
+    render(Plugins, { props: { onclose: vi.fn() } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Last run: 1m ago/)).toBeInTheDocument();
+      expect(screen.getByText(/Last run: 1h ago/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Last run: 2m ago/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Last run: 2h ago/)).not.toBeInTheDocument();
+  });
+
   it("muestra tiempo relativo en segundos, minutos y horas", async () => {
     const now = Date.now();
     mockListPlugins.mockResolvedValueOnce([

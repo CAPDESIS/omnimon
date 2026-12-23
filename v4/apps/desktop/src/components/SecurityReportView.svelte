@@ -4,6 +4,7 @@
   import { processes } from "../stores/processes";
   import { slide } from "svelte/transition";
   import { t } from "../lib/i18n";
+  import { formatClock } from "../lib/formatting";
   import { renderMarkdown } from "../lib/markdown";
   import type { NistFinding, NistSeverity } from "../lib/types";
   import { focusFirstFocusable, trapFocus } from "../lib/focusTrap";
@@ -163,15 +164,15 @@
     }
 
     quickScanResults = { suspicious, networkIssues, highMem, highCpu };
-    quickScanAt = new Date().toLocaleTimeString();
-    generatedAt = new Date().toLocaleTimeString();
+    quickScanAt = formatClock(new Date());
+    generatedAt = formatClock(new Date());
     quickScanning = false;
   }
 
   $effect(() => {
     findings;
     if (!generatedAt) {
-      generatedAt = new Date().toLocaleTimeString();
+      generatedAt = formatClock(new Date());
     }
   });
 

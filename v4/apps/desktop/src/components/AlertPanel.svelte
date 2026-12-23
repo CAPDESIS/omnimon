@@ -14,6 +14,7 @@
   import { slide, fade } from "svelte/transition";
 
   import { t } from "../lib/i18n";
+  import { formatClock } from "../lib/formatting";
   import { formatLocalizedLabel, formatNetworkAlertMessage } from "../lib/localizedUi";
   import Button from "./Button.svelte";
   import IconButton from "./IconButton.svelte";
@@ -29,7 +30,7 @@
   );
 
   function formatTime(ts: number): string {
-    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    return formatClock(new Date(ts), { seconds: true });
   }
 
   function togglePanel() {

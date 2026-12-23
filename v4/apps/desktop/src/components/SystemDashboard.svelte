@@ -28,7 +28,7 @@
     return count;
   });
 
-  import { formatNetworkRate } from "../lib/formatting";
+  import { formatNetworkRate, formatPercent } from "../lib/formatting";
   const formatRate = formatNetworkRate;
 
   function colorVarForPct(pct: number): string {
@@ -54,7 +54,7 @@
     <button class="metric-card metric-button" onclick={() => handleOpenMetric("cpu")}>
       <div class="metric-header">
         <span class="metric-label">{t("status.cpu")}</span>
-        <span class="metric-value" style="color: {colorForPct(cpuPct)}">{cpuPct.toFixed(1)}%</span>
+        <span class="metric-value" style="color: {colorForPct(cpuPct)}">{formatPercent(cpuPct)}</span>
       </div>
       {#if showSparklines}
         <div class="spark" class:spark-expanded={layout === "expanded"}>
@@ -69,7 +69,7 @@
       <div class="metric-header">
         <span class="metric-label">{t("status.ram")}</span>
         <span class="metric-value" style="color: {colorForPct($stats.ram_used_pct)}">
-          {$stats.ram_used_pct}% <span class="metric-sub">/ {$stats.ram_total_gb.toFixed(0)} GB</span>
+          {formatPercent($stats.ram_used_pct)} <span class="metric-sub">/ {$stats.ram_total_gb.toFixed(0)} GB</span>
         </span>
       </div>
       {#if showSparklines}

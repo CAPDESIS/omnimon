@@ -7,6 +7,7 @@
   import { networkConnections, networkTelemetryStatus } from "../stores/security";
   import { metricsHistory } from "../stores/metricsHistory";
   import { theme } from "../stores/preferences";
+  import { formatBytes, formatRate, compareStringsNumeric } from "../lib/formatting";
   import { fade } from "svelte/transition";
   import type { MetricsSnapshot } from "../stores/metricsHistory";
   import type { NetworkConnection } from "../lib/types";
@@ -508,7 +509,8 @@
         case "bytes": va = totalConnBytes(a); vb = totalConnBytes(b); break;
       }
       if (typeof va === "string" && typeof vb === "string") {
-        return tableSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+        // Numeric collator: 10.0.0.2 sorts before 10.0.0.10 (#166).
+        return tableSortAsc ? compareStringsNumeric(va, vb) : compareStringsNumeric(vb, va);
       }
       return tableSortAsc ? Number(va) - Number(vb) : Number(vb) - Number(va);
     });
@@ -650,12 +652,6 @@
         tx_kb_per_sec: Number((entry.netTx / BYTES_PER_KB).toFixed(2)),
       })),
     });
-  }
-
-  function formatRate(bytesPerSec: number): string {
-    if (bytesPerSec >= BYTES_PER_MB) return `${(bytesPerSec / BYTES_PER_MB).toFixed(2)} MB/s`;
-    if (bytesPerSec >= BYTES_PER_KB) return `${(bytesPerSec / BYTES_PER_KB).toFixed(1)} KB/s`;
-    return `${bytesPerSec.toFixed(0)} B/s`;
   }
 
   function totalConnBytes(conn: NetworkConnection): number {
@@ -840,13 +836,13 @@
                         <td class="col-port mono">{conn.remote_port}</td>
                         <td class="col-direction mono">{formatDirectionLabel(conn.direction)}</td>
                         <td class="col-proto mono">{conn.protocol.toUpperCase()}</td>
-                        <td class="col-bytes mono">{formatRate(totalConnBytes(conn))}</td>
+                        <td class="col-bytes mono">{formatBytes(totalConnBytes(conn))}</td>
                         <td class="col-state mono">{formatConnectionState(conn.state)}</td>
                       </tr>
                     {/each}
                   </tbody>
                 </table>
-                {#if sortedConnections.length > 50}
+                {#if visibleConnections.length < sortedConnections.length}
                   <div class="table-overflow">{t("network.showingCount", { visible: String(visibleConnections.length), total: String(sortedConnections.length) })}</div>
                 {/if}
                 {/if}

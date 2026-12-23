@@ -48,19 +48,53 @@ describe("metricsHistory", () => {
   });
 
   it("accumulates multiple snapshots", () => {
-    pushMetrics(makeStats({ ram_used_pct: 40 }), 10);
-    pushMetrics(makeStats({ ram_used_pct: 50 }), 20);
-    pushMetrics(makeStats({ ram_used_pct: 60 }), 30);
-    expect(get(metricsHistory)).toHaveLength(3);
+    vi.useFakeTimers();
+    try {
+      pushMetrics(makeStats({ ram_used_pct: 40 }), 10);
+      vi.advanceTimersByTime(1000);
+      pushMetrics(makeStats({ ram_used_pct: 50 }), 20);
+      vi.advanceTimersByTime(1000);
+      pushMetrics(makeStats({ ram_used_pct: 60 }), 30);
+      expect(get(metricsHistory)).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dedupes snapshots within the same second by replacing the latest sample (#166)", () => {
+    vi.useFakeTimers();
+    try {
+      pushMetrics(makeStats({ ram_used_pct: 40 }), 10);
+      vi.advanceTimersByTime(100);
+      pushMetrics(makeStats({ ram_used_pct: 50 }), 20);
+      const h = get(metricsHistory);
+      expect(h).toHaveLength(1);
+      expect(h[0].cpuAvg).toBe(20);
+      expect(h[0].ramPct).toBe(50);
+      expect(get(cpuSeries)).toHaveLength(1);
+      expect(get(cpuSeries)[0].value).toBe(20);
+
+      vi.advanceTimersByTime(1000);
+      pushMetrics(makeStats({ ram_used_pct: 60 }), 30);
+      expect(get(metricsHistory)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("caps history at 300 entries", () => {
-    for (let i = 0; i < 310; i++) {
-      pushMetrics(makeStats(), i);
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 310; i++) {
+        pushMetrics(makeStats(), i);
+        vi.advanceTimersByTime(1000);
+      }
+      expect(get(metricsHistory)).toHaveLength(300);
+      // Earliest entries should have been pruned
+      expect(get(metricsHistory)[0].cpuAvg).toBe(10);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(get(metricsHistory)).toHaveLength(300);
-    // Earliest entries should have been pruned
-    expect(get(metricsHistory)[0].cpuAvg).toBe(10);
   });
 
   it("derived series extract correct values", () => {

@@ -84,7 +84,7 @@ describe("network label formatters", () => {
     expect(formatProtocolLabel("tcp")).toBe("TCP");
     expect(formatProtocolLabel("UDP")).toBe(t("networkConnections.protocols.udp"));
     expect(formatProtocolLabel("sctp")).toBe("sctp");
-    expect(formatDirectionLabel("Inbound")).toBe("Inbound (KB/s)");
+    expect(formatDirectionLabel("Inbound")).toBe("Inbound");
     expect(formatDirectionLabel("sideways")).toBe("sideways");
   });
 
