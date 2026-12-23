@@ -50,10 +50,6 @@
       <span class="value">{formatBytes(totalBytes)}</span>
     </div>
     <div class="info-row">
-      <span class="label">{t("networkDetail.geoRegion")}</span>
-      <span class="value">{t("networkDetail.unknownRegion")}</span>
-    </div>
-    <div class="info-row">
       <span class="label">{t("networkDetail.duration")}</span>
       <span class="value">{t("networkDetail.active")}</span>
     </div>
@@ -61,7 +57,7 @@
 
   <div class="detail-actions">
     <Button variant="primary" size="sm" onclick={() => onAskAi(nodeId)}>{t("networkDetail.titleAskAi")}</Button>
-    <Button variant="danger" size="sm" onclick={() => alert(t("networkDetail.blockPlaceholder"))}>{t("networkDetail.block")}</Button>
+    <Button variant="danger" size="sm" disabled title={t("networkDetail.blockPlaceholder")}>{t("networkDetail.block")}</Button>
   </div>
 </div>
 
