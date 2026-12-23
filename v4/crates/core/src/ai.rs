@@ -1704,6 +1704,19 @@ fn is_locale_tag(tag: &str) -> bool {
     }
 }
 
+/// `&s[..max]` sin partir un carácter UTF-8: si `max` cae en mitad de un
+/// carácter multibyte, retrocede hasta el límite anterior (#303).
+fn truncate_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Send a chat message to the AI and optionally execute tool calls.
 pub async fn chat_with_tools(
     provider: AiProvider,
@@ -1753,10 +1766,7 @@ pub async fn chat_with_tools(
         eprintln!("[ai-chat] anthropic response status={}", status.as_u16());
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
-            eprintln!(
-                "[ai-chat] ERROR body: {}",
-                &body_text[..body_text.len().min(500)]
-            );
+            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1798,10 +1808,7 @@ pub async fn chat_with_tools(
         );
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
-            eprintln!(
-                "[ai-chat] ERROR body: {}",
-                &body_text[..body_text.len().min(500)]
-            );
+            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -2423,6 +2430,38 @@ mod tests {
     /// `OMNIMON_*_API_URL` env vars and the shared `AI_CACHE`) so the
     /// suite passes under `cargo test`'s default parallel execution.
     static AI_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    // --- truncate_bytes: nunca parte un carácter UTF-8 (#303) ---
+
+    #[test]
+    fn truncate_bytes_never_splits_multibyte_at_limit() {
+        // 499 ASCII + 'á' (2 bytes): el byte 500 cae en mitad del carácter.
+        let mut body = "a".repeat(499);
+        body.push('\u{e1}');
+        body.push_str(&"b".repeat(100));
+        let out = truncate_bytes(&body, 500);
+        assert_eq!(out.len(), 499);
+        assert!(out.chars().all(|c| c == 'a'));
+    }
+
+    #[test]
+    fn truncate_bytes_backs_over_four_byte_char() {
+        // 498 ASCII + '🔥' (4 bytes): límite 500 dentro del emoji.
+        let mut body = "a".repeat(498);
+        body.push('\u{1F525}');
+        body.push_str(&"b".repeat(100));
+        let out = truncate_bytes(&body, 500);
+        assert_eq!(out.len(), 498);
+    }
+
+    #[test]
+    fn truncate_bytes_keeps_short_and_exact_ascii() {
+        assert_eq!(truncate_bytes("abc", 500), "abc");
+        let exact = "a".repeat(500);
+        assert_eq!(truncate_bytes(&exact, 500), exact);
+        let over = "a".repeat(501);
+        assert_eq!(truncate_bytes(&over, 500).len(), 500);
+    }
 
     // --- Env URL override validation (#341) ---
 
