@@ -13,6 +13,9 @@ import type {
   PluginDescriptor,
   PluginMetric,
   ToolResult,
+  AutomationRule,
+  ZombieCandidate,
+  ZombieKillerConfig,
 } from "./types";
 
 async function loggedInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -573,4 +576,85 @@ export async function ipcSetPluginEnabled(pluginId: string, enabled: boolean): P
 
 export async function ipcRemovePlugin(pluginId: string): Promise<void> {
   await loggedInvoke("remove_plugin", { pluginId });
+}
+
+/** Loads automation rules from the Rust automations store. */
+export async function ipcGetAutomationRules(): Promise<AutomationRule[]> {
+  const data: unknown = await loggedInvoke("get_automation_rules");
+  if (!Array.isArray(data)) {
+    throw new IPCValidationError("get_automation_rules", data, "Expected array of automation rules");
+  }
+  return data as AutomationRule[];
+}
+
+export async function ipcAddAutomationRule(rule: AutomationRule): Promise<void> {
+  await loggedInvoke("add_automation_rule", { rule });
+}
+
+export async function ipcRemoveAutomationRule(id: string): Promise<void> {
+  await loggedInvoke("remove_automation_rule", { id });
+}
+
+export async function ipcGetZombieKillerConfig(): Promise<ZombieKillerConfig> {
+  const data: unknown = await loggedInvoke("get_zombie_killer_config");
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new IPCValidationError("get_zombie_killer_config", data, "Expected zombie killer config object");
+  }
+  return data as ZombieKillerConfig;
+}
+
+export async function ipcSetZombieKillerConfig(config: ZombieKillerConfig): Promise<void> {
+  await loggedInvoke("set_zombie_killer_config", { config });
+}
+
+export async function ipcListZombieCandidates(): Promise<ZombieCandidate[]> {
+  const data: unknown = await loggedInvoke("list_zombie_candidates");
+  if (!Array.isArray(data)) {
+    throw new IPCValidationError("list_zombie_candidates", data, "Expected array of zombie candidates");
+  }
+  return data as ZombieCandidate[];
+}
+
+export async function ipcKillZombie(pid: number, startTime: number): Promise<void> {
+  await loggedInvoke("kill_zombie", { pid, startTime });
+}
+
+export async function ipcKillAllZombies(
+  targets: KillTarget[],
+): Promise<Array<{ pid: number; killed?: boolean }> | null> {
+  const data: unknown = await loggedInvoke("kill_all_zombies", { targets });
+  return data as Array<{ pid: number; killed?: boolean }> | null;
+}
+
+/** Result of a cloud sync upload (backend `sync_cloud` command). */
+export type CloudSyncResult = { uploaded_bytes: number; sha256: string };
+
+export async function ipcHasCloudKey(): Promise<boolean> {
+  const result: unknown = await loggedInvoke("has_cloud_key");
+  assertBoolean("has_cloud_key result", result);
+  return result;
+}
+
+export async function ipcSaveCloudKey(key: string): Promise<void> {
+  await loggedInvoke("save_cloud_key", { key });
+}
+
+export async function ipcSyncCloud(): Promise<CloudSyncResult> {
+  const data: unknown = await loggedInvoke("sync_cloud");
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new IPCValidationError("sync_cloud", data, "Expected cloud sync result object");
+  }
+  return data as CloudSyncResult;
+}
+
+export async function ipcGetAiDailyUsage(): Promise<[number, number]> {
+  const data: unknown = await loggedInvoke("get_ai_daily_usage");
+  if (
+    !Array.isArray(data) ||
+    data.length < 2 ||
+    !data.every((v) => typeof v === "number" && Number.isFinite(v))
+  ) {
+    throw new IPCValidationError("get_ai_daily_usage", data, "Expected [used, limit] numbers");
+  }
+  return [data[0] as number, data[1] as number];
 }

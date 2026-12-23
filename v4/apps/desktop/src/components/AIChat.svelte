@@ -9,8 +9,7 @@
 
   import { slide } from "svelte/transition";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { invoke } from "@tauri-apps/api/core";
-  import { ipcAiChat, ipcGetBrowserTabs, ipcCloseBrowserTab, ipcKillProcess, ipcKillProcesses } from "../lib/ipc";
+  import { ipcAddAutomationRule, ipcAiChat, ipcGetBrowserTabs, ipcCloseBrowserTab, ipcKillProcess, ipcKillProcesses, ipcRemoveAutomationRule } from "../lib/ipc";
   import { aiProviderConfig, aiCacheTtlMinutes, userMode } from "../stores/preferences";
   import { processes } from "../stores/processes";
   import { inspectProcessRequest, askAiRequest } from "../stores/uiActions";
@@ -22,7 +21,7 @@
   import { linkifyPids } from "../lib/pidLinkify";
   import { scrollToBottom as scrollContainerToBottom, resizeInput as resizeTextarea } from "../lib/chatUtils";
   import type { ChatMessage } from "../lib/chatUtils";
-  import type { ToolResult } from "../lib/types";
+  import type { AutomationRule, ToolResult } from "../lib/types";
   import { AI_PRESETS, AI_PRESET_CATEGORY_LABELS } from "../lib/aiPresets";
   import InfoPopover from "./InfoPopover.svelte";
   import Button from "./Button.svelte";
@@ -650,7 +649,7 @@
         result.success = false;
       } else {
         try {
-          await invoke("add_automation_rule", { rule });
+          await ipcAddAutomationRule(rule as AutomationRule);
           result.details = t("aiChat.addRuleOk", { pattern: rule.process_pattern });
           result.success = true;
         } catch (e) {
@@ -665,7 +664,7 @@
         result.success = false;
       } else {
         try {
-          await invoke("remove_automation_rule", { id });
+          await ipcRemoveAutomationRule(id);
           result.details = t("aiChat.removeRuleOk");
           result.success = true;
         } catch (e) {

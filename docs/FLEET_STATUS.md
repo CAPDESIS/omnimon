@@ -30,6 +30,8 @@ Still open, and not closed by this note: the real CrabNebula endpoint is owner-u
 
 The 2026-10-30 release re-check below remains valid for the published tag. Everything under the historical headings is a snapshot. A line is current only when this banner, or the line itself, says so.
 
+**Current release (re-checked 2026-12-23):** `v6.8.2` is Latest (published 2026-11-30; `gh release list --repo CAPDESIS/omnimon`). The snapshot below is from 2026-11-05 and is kept for history.
+
 **Release, re-checked 2026-10-30:** `v6.8.0` is published and marked Latest
 (`gh release list --repo CAPDESIS/omnimon`: "OmniMon v6.8.0 Latest v6.8.0
 2026-10-26T02:25:33Z"; tag commit `3b859b8`, 2026-10-25). It carries 12 assets,

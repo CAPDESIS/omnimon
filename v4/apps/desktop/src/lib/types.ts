@@ -385,6 +385,40 @@ export const AI_PROVIDERS: AiProviderDef[] = [
   },
 ];
 
+
+export interface AutomationRule {
+  id: string;
+  process_pattern: string;
+  metric: string;
+  threshold: number;
+  duration_secs: number;
+  action: string;
+}
+
+export type ZombieReason = "cpu_sustained" | "ram_sustained" | "cpu_and_ram_sustained";
+
+export interface ZombieCandidate {
+  pid: number;
+  name: string;
+  execName: string;
+  exePath: string | null;
+  cpuPct: number;
+  memoryBytes: number;
+  ageSecs: number;
+  reason: ZombieReason;
+  startTime: number;
+}
+
+export interface ZombieKillerConfig {
+  enabled: boolean;
+  cpuThresholdPct: number;
+  ramThresholdBytes: number;
+  minUptimeSecs: number;
+  sustainedSecs: number;
+  autoKill: boolean;
+  neverKill: string[];
+}
+
 export function providerRequiresApiKey(id: string): boolean {
   return AI_PROVIDERS.find((p) => p.id === id)?.requiresApiKey ?? true;
 }

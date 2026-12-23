@@ -18,7 +18,7 @@ See [v4/INSTALACION_PREREQUISITOS.md](v4/INSTALACION_PREREQUISITOS.md) for detai
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/chochy2001/omnimon.git
+   git clone https://github.com/CAPDESIS/omnimon.git
    cd omnimon
    ```
 
@@ -145,7 +145,7 @@ Guía detallada: [v4/INSTALACION_PREREQUISITOS.md](v4/INSTALACION_PREREQUISITOS.
 
 1. **Clonar el repositorio:**
    ```bash
-   git clone https://github.com/chochy2001/omnimon.git
+   git clone https://github.com/CAPDESIS/omnimon.git
    cd omnimon
    ```
 

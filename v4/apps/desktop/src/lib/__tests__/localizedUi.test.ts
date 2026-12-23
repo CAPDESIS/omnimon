@@ -108,6 +108,12 @@ describe("localizeBackendError", () => {
     expect(localizeBackendError("tool_process_explanation_unavailable")).toBe(
       "Process explanation unavailable.",
     );
+    expect(localizeBackendError("tool_process_missing_start_time:4242")).toBe(
+      "Process 4242 has no recorded start time, so it cannot be analyzed.",
+    );
+    expect(localizeBackendError("no cloud key configured")).toBe(
+      "No API key found. Open Settings to save one.",
+    );
   });
 
   it("trims and passes unknown messages through untouched", () => {

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Settings } from "lucide-svelte";
+  import { isTauri } from "@tauri-apps/api/core";
   import { t, modKey } from "../lib/i18n";
+  import { openExternalUrl } from "../lib/externalLinks";
   import AlertPanel from "./AlertPanel.svelte";
   import Button from "./Button.svelte";
   import InfoPopover from "./InfoPopover.svelte";
@@ -61,6 +63,9 @@
     onincreasefont,
   }: Props = $props();
 
+  const SPONSOR_URL = "https://github.com/sponsors/chochy2001";
+  const isDesktop = isTauri();
+
   function profileLabel(id: string): string {
     return t(`toolbar.${id === "battery" ? "batterySaver" : id}`);
   }
@@ -93,9 +98,14 @@
     <Button
       class="btn-sponsor"
       variant="ghost"
-      href="https://github.com/sponsors/chochy2001"
-      target="_blank"
-      rel="noopener noreferrer"
+      href={isDesktop ? undefined : SPONSOR_URL}
+      target={isDesktop ? undefined : "_blank"}
+      rel={isDesktop ? undefined : "noopener noreferrer"}
+      onclick={isDesktop
+        ? () => {
+            void openExternalUrl(SPONSOR_URL);
+          }
+        : undefined}
       title={t("settings.sponsorTitle")}
     >
       <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">

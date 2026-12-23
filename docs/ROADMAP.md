@@ -3,7 +3,7 @@
 This document outlines the strategic roadmap and pending technical debt for future releases of OmniMon. While the v4.0.0 core is stable and production-ready, these enhancements will further elevate the enterprise capabilities of the application.
 
 ## 1. Graphical Interface (GUI) for CrabNebula Cloud
-*   **Context:** Cloud authentication and security report syncing (`omnimon cloud sync`) are currently CLI-exclusive.
+*   **Context:** Cloud authentication and security report syncing (`omnimon cloud sync`) were CLI-exclusive when this item was written; see Status below.
 *   **Task:** Implement a new panel in the Desktop application's Settings view (Svelte/Tauri).
 *   **Requirements:**
     *   An input field to securely paste the `CN_API_KEY`.

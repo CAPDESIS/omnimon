@@ -20,6 +20,18 @@ import {
   ipcInstallPlugin,
   ipcSetPluginEnabled,
   ipcRemovePlugin,
+  ipcGetAutomationRules,
+  ipcAddAutomationRule,
+  ipcRemoveAutomationRule,
+  ipcGetZombieKillerConfig,
+  ipcSetZombieKillerConfig,
+  ipcListZombieCandidates,
+  ipcKillZombie,
+  ipcKillAllZombies,
+  ipcHasCloudKey,
+  ipcSaveCloudKey,
+  ipcSyncCloud,
+  ipcGetAiDailyUsage,
   IPCValidationError,
 } from "../ipc";
 
@@ -633,6 +645,103 @@ describe("other IPC helpers", () => {
 
     mockInvoke.mockResolvedValue(undefined);
     await expect(ipcRemovePlugin("plugin-1")).resolves.toBeUndefined();
+  });
+
+  it("wraps automation and zombie-killer commands (#156)", async () => {
+    const rule = {
+      id: "r1",
+      process_pattern: "chrome",
+      metric: "ram",
+      threshold: 1024,
+      duration_secs: 60,
+      action: "alert",
+    };
+    mockInvoke.mockResolvedValue([rule]);
+    await expect(ipcGetAutomationRules()).resolves.toEqual([rule]);
+    expect(mockInvoke).toHaveBeenLastCalledWith("get_automation_rules");
+
+    mockInvoke.mockResolvedValue(undefined);
+    await expect(ipcAddAutomationRule(rule)).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("add_automation_rule", { rule });
+    await expect(ipcRemoveAutomationRule("r1")).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("remove_automation_rule", { id: "r1" });
+
+    const config = {
+      enabled: true,
+      cpuThresholdPct: 50,
+      ramThresholdBytes: 1_048_576,
+      minUptimeSecs: 604_800,
+      sustainedSecs: 3600,
+      autoKill: false,
+      neverKill: [],
+    };
+    mockInvoke.mockResolvedValue(config);
+    await expect(ipcGetZombieKillerConfig()).resolves.toEqual(config);
+    mockInvoke.mockResolvedValue(undefined);
+    await expect(ipcSetZombieKillerConfig(config)).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("set_zombie_killer_config", { config });
+
+    const candidate = {
+      pid: 4242,
+      name: "zombie",
+      execName: "zombie",
+      exePath: null,
+      cpuPct: 99,
+      memoryBytes: 1024,
+      ageSecs: 90000,
+      reason: "cpu_sustained",
+      startTime: 123,
+    };
+    mockInvoke.mockResolvedValue([candidate]);
+    await expect(ipcListZombieCandidates()).resolves.toEqual([candidate]);
+
+    mockInvoke.mockResolvedValue(undefined);
+    await expect(ipcKillZombie(4242, 123)).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("kill_zombie", { pid: 4242, startTime: 123 });
+
+    mockInvoke.mockResolvedValue([{ pid: 4242, killed: true }]);
+    await expect(ipcKillAllZombies([{ pid: 4242, startTime: 123 }])).resolves.toEqual([
+      { pid: 4242, killed: true },
+    ]);
+    expect(mockInvoke).toHaveBeenLastCalledWith("kill_all_zombies", {
+      targets: [{ pid: 4242, startTime: 123 }],
+    });
+    mockInvoke.mockResolvedValue(null);
+    await expect(ipcKillAllZombies([])).resolves.toBeNull();
+  });
+
+  it("rejects malformed automation/zombie list payloads (#156)", async () => {
+    mockInvoke.mockResolvedValue({ nope: true });
+    await expect(ipcGetAutomationRules()).rejects.toThrow(IPCValidationError);
+    mockInvoke.mockResolvedValue("nope");
+    await expect(ipcListZombieCandidates()).rejects.toThrow(IPCValidationError);
+    mockInvoke.mockResolvedValue(42);
+    await expect(ipcGetZombieKillerConfig()).rejects.toThrow(IPCValidationError);
+  });
+
+  it("wraps cloud and daily-usage commands (#156)", async () => {
+    mockInvoke.mockResolvedValue(true);
+    await expect(ipcHasCloudKey()).resolves.toBe(true);
+    expect(mockInvoke).toHaveBeenLastCalledWith("has_cloud_key");
+
+    mockInvoke.mockResolvedValue(undefined);
+    await expect(ipcSaveCloudKey("cn_live_test")).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("save_cloud_key", { key: "cn_live_test" });
+
+    mockInvoke.mockResolvedValue({ uploaded_bytes: 42, sha256: "abc" });
+    await expect(ipcSyncCloud()).resolves.toEqual({ uploaded_bytes: 42, sha256: "abc" });
+    expect(mockInvoke).toHaveBeenLastCalledWith("sync_cloud");
+
+    mockInvoke.mockResolvedValue([3, 200]);
+    await expect(ipcGetAiDailyUsage()).resolves.toEqual([3, 200]);
+    expect(mockInvoke).toHaveBeenLastCalledWith("get_ai_daily_usage");
+
+    mockInvoke.mockResolvedValue("nope");
+    await expect(ipcHasCloudKey()).rejects.toThrow(IPCValidationError);
+    mockInvoke.mockResolvedValue([1]);
+    await expect(ipcGetAiDailyUsage()).rejects.toThrow(IPCValidationError);
+    mockInvoke.mockResolvedValue(null);
+    await expect(ipcSyncCloud()).rejects.toThrow(IPCValidationError);
   });
 
   it("rejects malformed plugin descriptors", async () => {

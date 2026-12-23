@@ -167,7 +167,13 @@
         <p>{t("helpCenter.licensesBody")}</p>
         <div class="license-list">
           <div class="license-item">
-            <a class="license-name" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">{t("helpCenter.licenseTv")}</a>
+            <a
+              class="license-name"
+              href={isDesktop ? undefined : "https://www.tradingview.com/"}
+              target={isDesktop ? undefined : "_blank"}
+              rel={isDesktop ? undefined : "noopener noreferrer"}
+              onclick={isDesktop ? () => openExternalLink("https://www.tradingview.com/") : undefined}
+            >{t("helpCenter.licenseTv")}</a>
             <span class="license-desc">{t("helpCenter.licenseTvDesc")}</span>
           </div>
           <div class="license-item">
