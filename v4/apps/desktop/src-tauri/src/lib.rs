@@ -59,6 +59,20 @@ fn read_ui_locale(app: &AppHandle) -> UiLocale {
     detect_system_locale()
 }
 
+/// Consent gate for cloud sync (#241): only an explicit JSON `true` in the
+/// `cloudSyncEnabled` preference enables uploads. Absent, false, or any
+/// other type fails closed.
+fn cloud_sync_enabled_from(value: Option<&serde_json::Value>) -> bool {
+    matches!(value, Some(v) if v.as_bool() == Some(true))
+}
+
+fn read_cloud_sync_enabled(app: &AppHandle) -> bool {
+    if let Ok(store) = app.store("preferences.json") {
+        return cloud_sync_enabled_from(store.get("cloudSyncEnabled").as_ref());
+    }
+    false
+}
+
 fn tr(locale: UiLocale, key: &str) -> &'static str {
     match (locale, key) {
         (UiLocale::Es, "about.more_info") => "Más información",
@@ -945,7 +959,13 @@ fn has_cloud_key() -> Result<bool, String> {
 /// Without a stored key, returns the clean `no cloud key configured` error.
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-async fn sync_cloud() -> Result<macmon_core::cloud::CloudSyncResult, String> {
+async fn sync_cloud(app: tauri::AppHandle) -> Result<macmon_core::cloud::CloudSyncResult, String> {
+    // Consent gate (#241): cloud sync is opt-in. Without the explicit
+    // `cloudSyncEnabled` preference (default off) no snapshot is built
+    // and no network call is made.
+    if !read_cloud_sync_enabled(&app) {
+        return Err("cloud sync is disabled (enable it in Cloud settings)".to_string());
+    }
     macmon_core::rate_limit::check_rate_limit(
         "sync_cloud",
         &macmon_core::rate_limit::profiles::CONFIG,
@@ -1599,6 +1619,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloud_sync_enabled_only_explicit_true() {
+        assert!(super::cloud_sync_enabled_from(Some(&serde_json::json!(
+            true
+        ))));
+        assert!(!super::cloud_sync_enabled_from(Some(&serde_json::json!(
+            false
+        ))));
+        assert!(!super::cloud_sync_enabled_from(Some(&serde_json::json!(
+            "true"
+        ))));
+        assert!(!super::cloud_sync_enabled_from(Some(&serde_json::json!(1))));
+        assert!(!super::cloud_sync_enabled_from(None));
+    }
+
     #[test]
     fn system_stats_reports_real_total_processes_not_truncated_list() {
         let snapshot = macmon_core::telemetry::TelemetrySnapshot {

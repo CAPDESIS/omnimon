@@ -219,6 +219,13 @@ export const favoriteProcesses = writable<string[]>([]);
 export const notificationLevel = writable<"off" | "critical" | "all">("all");
 
 /**
+ * Explicit opt-in for CrabNebula cloud sync (#241). Defaults to false
+ * (fail-closed): the Rust `sync_cloud` handler re-reads this preference
+ * from the store and refuses to upload while it is not exactly `true`.
+ */
+export const cloudSyncEnabled = writable<boolean>(false);
+
+/**
  * Redact process names, exe paths, tab titles, URLs, and external IPs in
  * the prompt that is sent to remote LLM providers. When enabled, the LLM
  * still sees structural data (counts, bytes, ports, process shapes) but
@@ -655,6 +662,9 @@ export async function loadPreferences(): Promise<void> {
     const savedNotificationLevel = await store.get("notificationLevel");
     if (savedNotificationLevel === "off" || savedNotificationLevel === "critical" || savedNotificationLevel === "all") notificationLevel.set(savedNotificationLevel);
 
+    const savedCloudSyncEnabled = await store.get("cloudSyncEnabled");
+    if (typeof savedCloudSyncEnabled === "boolean") cloudSyncEnabled.set(savedCloudSyncEnabled);
+
   } catch (err) {
     console.warn("[PREFERENCES] Failed to read some preferences, falling back to defaults:", err);
   }
@@ -717,6 +727,7 @@ export async function savePreferences(): Promise<void> {
     await store.set("refreshInterval", get(refreshInterval));
     await store.set("favoriteProcesses", get(favoriteProcesses));
     await store.set("notificationLevel", get(notificationLevel));
+    await store.set("cloudSyncEnabled", get(cloudSyncEnabled));
 
     await store.save();
   } catch (err) {
@@ -766,6 +777,7 @@ export function initPreferenceSubscriptions(): () => void {
     refreshInterval.subscribe(() => debouncedSave()),
     favoriteProcesses.subscribe(() => debouncedSave()),
     notificationLevel.subscribe(() => debouncedSave()),
+    cloudSyncEnabled.subscribe(() => debouncedSave()),
 
     customTheme.subscribe((ct) => {
       setCustomThemeOverrides(ct);

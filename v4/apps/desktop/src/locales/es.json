@@ -926,7 +926,9 @@
     "syncing": "Sincronizando...",
     "syncSuccess": "Sincronización completada ({bytes} bytes subidos).",
     "saved": "¡Clave guardada correctamente!",
-    "error": "Error: {error}"
+    "error": "Error: {error}",
+    "consent": "Permitir sincronización en la nube (desactivado por defecto)",
+    "fields": "Al sincronizar, OmniMon sube una captura de telemetría a CrabNebula: versión de la app, totales de CPU/memoria/swap, tasas de red, conteo total de procesos y, para hasta 50 procesos: PID, nombre, bytes de memoria, % de CPU, tasas de red y si es un proceso del sistema. Nunca se envían rutas de procesos ni iconos. El payload se cifra con una clave derivada de tu clave API —la misma que viaja como Bearer—, así que CrabNebula puede descifrarlo: el cifrado protege los datos en tránsito, no frente al servidor."
   },
   "themeSelector": {
     "selectTheme": "Seleccionar tema",
