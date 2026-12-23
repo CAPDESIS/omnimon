@@ -349,6 +349,7 @@ fn run_tick(
     });
 
     let locale = read_ui_locale(app);
+    let notification_level = crate::read_notification_level(app);
     let mut notifications_sent = 0usize;
     for z in &confirmed {
         let key: ProcessKey = (z.pid, z.start_time);
@@ -365,7 +366,9 @@ fn run_tick(
             }
         }
 
-        if notifications_sent < MAX_NOTIFICATIONS_PER_TICK {
+        if notifications_sent < MAX_NOTIFICATIONS_PER_TICK
+            && crate::os_notification_allowed(notification_level, is_kill)
+        {
             if let Err(e) = app
                 .notification()
                 .builder()
