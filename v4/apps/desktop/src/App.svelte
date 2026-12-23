@@ -1050,22 +1050,24 @@
         <div class="settings-section-label">{t("settings.performance")}</div>
         <div class="settings-row">
           <label class="settings-label" for="idle-threshold">{t("settings.idleCpu")}</label>
-          <input
-            id="idle-threshold"
-            class="settings-input"
-            type="number"
-            step="0.1"
-            min={MIN_IDLE_THRESHOLD}
-            max={MAX_IDLE_THRESHOLD}
-            value={$idleThreshold}
-            oninput={(e: Event) => {
-              const v = parseFloat((e.target as HTMLInputElement).value);
-              if (!isNaN(v) && v >= MIN_IDLE_THRESHOLD && v <= MAX_IDLE_THRESHOLD) {
-                $idleThreshold = v;
-              }
-            }}
-          />
-          <span class="settings-hint">{t("settings.idleHint")}</span>
+          <div class="settings-field-stack">
+            <input
+              id="idle-threshold"
+              class="settings-input"
+              type="number"
+              step="0.1"
+              min={MIN_IDLE_THRESHOLD}
+              max={MAX_IDLE_THRESHOLD}
+              value={$idleThreshold}
+              oninput={(e: Event) => {
+                const v = parseFloat((e.target as HTMLInputElement).value);
+                if (!isNaN(v) && v >= MIN_IDLE_THRESHOLD && v <= MAX_IDLE_THRESHOLD) {
+                  $idleThreshold = v;
+                }
+              }}
+            />
+            <span class="settings-hint">{t("settings.idleHint")}</span>
+          </div>
         </div>
         <div class="settings-row">
           <label class="settings-label" for="poll-interval">{t("settings.pollInterval")}</label>
@@ -1105,22 +1107,24 @@
         </div>
         <div class="settings-row">
           <label class="settings-label" for="ai-cache-ttl">{t("settings.aiCacheTtl")}</label>
-          <input
-            id="ai-cache-ttl"
-            class="settings-input"
-            type="number"
-            min={MIN_AI_CACHE_TTL_MINUTES}
-            max={MAX_AI_CACHE_TTL_MINUTES}
-            step="1"
-            value={$aiCacheTtlMinutes}
-            oninput={(e: Event) => {
-              const v = parseInt((e.target as HTMLInputElement).value, 10);
-              if (!Number.isNaN(v) && v >= MIN_AI_CACHE_TTL_MINUTES && v <= MAX_AI_CACHE_TTL_MINUTES) {
-                $aiCacheTtlMinutes = v;
-              }
-            }}
-          />
-          <span class="settings-hint">{t("settings.aiCacheTtlHelp")}</span>
+          <div class="settings-field-stack">
+            <input
+              id="ai-cache-ttl"
+              class="settings-input"
+              type="number"
+              min={MIN_AI_CACHE_TTL_MINUTES}
+              max={MAX_AI_CACHE_TTL_MINUTES}
+              step="1"
+              value={$aiCacheTtlMinutes}
+              oninput={(e: Event) => {
+                const v = parseInt((e.target as HTMLInputElement).value, 10);
+                if (!Number.isNaN(v) && v >= MIN_AI_CACHE_TTL_MINUTES && v <= MAX_AI_CACHE_TTL_MINUTES) {
+                  $aiCacheTtlMinutes = v;
+                }
+              }}
+            />
+            <span class="settings-hint">{t("settings.aiCacheTtlHelp")}</span>
+          </div>
         </div>
         <div class="settings-row">
           <label class="settings-label" for="clear-ai-cache">{t("settings.aiCache")}</label>
@@ -1363,7 +1367,6 @@
     font-size: calc(var(--base-font-size) * 0.85);
     color: var(--text-secondary);
     margin-top: 4px;
-    margin-left: 152px;
   }
 
   .settings-footer {
