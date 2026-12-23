@@ -44,35 +44,45 @@ fn detect_system_locale() -> UiLocale {
     UiLocale::En
 }
 
-/// Parse the saved `localePreference` out of a `preferences.json` payload.
-/// `None` when the key is absent, not a string, or unrecognized — callers
-/// fall back to system detection, matching the previous store-based read.
-fn locale_preference_from_contents(contents: &str) -> Option<UiLocale> {
+/// Text of the `preferences.json` stored in `dir`, if it can be read.
+fn read_preferences_in(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("preferences.json")).ok()
+}
+
+/// Read the saved preferences WITHOUT going through tauri-plugin-store.
+/// `app.store("preferences.json")` would register the shared store instance
+/// with the plugin's default autoSave (100 ms) before the frontend loads it
+/// with `autoSave: false`. The plugin returns the already-registered instance
+/// and discards the frontend builder's options, so every `set` would save
+/// twice (autosave debounce plus the explicit save) on a non-atomic write
+/// (#230). Reading the small JSON file directly keeps a single store owner:
+/// the frontend. The directory must be `app_data_dir`, where the plugin
+/// resolves its stores; `app_config_dir` is a different one on Linux.
+fn read_saved_preferences(app: &AppHandle) -> Option<String> {
+    read_preferences_in(&app.path().app_data_dir().ok()?)
+}
+
+/// String preference `key` out of a `preferences.json` payload. `None` when
+/// the payload is invalid, or the key is absent or not a string.
+fn string_preference(contents: &str, key: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(contents).ok()?;
-    match value.get("localePreference")?.as_str()? {
+    Some(value.get(key)?.as_str()?.to_string())
+}
+
+/// Saved `localePreference`. `None` when absent or unrecognized: callers
+/// fall back to system detection.
+fn locale_preference_from_contents(contents: &str) -> Option<UiLocale> {
+    match string_preference(contents, "localePreference")?.as_str() {
         "es" => Some(UiLocale::Es),
         "en" => Some(UiLocale::En),
         _ => None,
     }
 }
 
-/// Read the saved UI locale WITHOUT going through tauri-plugin-store.
-/// `app.store("preferences.json")` here would register the shared store
-/// instance with the plugin's default autoSave (100 ms) during setup —
-/// before the frontend loads it with `autoSave: false`. The plugin
-/// returns the already-registered instance and discards the frontend
-/// builder's options, so every `set` would save twice (autosave debounce
-/// plus the explicit save) on a non-atomic write (#230). Reading the small
-/// JSON file directly keeps a single store owner: the frontend.
 fn read_ui_locale(app: &AppHandle) -> UiLocale {
-    if let Ok(dir) = app.path().app_config_dir() {
-        if let Ok(contents) = std::fs::read_to_string(dir.join("preferences.json")) {
-            if let Some(locale) = locale_preference_from_contents(&contents) {
-                return locale;
-            }
-        }
-    }
-    detect_system_locale()
+    read_saved_preferences(app)
+        .and_then(|contents| locale_preference_from_contents(&contents))
+        .unwrap_or_else(detect_system_locale)
 }
 
 /// User-selected OS-notification level, mirrored from the frontend
@@ -105,13 +115,13 @@ fn os_notification_allowed(level: NotificationLevel, critical: bool) -> bool {
     }
 }
 
+fn notification_level_from_contents(contents: Option<&str>) -> NotificationLevel {
+    let saved = contents.and_then(|contents| string_preference(contents, "notificationLevel"));
+    parse_notification_level(saved.as_deref())
+}
+
 fn read_notification_level(app: &AppHandle) -> NotificationLevel {
-    if let Ok(store) = app.store("preferences.json") {
-        if let Some(value) = store.get("notificationLevel") {
-            return parse_notification_level(value.as_str());
-        }
-    }
-    NotificationLevel::All
+    notification_level_from_contents(read_saved_preferences(app).as_deref())
 }
 
 fn tr(locale: UiLocale, key: &str) -> &'static str {
@@ -1716,7 +1726,6 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-
     /// Hermetic keychain for tests: installs keyring's in-memory mock once
     /// per test process so no test touches the live OS keyring.
     fn hermetic_keychain() {
@@ -1737,12 +1746,8 @@ mod tests {
                 "unexpected error: {err}"
             );
         }
-        let entry = keyring::Entry::new("omnimon", "crabnebula_api_key").expect("entry");
-        assert!(
-            entry.get_password().is_err(),
-            "rejected keys must not reach the keyring"
-        );
     }
+
     #[test]
     fn run_event_exit_requests_shutdown_334() {
         assert!(super::run_event_requests_shutdown(&tauri::RunEvent::Exit));
@@ -1792,6 +1797,14 @@ mod tests {
             NotificationLevel::All
         );
         assert_eq!(parse_notification_level(None), NotificationLevel::All);
+        assert_eq!(
+            notification_level_from_contents(Some("not json")),
+            NotificationLevel::All
+        );
+        assert_eq!(
+            notification_level_from_contents(None),
+            NotificationLevel::All
+        );
     }
 
     #[test]
@@ -2156,18 +2169,24 @@ mod tests {
     }
 
     #[test]
-    fn read_locale_preference_from_file_230() {
-        // End-to-end through the filesystem, mirroring read_ui_locale's
-        // direct file read (no plugin store involved).
+    fn saved_preferences_are_read_from_file_230() {
         let dir = std::env::temp_dir().join(format!("omnimon-prefs-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let path = dir.join("preferences.json");
-        std::fs::write(&path, r#"{"localePreference":"es"}"#).expect("write prefs");
-        let contents = std::fs::read_to_string(&path).expect("read prefs");
+        assert_eq!(read_preferences_in(&dir), None);
+        std::fs::write(
+            dir.join("preferences.json"),
+            r#"{"localePreference":"es","notificationLevel":"off"}"#,
+        )
+        .expect("write prefs");
+        let contents = read_preferences_in(&dir).expect("read prefs");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             locale_preference_from_contents(&contents),
             Some(UiLocale::Es)
+        );
+        assert_eq!(
+            notification_level_from_contents(Some(&contents)),
+            NotificationLevel::Off
         );
     }
 

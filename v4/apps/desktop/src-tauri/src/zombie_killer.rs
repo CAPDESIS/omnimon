@@ -11,6 +11,8 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
+use crate::{read_ui_locale, UiLocale};
+
 use macmon_core::zombie_killer::{self, ZombieCandidate, ZombieKillerConfig};
 
 const STORE_FILE: &str = "zombie_killer.json";
@@ -102,38 +104,6 @@ fn save_config(app: &AppHandle, config: &ZombieKillerConfig) {
         }
         Err(e) => eprintln!("[zombie_killer] store open failed on save: {e}"),
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UiLocale {
-    En,
-    Es,
-}
-
-fn detect_system_locale() -> UiLocale {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(v) = std::env::var(key) {
-            if v.to_ascii_lowercase().starts_with("es") {
-                return UiLocale::Es;
-            }
-        }
-    }
-    UiLocale::En
-}
-
-fn read_ui_locale(app: &AppHandle) -> UiLocale {
-    if let Ok(store) = app.store("preferences.json") {
-        if let Some(v) = store.get("localePreference") {
-            if let Some(s) = v.as_str() {
-                return match s {
-                    "es" => UiLocale::Es,
-                    "en" => UiLocale::En,
-                    _ => detect_system_locale(),
-                };
-            }
-        }
-    }
-    detect_system_locale()
 }
 
 fn notification_title(locale: UiLocale, killed: bool) -> &'static str {
@@ -377,8 +347,6 @@ fn run_tick(
         )
     });
 
-    let locale = read_ui_locale(app);
-    let notification_level = crate::read_notification_level(app);
     let mut notifications_sent = 0usize;
     for z in &confirmed {
         let key: ProcessKey = (z.pid, z.start_time);
@@ -396,8 +364,9 @@ fn run_tick(
         }
 
         if notifications_sent < MAX_NOTIFICATIONS_PER_TICK
-            && crate::os_notification_allowed(notification_level, is_kill)
+            && crate::os_notification_allowed(crate::read_notification_level(app), is_kill)
         {
+            let locale = read_ui_locale(app);
             if let Err(e) = app
                 .notification()
                 .builder()
@@ -509,14 +478,6 @@ mod tests {
         let a: ProcessKey = (100, 1_700_000_000);
         let b: ProcessKey = (100, 1_700_000_500);
         assert_ne!(a, b);
-    }
-
-    #[test]
-    fn detect_system_locale_is_valid() {
-        assert!(matches!(
-            detect_system_locale(),
-            UiLocale::En | UiLocale::Es
-        ));
     }
 
     #[test]

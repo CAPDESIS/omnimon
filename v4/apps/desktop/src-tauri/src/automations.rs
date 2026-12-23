@@ -7,6 +7,8 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
+use crate::{read_ui_locale, UiLocale};
+
 const DEFAULT_AUTOMATION_INTERVAL_SECS: u64 = 5;
 const KILL_FAILURE_RETRY_COOLDOWN_SECS: u64 = 60;
 
@@ -89,38 +91,6 @@ fn rule_is_evaluable(rule: &AutomationRule) -> bool {
         && rule.threshold.is_finite()
         && rule.threshold >= 0.0
         && (rule.metric == METRIC_RAM || rule.metric == "cpu")
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UiLocale {
-    En,
-    Es,
-}
-
-fn detect_system_locale() -> UiLocale {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(key) {
-            if value.to_ascii_lowercase().starts_with("es") {
-                return UiLocale::Es;
-            }
-        }
-    }
-    UiLocale::En
-}
-
-fn read_ui_locale(app: &AppHandle) -> UiLocale {
-    if let Ok(store) = app.store("preferences.json") {
-        if let Some(value) = store.get("localePreference") {
-            if let Some(locale) = value.as_str() {
-                return match locale {
-                    "es" => UiLocale::Es,
-                    "en" => UiLocale::En,
-                    _ => detect_system_locale(),
-                };
-            }
-        }
-    }
-    detect_system_locale()
 }
 
 fn metric_label(metric: &str, locale: UiLocale) -> &'static str {
@@ -497,14 +467,6 @@ mod tests {
         let value_below = 512.0;
         assert!(value_above > rule.threshold);
         assert!(value_below <= rule.threshold);
-    }
-
-    #[test]
-    fn detect_system_locale_returns_valid_variant() {
-        assert!(matches!(
-            detect_system_locale(),
-            UiLocale::En | UiLocale::Es
-        ));
     }
 
     #[test]
