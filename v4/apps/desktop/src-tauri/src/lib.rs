@@ -44,15 +44,31 @@ fn detect_system_locale() -> UiLocale {
     UiLocale::En
 }
 
+/// Parse the saved `localePreference` out of a `preferences.json` payload.
+/// `None` when the key is absent, not a string, or unrecognized — callers
+/// fall back to system detection, matching the previous store-based read.
+fn locale_preference_from_contents(contents: &str) -> Option<UiLocale> {
+    let value: serde_json::Value = serde_json::from_str(contents).ok()?;
+    match value.get("localePreference")?.as_str()? {
+        "es" => Some(UiLocale::Es),
+        "en" => Some(UiLocale::En),
+        _ => None,
+    }
+}
+
+/// Read the saved UI locale WITHOUT going through tauri-plugin-store.
+/// `app.store("preferences.json")` here would register the shared store
+/// instance with the plugin's default autoSave (100 ms) during setup —
+/// before the frontend loads it with `autoSave: false`. The plugin
+/// returns the already-registered instance and discards the frontend
+/// builder's options, so every `set` would save twice (autosave debounce
+/// plus the explicit save) on a non-atomic write (#230). Reading the small
+/// JSON file directly keeps a single store owner: the frontend.
 fn read_ui_locale(app: &AppHandle) -> UiLocale {
-    if let Ok(store) = app.store("preferences.json") {
-        if let Some(value) = store.get("localePreference") {
-            if let Some(locale) = value.as_str() {
-                return match locale {
-                    "es" => UiLocale::Es,
-                    "en" => UiLocale::En,
-                    _ => detect_system_locale(),
-                };
+    if let Ok(dir) = app.path().app_config_dir() {
+        if let Ok(contents) = std::fs::read_to_string(dir.join("preferences.json")) {
+            if let Some(locale) = locale_preference_from_contents(&contents) {
+                return locale;
             }
         }
     }
@@ -1907,6 +1923,48 @@ mod tests {
         // Characterization: without forcing env, function returns a valid locale.
         let locale = detect_system_locale();
         assert!(matches!(locale, UiLocale::En | UiLocale::Es));
+    }
+
+    #[test]
+    fn locale_preference_parses_saved_values_230() {
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":"es","theme":"dark"}"#),
+            Some(UiLocale::Es)
+        );
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":"en"}"#),
+            Some(UiLocale::En)
+        );
+    }
+
+    #[test]
+    fn locale_preference_falls_back_on_missing_or_unknown_230() {
+        assert_eq!(locale_preference_from_contents("{}"), None);
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":"fr"}"#),
+            None
+        );
+        assert_eq!(
+            locale_preference_from_contents(r#"{"localePreference":3}"#),
+            None
+        );
+        assert_eq!(locale_preference_from_contents("not json"), None);
+    }
+
+    #[test]
+    fn read_locale_preference_from_file_230() {
+        // End-to-end through the filesystem, mirroring read_ui_locale's
+        // direct file read (no plugin store involved).
+        let dir = std::env::temp_dir().join(format!("omnimon-prefs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("preferences.json");
+        std::fs::write(&path, r#"{"localePreference":"es"}"#).expect("write prefs");
+        let contents = std::fs::read_to_string(&path).expect("read prefs");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            locale_preference_from_contents(&contents),
+            Some(UiLocale::Es)
+        );
     }
 
     #[test]
