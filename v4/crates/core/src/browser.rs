@@ -1006,18 +1006,29 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn native_provider_osascript_calls_are_non_panicking() {
+        // Availability of Chrome/Safari automation varies by host (missing
+        // app, AppleEvents authorization), so list results are checked
+        // structurally: a success only ever carries tabs tagged with the
+        // requested kind, and a failure carries a diagnostic message.
         let provider = NativeTabProvider;
-        let _ = provider.list_tabs(BrowserKind::Chrome);
-        let _ = provider.list_tabs(BrowserKind::Safari);
+        for kind in [BrowserKind::Chrome, BrowserKind::Safari] {
+            match provider.list_tabs(kind) {
+                Ok(tabs) => assert!(tabs.iter().all(|tab| tab.browser == kind)),
+                Err(err) => assert!(!err.is_empty()),
+            }
+        }
 
+        // A tab that does not exist can never report a successful close:
+        // Ok(true) here would mean we closed somebody else's tab.
         let dummy_tab = BrowserTab {
             id: "non-existent-id".to_string(),
             title: "Dummy".to_string(),
             url: "https://example.invalid".to_string(),
             browser: BrowserKind::Chrome,
         };
-        let _ = provider.close_tab(BrowserKind::Chrome, &dummy_tab);
-        let _ = provider.close_tab(BrowserKind::Safari, &dummy_tab);
+        for kind in [BrowserKind::Chrome, BrowserKind::Safari] {
+            assert_ne!(provider.close_tab(kind, &dummy_tab), Ok(true));
+        }
     }
 
     #[test]

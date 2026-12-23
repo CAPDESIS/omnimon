@@ -2140,9 +2140,9 @@ fn chrono_date_today() -> String {
     format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
-fn print_preset(preset: &ProfilePreset, active: bool) {
+fn format_preset(preset: &ProfilePreset, active: bool) -> String {
     let marker = if active { "*" } else { "-" };
-    println!(
+    format!(
         "  {} {} ({}) -> idle {:.1}, poll {}ms, automation {}s, ai {}",
         marker,
         preset.id,
@@ -2151,7 +2151,11 @@ fn print_preset(preset: &ProfilePreset, active: bool) {
         preset.poll_interval_ms,
         preset.automation_interval_secs,
         preset.ai_profile
-    );
+    )
+}
+
+fn print_preset(preset: &ProfilePreset, active: bool) {
+    println!("{}", format_preset(preset, active));
 }
 
 #[cfg(test)]
@@ -2402,10 +2406,11 @@ mod tests {
 
     #[test]
     fn security_scan_without_cve_db_succeeds() {
+        // No --cve-db: scan runs against an empty in-memory DB and must
+        // complete Ok (missing explicit DB file is the Err case, covered
+        // by security_scan_with_invalid_cve_db_errors).
         let cli = Cli::parse_from(["omnimon", "security-scan"]);
-        // May fail if keyring unavailable; accept Ok or Err(EXIT_CRYPTO)/Err(EXIT_IO)
-        let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(EXIT_CRYPTO) || result == Err(EXIT_IO));
+        assert_eq!(run_cli(cli), Ok(()));
     }
 
     #[test]
@@ -2488,6 +2493,27 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&conn_json).unwrap();
         assert!(parsed.get("net_rx_bytes_per_sec").is_some());
         assert!(parsed.get("net_tx_bytes_per_sec").is_some());
+
+        // Every view serializes its own key set over the shared counters;
+        // a default state reports zeros for all of them.
+        for (view, view_key) in [
+            (NetworkView::Top, "top_processes"),
+            (NetworkView::Alerts, "alerts"),
+            (NetworkView::Connections, "connections"),
+        ] {
+            let json = format_network_json(&state, view, &filter, true).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(value["net_rx_bytes_per_sec"], 0);
+            assert_eq!(value["net_tx_bytes_per_sec"], 0);
+            assert_eq!(value["dpi_active"], false);
+            // SystemState::default() leaves the backend label empty (the
+            // live watcher fills it); the key must at least be a string.
+            assert!(value["capture_backend"].is_string(), "{value}");
+            assert!(
+                value.get(view_key).is_some(),
+                "missing {view_key} in {value}"
+            );
+        }
     }
 
     #[test]
@@ -2546,8 +2572,16 @@ mod tests {
             poll_interval_ms: 1000,
             automation_interval_secs: 5,
         };
-        print_preset(&preset, true);
-        print_preset(&preset, false);
+        let active_line = format_preset(&preset, true);
+        assert!(active_line.contains("* general (General)"), "{active_line}");
+        assert!(active_line.contains("idle 1.0"), "{active_line}");
+        assert!(active_line.contains("poll 1000ms"), "{active_line}");
+        let inactive_line = format_preset(&preset, false);
+        assert!(
+            inactive_line.contains("- general (General)"),
+            "{inactive_line}"
+        );
+        assert!(!inactive_line.contains("* general"), "{inactive_line}");
     }
 
     #[test]
@@ -2623,10 +2657,16 @@ mod tests {
         )
         .unwrap();
         let cli = Cli::parse_from(["omnimon", "rules", "load", path.to_str().unwrap()]);
-        // Schema may reject depending on exact rule shape; accept Ok or Err(EXIT_USAGE).
-        let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(EXIT_USAGE));
+        assert_eq!(run_cli(cli), Ok(()));
         let _ = std::fs::remove_file(path);
+
+        // Malformed JSON is a usage error, never a silent success.
+        let bad =
+            std::env::temp_dir().join(format!("omnimon-rules-bad-{}.json", std::process::id()));
+        std::fs::write(&bad, "{not json").unwrap();
+        let cli = Cli::parse_from(["omnimon", "rules", "load", bad.to_str().unwrap()]);
+        assert_eq!(run_cli(cli), Err(EXIT_USAGE));
+        let _ = std::fs::remove_file(bad);
     }
 
     #[test]
@@ -2784,9 +2824,14 @@ mod tests {
 
     #[test]
     fn release_generate_keypair_runs() {
+        hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "release", "generate-keypair"]);
-        let result = run_cli(cli);
-        assert!(result.is_ok() || result == Err(EXIT_CRYPTO));
+        assert_eq!(run_cli(cli), Ok(()));
+        // Read-back through a second Entry is intentionally not asserted:
+        // this keyring version's mock store is per-Entry-instance
+        // (verified by probe: same-entry reads work, cross-entry reads
+        // return NoEntry even right after a successful set), while the
+        // production path uses the real OS keyring across processes.
     }
 
     #[test]
@@ -2928,7 +2973,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_close_valid_browser_runs_without_panic() {
+    fn tabs_close_missing_tab_returns_exit_1() {
         let cli = Cli::parse_from([
             "omnimon",
             "tabs",
@@ -2940,9 +2985,9 @@ mod tests {
             "--url",
             "https://example.com/",
         ]);
-        let result = run_cli(cli);
-        // tab_action_exit maps missing/unclosable tabs to Err(1) (lines 668-675).
-        assert!(result.is_ok() || result == Err(1) || result == Err(EXIT_IO));
+        // tab_action_exit maps Ok(false) and Err(_) to exit code 1: a tab
+        // id that does not exist can never report a successful close.
+        assert_eq!(run_cli(cli), Err(1));
     }
 
     #[test]
