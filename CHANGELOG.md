@@ -1,12 +1,12 @@
 # Changelog
 
-## 6.8.2
+## 6.8.2 (2026-11-30, tag `v6.8.2` @ a06daa08)
 
 - Upgrade the Tauri desktop host, API, and CLI to 2.13. Linux builds resolve glib 0.22.11, which addresses GHSA-wrw7-89jp-8q8g.
 - Update the url, cookie, and ed25519-dalek dependencies for the advisories addressed in the 6.8 branch.
 - Restore the AI chat Send button immediately after Cancel and prevent duplicate desktop interactions.
 
-## 6.8.1
+## 6.8.1 (2026-11-05, tag `v6.8.1` @ 1c41ad35)
 
 Patch so the published installers include the commits that landed after tag `v6.8.0`.
 

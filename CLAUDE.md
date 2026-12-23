@@ -33,8 +33,8 @@
 ## CAPDESIS Architecture And Delivery Policy
 
 This repo participates in the shared CAPDESIS workspace architecture. Keep this
-block aligned with the canonical local docs under
-`/Users/jorge/Documents/Apps/docs/`:
+block aligned with the canonical local docs in the fleet workspace `docs/`
+directory (two levels above this repo root: `../../docs/`):
 
 - `TAILSKILL_NEW_VPS_HANDOFF.md`: current VPS, Tailscale, CI runner,
   production, storage, and rollback topology.
