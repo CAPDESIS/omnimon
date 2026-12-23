@@ -519,6 +519,7 @@
     "enableAlerts": "Enable download alerts",
     "heavyDownloaders": "{count} process(es) consuming high bandwidth (e.g. {name}).",
     "captureBackendUnknown": "Unknown backend",
+    "captureBackendUnavailable": "eBPF capture unavailable (BPF object not bundled) — showing fallback data",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",

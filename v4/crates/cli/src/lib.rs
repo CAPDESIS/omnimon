@@ -1917,6 +1917,25 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
     Ok(())
 }
 
+/// Doctor line for the Linux eBPF object probe (#201).
+///
+/// No BPF object ships with the app yet, so the collector falls back
+/// unless an operator-provided object exists at the configured path.
+/// Even then, loading/attaching kprobes requires CAP_BPF/CAP_PERFMON at
+/// runtime. The line must never claim eBPF is "enabled" from presence
+/// alone.
+fn linux_ebpf_status_line(object_path: &str, object_exists: bool) -> String {
+    if object_exists {
+        format!(
+            "✅ eBPF object ({object_path}) found (load still requires CAP_BPF/CAP_PERFMON at runtime)."
+        )
+    } else {
+        format!(
+            "⚠️ eBPF object ({object_path}) not found — eBPF capture unavailable (object not bundled with the app; falling back to /proc/net). Loading eBPF also requires CAP_BPF/CAP_PERFMON."
+        )
+    }
+}
+
 fn run_doctor_with<F>(keyring_probe: F) -> Result<(), i32>
 where
     F: FnOnce() -> Result<(), String>,
@@ -1974,16 +1993,7 @@ where
                     "missing (/sys/kernel/btf/vmlinux)"
                 }
             );
-            println!(
-                "{} eBPF object ({}): {}",
-                if obj_exists { "✅" } else { "⚠️" },
-                ebpf_obj,
-                if obj_exists {
-                    "found"
-                } else {
-                    "not found (falling back to /proc/net)"
-                }
-            );
+            println!("{}", linux_ebpf_status_line(&ebpf_obj, obj_exists));
         }
         _ => println!("⚠️ Unknown OS driver status."),
     }
@@ -2290,6 +2300,18 @@ mod tests {
         hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "doctor"]);
         assert!(run_cli(cli).is_ok());
+    }
+
+    #[test]
+    fn linux_doctor_ebpf_line_is_honest_about_missing_object() {
+        let missing = linux_ebpf_status_line("/opt/omnimon/x.bpf.o", false);
+        assert!(missing.contains("unavailable"), "{missing}");
+        assert!(missing.contains("not bundled"), "{missing}");
+        assert!(missing.contains("CAP_BPF"), "{missing}");
+
+        let found = linux_ebpf_status_line("/opt/omnimon/x.bpf.o", true);
+        assert!(found.contains("found"), "{found}");
+        assert!(!found.contains("enabled"), "{found}");
     }
 
     #[test]

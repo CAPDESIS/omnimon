@@ -519,6 +519,7 @@
     "enableAlerts": "Activar alertas de descarga",
     "heavyDownloaders": "{count} proceso(s) consumiendo mucho ancho de banda (ej. {name}).",
     "captureBackendUnknown": "Motor desconocido",
+    "captureBackendUnavailable": "Captura eBPF no disponible (objeto BPF no incluido): mostrando datos alternativos",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",
