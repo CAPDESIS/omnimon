@@ -305,15 +305,15 @@ pub fn start_watcher() {
         return;
     }
 
-    // Reap stale on-disk icon cache files once per process (#160). Runs
-    // before the watcher thread spawns; a single temp-dir scan.
-    crate::app_icons::cleanup_orphan_icons();
-
     let cache = state_handle();
 
     let spawned = std::thread::Builder::new()
         .name("omnimon-watcher".into())
         .spawn(move || {
+            // Reap stale on-disk icon cache files once per process (#160),
+            // off the caller's thread: a crowded temp dir takes a while.
+            crate::app_icons::cleanup_orphan_icons();
+
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()

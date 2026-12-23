@@ -54,9 +54,10 @@ const ORPHAN_ICON_PREFIXES: [&str; 2] = ["omnimon-win-icon-", "omnimon-icon-"];
 const ORPHAN_ICON_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 
 fn is_orphan_icon_name(name: &str) -> bool {
-    ORPHAN_ICON_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
+    name.ends_with(".png")
+        && ORPHAN_ICON_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 fn cleanup_orphan_icons_in(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
@@ -628,7 +629,8 @@ mod tests {
         let stale = dir.join("omnimon-win-icon-0123456789abcdef.png");
         let fresh = dir.join("omnimon-icon-abc-256.png");
         let unrelated = dir.join("unrelated-0123456789abcdef.png");
-        for path in [&stale, &fresh, &unrelated] {
+        let not_png = dir.join("omnimon-icon-notes.txt");
+        for path in [&stale, &fresh, &unrelated, &not_png] {
             fs::write(path, b"png").expect("write test icon");
         }
 
@@ -638,13 +640,15 @@ mod tests {
         assert_eq!(removed_now, 0);
         assert!(fresh.exists() && stale.exists() && unrelated.exists());
 
-        // With a zero horizon every already-written file qualifies by age,
-        // so only the name prefix decides: both prefixed icons go, the
-        // unrelated file stays.
-        let removed_expired = cleanup_orphan_icons_in(&dir, Duration::ZERO, now);
+        // Eight days later every file qualifies by age, so only the name
+        // decides: both icons go, everything else stays.
+        let later = now + Duration::from_secs(8 * 24 * 3600);
+        let removed_expired =
+            cleanup_orphan_icons_in(&dir, Duration::from_secs(7 * 24 * 3600), later);
         assert_eq!(removed_expired, 2);
         assert!(!stale.exists() && !fresh.exists());
         assert!(unrelated.exists(), "non-icon temp files must be kept");
+        assert!(not_png.exists(), "only PNG files are icon cache entries");
 
         let _ = fs::remove_dir_all(&dir);
     }
