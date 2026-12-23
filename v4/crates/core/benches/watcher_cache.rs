@@ -153,7 +153,7 @@ fn bench_watcher_and_hot_paths(c: &mut Criterion) {
         })
     });
 
-    let events: Vec<ProcessConnectionEvent> = (0..32)
+    let events: Vec<ProcessConnectionEvent> = (0..512)
         .map(|i| ProcessConnectionEvent {
             pid: 1000 + i,
             protocol: TransportProtocol::Tcp,
@@ -172,6 +172,25 @@ fn bench_watcher_and_hot_paths(c: &mut Criterion) {
             memory_bytes: 64 * 1_048_576,
         })
         .collect();
+
+    // #144: one enabled ProcessCidr rule matched against 32 events.
+    // Baseline parses the CIDR per (event x rule); the fix caches parses
+    // in RulesState until the rule set is replaced.
+    if rules_engine::upsert_rules_from_ai_json(
+        r#"{"schema_version":1,"rules":[{"id":"bench-cidr","name":"bench","enabled":true,"kind":"process_cidr","destination_cidr":"93.184.216.0/24"}]}"#,
+    )
+    .is_err()
+    {
+        // Schema mismatch in a future refactor must not silently pass.
+        panic!("bench cidr rule install failed");
+    }
+
+    c.bench_function("rules_engine/evaluate_events_cidr_rule_x512", |b| {
+        b.iter(|| {
+            let alerts = rules_engine::evaluate_events(black_box(&events), black_box(&runtime));
+            black_box(alerts)
+        })
+    });
 
     c.bench_function("rules_engine/evaluate_events_no_rules", |b| {
         b.iter(|| {

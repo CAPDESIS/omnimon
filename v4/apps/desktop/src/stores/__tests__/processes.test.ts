@@ -755,6 +755,34 @@ describe("polling", () => {
     expect(unlistenMock).toHaveBeenCalled();
   });
 
+  it("pauses polling when the document is hidden and resumes when visible", async () => {
+    const unlistenMock = vi.fn();
+    vi.mocked(listen).mockResolvedValueOnce(unlistenMock as any);
+    startPolling(1000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const setVisibility = (state: string) => {
+      Object.defineProperty(document, "visibilityState", {
+        value: state,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+
+    setVisibility("hidden");
+    expect(unlistenMock).toHaveBeenCalledTimes(1);
+
+    const listenCallsAfterHide = vi.mocked(listen).mock.calls.length;
+    setVisibility("visible");
+    expect(vi.mocked(listen).mock.calls.length).toBeGreaterThan(listenCallsAfterHide);
+
+    setVisibility("visible");
+    Object.defineProperty(document, "visibilityState", {
+      value: "visible",
+      configurable: true,
+    });
+  });
+
   it("can disable browser tab polling while keeping push polling active", async () => {
     startPolling(1000);
     setPollingTarget("browserTabs", false);

@@ -2,7 +2,9 @@
   import { stats, processes } from "../stores/processes";
   import { cpuSeries, ramSeries, netRxSeries, netTxSeries } from "../stores/metricsHistory";
   import { t } from "../lib/i18n";
-  import TvChart from "./TvChart.svelte";
+  // Lazy (#144): TvChart pulls the lightweight-charts chunk (~195KB);
+  // keep it out of the first-paint module graph until sparklines show.
+  let tvChartPromise = $state<Promise<any> | null>(null);
 
   interface Props {
     collapsed?: boolean;
@@ -12,6 +14,10 @@
   }
 
   let { collapsed = false, mode = "pro", layout = "standard", onopenmetric }: Props = $props();
+  $effect(() => {
+    if (showSparklines) tvChartPromise ??= import("./TvChart.svelte");
+  });
+
   let proMode = $derived(mode === "pro");
   let showSparklines = $derived(layout !== "compact");
 
@@ -59,7 +65,7 @@
       {#if showSparklines}
         <div class="spark" class:spark-expanded={layout === "expanded"}>
           {#if $cpuSeries.length > 1}
-            <TvChart series={cpuChartSeries} sparkline />
+            {#if tvChartPromise}{#await tvChartPromise then TvChartModule}<TvChartModule.default series={cpuChartSeries} sparkline />{/await}{/if}
           {/if}
         </div>
       {/if}
@@ -75,7 +81,7 @@
       {#if showSparklines}
         <div class="spark" class:spark-expanded={layout === "expanded"}>
           {#if $ramSeries.length > 1}
-            <TvChart series={ramChartSeries} sparkline />
+            {#if tvChartPromise}{#await tvChartPromise then TvChartModule}<TvChartModule.default series={ramChartSeries} sparkline />{/await}{/if}
           {/if}
         </div>
       {/if}
@@ -93,7 +99,7 @@
         {#if showSparklines}
           <div class="spark" class:spark-expanded={layout === "expanded"}>
             {#if $netRxSeries.length > 1}
-              <TvChart series={netChartSeries} sparkline />
+              {#if tvChartPromise}{#await tvChartPromise then TvChartModule}<TvChartModule.default series={netChartSeries} sparkline />{/await}{/if}
             {/if}
           </div>
         {/if}
