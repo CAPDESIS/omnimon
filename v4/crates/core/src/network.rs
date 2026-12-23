@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,6 +15,35 @@ const MAX_CONNECTION_EVENTS: usize = 256;
 const CAPTURE_QUEUE_DEPTH: usize = 8;
 const CAPTURE_BACKOFF_MIN_MS: u64 = 15;
 const CAPTURE_BACKOFF_MAX_MS: u64 = 250;
+
+/// Validate a user-supplied eBPF object path before it reaches the loader
+/// (#153): the env override is operator-controlled input, so the object
+/// must exist, carry the `.bpf.o` suffix, and — after canonicalization
+/// (which collapses `..` and symlinks) — live under `allowed_dir`. Errors
+/// are generic and never echo the resolved absolute path.
+pub fn validate_ebpf_object_path(raw: &str, allowed_dir: &Path) -> Result<PathBuf, String> {
+    let canonical = Path::new(raw)
+        .canonicalize()
+        .map_err(|_| "eBPF object does not exist or is not accessible".to_string())?;
+    let has_suffix = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".bpf.o"));
+    if !has_suffix {
+        return Err("eBPF object must have the .bpf.o extension".to_string());
+    }
+    let allowed = allowed_dir
+        .canonicalize()
+        .unwrap_or_else(|_| allowed_dir.to_path_buf());
+    if !canonical.starts_with(&allowed) {
+        return Err("eBPF object path is outside the allowed directory".to_string());
+    }
+    Ok(canonical)
+}
+
+/// Directory the loader accepts eBPF objects from. Staging builds must
+/// place the object under this directory (see `OMNIMON_EBPF_OBJECT`, #153).
+pub const EBPF_OBJECT_DIR: &str = "/opt/omnimon";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NetworkCaptureBackend {
@@ -851,14 +881,15 @@ mod macos {
 #[cfg(all(target_os = "linux", feature = "network-capture"))]
 mod linux_ebpf {
     use super::{
-        CollectorWindow, NativeCollector, ProcessConnectionEvent, ProcessTrafficAcc,
-        TrafficDirection, TransportProtocol,
+        validate_ebpf_object_path, CollectorWindow, NativeCollector, ProcessConnectionEvent,
+        ProcessTrafficAcc, TrafficDirection, TransportProtocol, EBPF_OBJECT_DIR,
     };
     use aya::maps::HashMap as BpfHashMap;
     use aya::programs::KProbe;
     use aya::Ebpf;
     use std::collections::{HashMap, HashSet};
     use std::net::Ipv4Addr;
+    use std::path::Path;
     use std::time::Duration;
 
     pub struct LinuxEbpfCollector {
@@ -870,11 +901,12 @@ mod linux_ebpf {
 
     impl LinuxEbpfCollector {
         pub fn new() -> Result<Self, String> {
-            let object_path = std::env::var("OMNIMON_EBPF_OBJECT")
+            let raw_path = std::env::var("OMNIMON_EBPF_OBJECT")
                 .unwrap_or_else(|_| "/opt/omnimon/tcp_udp_sendmsg.bpf.o".to_string());
+            let object_path = validate_ebpf_object_path(&raw_path, Path::new(EBPF_OBJECT_DIR))?;
 
             let mut bpf = Ebpf::load_file(&object_path)
-                .map_err(|e| format!("failed to load eBPF object {object_path}: {e}"))?;
+                .map_err(|e| format!("failed to load eBPF object: {e}"))?;
 
             if let Some(program) = bpf.program_mut("trace_tcp_sendmsg") {
                 let probe: &mut KProbe = program
@@ -1364,6 +1396,73 @@ fn parse_ipv4_transport_inner(frame: &[u8], ip_offset: usize) -> Option<ParsedTr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- eBPF object path validation (#153) ---
+
+    fn ebpf_test_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("omnimon-ebpf-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn ebpf_object_path_accepts_existing_object_under_allowed_dir() {
+        let dir = ebpf_test_dir("ok");
+        let obj = dir.join("prog.bpf.o");
+        std::fs::write(&obj, b"obj").expect("write");
+        let resolved =
+            validate_ebpf_object_path(obj.to_str().unwrap(), &dir).expect("valid object path");
+        assert_eq!(resolved, obj.canonicalize().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ebpf_object_path_rejects_outside_allowed_dir_and_traversal() {
+        let allowed = ebpf_test_dir("allowed");
+        let outside = ebpf_test_dir("outside");
+        let obj = outside.join("prog.bpf.o");
+        std::fs::write(&obj, b"obj").expect("write");
+        let err = validate_ebpf_object_path(obj.to_str().unwrap(), &allowed)
+            .expect_err("outside allowed dir must be rejected");
+        assert!(err.contains("outside"), "unexpected error: {err}");
+
+        let traversal = allowed
+            .join("sub")
+            .join("..")
+            .join("..")
+            .join(outside.file_name().unwrap())
+            .join("prog.bpf.o");
+        assert!(
+            validate_ebpf_object_path(traversal.to_str().unwrap(), &allowed).is_err(),
+            "traversal escaping the allowed dir must be rejected"
+        );
+        let _ = std::fs::remove_dir_all(&allowed);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn ebpf_object_path_rejects_wrong_extension_and_missing_file() {
+        let dir = ebpf_test_dir("ext");
+        let wrong = dir.join("prog.o");
+        std::fs::write(&wrong, b"obj").expect("write");
+        let err = validate_ebpf_object_path(wrong.to_str().unwrap(), &dir)
+            .expect_err("wrong extension must be rejected");
+        assert!(err.contains(".bpf.o"), "unexpected error: {err}");
+
+        let missing = dir.join("nope.bpf.o");
+        let err = validate_ebpf_object_path(missing.to_str().unwrap(), &dir)
+            .expect_err("missing object must be rejected");
+        assert!(
+            !err.contains("nope.bpf.o"),
+            "error must not echo the path: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // --- per-interface delta aggregation (#314) ---
 

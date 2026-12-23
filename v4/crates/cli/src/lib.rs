@@ -1964,7 +1964,11 @@ where
             let btf_exists = std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
             let ebpf_obj = std::env::var("OMNIMON_EBPF_OBJECT")
                 .unwrap_or_else(|_| "/opt/omnimon/tcp_udp_sendmsg.bpf.o".to_string());
-            let obj_exists = std::path::Path::new(&ebpf_obj).exists();
+            let obj_exists = core::network::validate_ebpf_object_path(
+                &ebpf_obj,
+                std::path::Path::new(core::network::EBPF_OBJECT_DIR),
+            )
+            .is_ok();
             println!(
                 "{} Kernel BTF: {}",
                 if btf_exists { "✅" } else { "⚠️" },
@@ -1981,7 +1985,7 @@ where
                 if obj_exists {
                     "found"
                 } else {
-                    "not found (falling back to /proc/net)"
+                    "not found or not allowed (falling back to /proc/net)"
                 }
             );
         }
