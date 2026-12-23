@@ -738,7 +738,7 @@
         </div>
 
         <!-- Tab bar -->
-        <div class="tab-bar" role="tablist" onkeydown={onTabBarKeydown}>
+        <div class="tab-bar" role="tablist" tabindex="-1" onkeydown={onTabBarKeydown}>
           <button
             class="tab-btn"
             class:active={activeTab === "map"}
