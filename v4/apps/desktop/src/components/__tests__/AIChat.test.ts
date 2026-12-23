@@ -428,11 +428,14 @@ describe("AIChat", () => {
 
   it("expone presets de AI suficientes y completos", () => {
     expect(AI_PRESETS.length).toBeGreaterThanOrEqual(5);
+    const ids = AI_PRESETS.map((preset) => preset.id);
+    expect(new Set(ids).size).toBe(ids.length);
     for (const preset of AI_PRESETS) {
-      expect(preset.id).toBeTruthy();
-      expect(preset.label).toBeTruthy();
+      expect(preset.id.trim().length).toBeGreaterThan(0);
+      expect(preset.label.trim().length).toBeGreaterThan(0);
       expect(preset.icon).toBeTruthy();
-      expect(preset.prompt).toBeTruthy();
+      expect(typeof preset.icon).toBe("function");
+      expect(preset.prompt.trim().length).toBeGreaterThan(0);
       expect(["performance", "security", "network", "general"]).toContain(preset.category);
     }
   });

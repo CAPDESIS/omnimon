@@ -2659,6 +2659,31 @@ mod tests {
         }
     }
 
+    /// RAII env guard (#163 H4): restores the previous value on drop,
+    /// including during unwinding, so a panicking assert mid-test cannot
+    /// leak an `OMNIMON_*_API_URL` override into the next test.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn sse_last_frame_without_line_break_is_delivered_at_eof() {
         for (handler, frame) in sse_frames() {
@@ -4271,12 +4296,11 @@ mod tests {
             .with_body("bad model")
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_GEMINI_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
-        std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(result.is_ok());
     }
 
@@ -4321,12 +4345,11 @@ mod tests {
             .with_status(401)
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_GEMINI_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-bad").await;
-        std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(result.is_err());
     }
 
@@ -4342,16 +4365,87 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_OLLAMA_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Ollama, "llama3", "").await;
-        std::env::remove_var("OMNIMON_OLLAMA_API_URL");
         assert!(
             result.is_ok(),
             "Ollama validation must derive /api/tags from OMNIMON_OLLAMA_API_URL: {result:?}"
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_ollama_rejects_server_error_status() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        let _m = server
+            .mock("GET", "/api/tags")
+            .with_status(500)
+            .with_body("boom")
+            .create_async()
+            .await;
+        let _env = EnvGuard::set(
+            "OMNIMON_OLLAMA_API_URL",
+            &format!("{}/v1/chat/completions", server.url()),
+        );
+        let err = validate_api_key(AiProvider::Ollama, "llama3", "")
+            .await
+            .expect_err("500 from /api/tags must reject validation");
+        assert!(
+            err.to_string().contains("Ollama server returned an error"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_api_key_ollama_reports_not_running_when_unreachable() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Bind then release a loopback port so nothing is listening there.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        let _env = EnvGuard::set(
+            "OMNIMON_OLLAMA_API_URL",
+            &format!("http://127.0.0.1:{port}/v1/chat/completions"),
+        );
+        let err = validate_api_key(AiProvider::Ollama, "llama3", "")
+            .await
+            .expect_err("unreachable Ollama must reject validation");
+        assert!(
+            err.to_string().contains("Ollama is not running"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn env_guard_restores_previous_value_on_drop_and_on_panic() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        {
+            let _env = EnvGuard::set("OMNIMON_GEMINI_API_URL", "http://guard.test/");
+            assert_eq!(
+                std::env::var("OMNIMON_GEMINI_API_URL").as_deref(),
+                Ok("http://guard.test/")
+            );
+        }
+        assert!(std::env::var("OMNIMON_GEMINI_API_URL").is_err());
+
+        std::env::set_var("OMNIMON_GEMINI_API_URL", "http://previous.test/");
+        let panicked = std::panic::catch_unwind(|| {
+            let _env = EnvGuard::set("OMNIMON_GEMINI_API_URL", "http://guard.test/");
+            panic!("simulated assert failure mid-test");
+        })
+        .is_err();
+        assert!(panicked);
+        assert_eq!(
+            std::env::var("OMNIMON_GEMINI_API_URL").as_deref(),
+            Ok("http://previous.test/")
+        );
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
     }
 
     #[test]
@@ -4474,12 +4568,11 @@ mod tests {
                 .with_body("service mishap")
                 .create_async()
                 .await;
-            std::env::set_var(
+            let _env = EnvGuard::set(
                 "OMNIMON_GEMINI_API_URL",
-                format!("{}/v1/chat/completions", server.url()),
+                &format!("{}/v1/chat/completions", server.url()),
             );
             let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
-            std::env::remove_var("OMNIMON_GEMINI_API_URL");
             assert!(
                 result.is_err(),
                 "status {status} debe rechazarse: ni la clave ni el servicio quedaron probados"
@@ -4498,12 +4591,11 @@ mod tests {
             .with_body(r#"{"error":{"code":"API_KEY_INVALID","message":"bad key"}}"#)
             .create_async()
             .await;
-        std::env::set_var(
+        let _env = EnvGuard::set(
             "OMNIMON_GEMINI_API_URL",
-            format!("{}/v1/chat/completions", server.url()),
+            &format!("{}/v1/chat/completions", server.url()),
         );
         let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-bad").await;
-        std::env::remove_var("OMNIMON_GEMINI_API_URL");
         assert!(result.is_err());
     }
 

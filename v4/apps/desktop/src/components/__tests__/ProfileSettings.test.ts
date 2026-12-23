@@ -41,13 +41,15 @@ describe("ProfileSettings", () => {
 
   it("renders all controls", () => {
     render(ProfileSettings);
-    expect(screen.getByLabelText(/Display Name/i)).toBeDefined();
-    expect(screen.getByText(/Balanced/i)).toBeDefined();
-    expect(screen.getByLabelText(/Layout/i)).toBeDefined();
-    expect(screen.getByLabelText(/Refresh Interval/i)).toBeDefined();
-    expect(screen.getByLabelText(/Notifications/i)).toBeDefined();
-    expect(screen.getByLabelText(/Favorite Processes/i)).toBeDefined();
-    expect(screen.getByText("chrome")).toBeDefined();
+    expect(screen.getByLabelText(/Display Name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Display Name/i)).toHaveValue("Test User");
+    expect(screen.getByText(/Balanced/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Layout/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Layout/i)).toHaveValue("standard");
+    expect(screen.getByLabelText(/Refresh Interval/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Notifications/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Favorite Processes/i)).toBeInTheDocument();
+    expect(screen.getByText("chrome")).toBeInTheDocument();
   });
 
   it("changes preset and verifies options update", async () => {
@@ -74,7 +76,7 @@ describe("ProfileSettings", () => {
     await fireEvent.click(addBtn);
 
     expect(get(favoriteProcesses)).toContain("firefox");
-    expect(screen.getByText("firefox")).toBeDefined();
+    expect(screen.getByText("firefox")).toBeInTheDocument();
 
     const removeBtns = screen.getAllByLabelText("Remove favorite process");
     await fireEvent.click(removeBtns[1]); // Remove firefox
@@ -114,7 +116,7 @@ describe("ProfileSettings", () => {
   it("toggles AI privacy mode", async () => {
     render(ProfileSettings);
     const toggle = document.getElementById("aiPrivacyMode") as HTMLInputElement;
-    expect(toggle).toBeDefined();
+    expect(toggle).toBeInTheDocument();
     expect(toggle.checked).toBe(false);
 
     await fireEvent.click(toggle);
@@ -127,7 +129,7 @@ describe("ProfileSettings", () => {
   it("accepts a valid AI daily limit and clearing it to null", async () => {
     render(ProfileSettings);
     const input = document.getElementById("aiDailyLimit") as HTMLInputElement;
-    expect(input).toBeDefined();
+    expect(input).toBeInTheDocument();
 
     await fireEvent.input(input, { target: { value: "150" } });
     expect(get(aiDailyLimit)).toBe(150);
