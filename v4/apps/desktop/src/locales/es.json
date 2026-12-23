@@ -755,7 +755,8 @@
     "alertsCreatedTitle": "Alertas creadas",
     "rulesAppliedTitle": "Reglas aplicadas",
     "rulesErrorTitle": "Error de reglas",
-    "dismiss": "Cerrar"
+    "dismiss": "Cerrar",
+    "linkOpenFailedTitle": "No se pudo abrir el enlace"
   },
   "cdpHelp": {
     "automationTitle": "Las pestañas necesitan permiso",

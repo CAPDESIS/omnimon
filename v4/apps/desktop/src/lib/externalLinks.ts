@@ -1,5 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+import { t } from "./i18n";
+import { toast } from "../stores/toasts";
+
 /** Attribute set by the markdown sanitizer on every rendered anchor. */
 export const MARKDOWN_LINK_ATTR = "data-md-link";
 
@@ -39,5 +42,8 @@ export function handleMarkdownLinkClick(event: MouseEvent): void {
   event.stopPropagation();
   const href = anchor.getAttribute("href") ?? "";
   if (!isSafeExternalUrl(href)) return;
-  void openExternalUrl(href).catch((e) => console.warn("[links] open failed:", e));
+  void openExternalUrl(href).catch((e) => {
+    console.warn("[links] open failed:", e);
+    toast.error(t("toast.linkOpenFailedTitle"), href);
+  });
 }

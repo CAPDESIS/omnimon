@@ -1696,6 +1696,31 @@ mod tests {
     }
 
     #[test]
+    fn shell_open_scope_allows_frontend_safe_schemes() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        let pattern = conf
+            .pointer("/plugins/shell/open")
+            .and_then(|v| v.as_str())
+            .expect("plugins.shell.open scope");
+        // tauri-plugin-shell anchors the configured pattern as ^<pattern>$
+        let re = regex::Regex::new(&format!("^{pattern}$")).expect("valid scope regex");
+        for url in [
+            "https://example.com/a",
+            "http://example.com/a?x=1",
+            "https://EXAMPLE.com:8443/p?q=1",
+            "HTTPS://example.com/a",
+            "mailto:soporte@example.com",
+            "https://github.com/CAPDESIS/omnimon/releases/latest",
+        ] {
+            assert!(re.is_match(url), "{url} must match plugins.shell.open");
+        }
+        for url in ["file:///etc/passwd", "javascript:alert(1)"] {
+            assert!(!re.is_match(url), "{url} must not match plugins.shell.open");
+        }
+    }
+
+    #[test]
     fn tray_notice_latch_fires_once() {
         let flag = AtomicBool::new(false);
         assert!(first_time(&flag));

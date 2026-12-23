@@ -309,21 +309,26 @@ describe("App AI Command Bar", () => {
     }
   });
 
-  it("permits only the app's external destinations through the shell plugin", () => {
+  it("permits only http/https/mailto destinations through the shell plugin", () => {
     const scope = new RegExp(`^${tauriConfig.plugins.shell.open}$`);
     for (const url of [
       "https://github.com/CAPDESIS/omnimon",
       "https://github.com/CAPDESIS/omnimon/issues/new?template=bug_report.yml",
       "https://github.com/sponsors/chochy2001",
       "https://www.tradingview.com/",
+      "https://example.com/a",
+      "http://example.com/a?x=1",
+      "HTTPS://EXAMPLE.com/A",
+      "mailto:soporte@example.com",
     ]) {
       expect(scope.test(url)).toBe(true);
     }
     for (const url of [
-      "https://example.test/",
-      "https://github.com.example.test/CAPDESIS/omnimon",
-      "https://github.com/CAPDESIS/omnimon?unexpected=true",
-      "mailto:somebody@example.test",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+      "ftp://example.com/pub",
+      "//example.com/no-scheme",
     ]) {
       expect(scope.test(url)).toBe(false);
     }

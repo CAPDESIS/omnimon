@@ -30,3 +30,6 @@ macmon_core = { package = "core", path = "../../../crates/core" }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 macmon_core = { package = "core", path = "../../../crates/core", features = ["network-capture"] }
+
+[dev-dependencies]
+regex = "1"
