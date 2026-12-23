@@ -157,6 +157,7 @@ static RULES_INITIALIZED: OnceLock<Arc<RwLock<bool>>> = OnceLock::new();
 fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| {
         tracing::warn!("[automations] RwLock poisoned (write), recovering: {e}");
+        lock.clear_poison();
         e.into_inner()
     })
 }
@@ -165,6 +166,7 @@ fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_,
 fn read_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|e| {
         tracing::warn!("[automations] RwLock poisoned (read), recovering: {e}");
+        lock.clear_poison();
         e.into_inner()
     })
 }

@@ -151,6 +151,7 @@ pub struct SystemState {
 fn write_recovering<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|poisoned| {
         tracing::error!("[watcher] state lock poisoned on write; recovering");
+        lock.clear_poison();
         poisoned.into_inner()
     })
 }
@@ -159,6 +160,7 @@ fn write_recovering<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 fn read_recovering<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|poisoned| {
         tracing::error!("[watcher] state lock poisoned on read; recovering");
+        lock.clear_poison();
         poisoned.into_inner()
     })
 }
@@ -299,7 +301,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
 }
 
 /// Spawns a background thread that refreshes the cached [`SystemState`]
-/// every [`watcher_tick_duration`] (settings `poll_interval_ms`, default
+/// every [`configured_tick_duration`] (settings `poll_interval_ms`, default
 /// 2000 ms, floored at 1000 ms).
 ///
 /// All temporary data structures are pre-allocated in [`WatcherBuffers`] and
@@ -554,6 +556,7 @@ pub fn with_cached_state<R>(f: impl FnOnce(&SystemState) -> R) -> R {
     let cache = state_handle();
     let guard = cache.read().unwrap_or_else(|poisoned| {
         tracing::error!("[watcher] cached state lock poisoned on read; recovering");
+        cache.clear_poison();
         poisoned.into_inner()
     });
     f(&guard)
@@ -666,6 +669,8 @@ mod tests {
         .join();
         assert!(lock.is_poisoned());
         *write_recovering(&lock) = 7;
+        // Reported once: a lock left poisoned would log on every tick.
+        assert!(!lock.is_poisoned());
         assert_eq!(*read_recovering(&lock), 7);
     }
 

@@ -571,6 +571,14 @@ where
         return Err(format!("error_batch_limit:{}", MAX_KILL_BATCH));
     }
 
+    // A process listed twice is signalled once: in parallel, both attempts
+    // would pass the identity check and report contradictory results.
+    let mut seen = std::collections::HashSet::new();
+    let targets: Vec<KillTarget> = targets
+        .into_iter()
+        .filter(|target| seen.insert((target.pid, target.start_time)))
+        .collect();
+
     // Each kill waits on process exit (~700ms), so a sequential batch of
     // 50 could hold the blocking pool for ~35s (#135). Run kills in
     // bounded-parallel chunks; identities without start_time still fail
@@ -2193,28 +2201,45 @@ mod tests {
 
     #[test]
     fn kill_processes_with_runs_kills_in_bounded_parallel() {
-        // #135: 10 kills x 200ms each: sequential would take ~2s; bounded
-        // parallel (8 at a time) finishes the batch in ~2 rounds (~0.4s).
-        let targets: Vec<KillTarget> = (0..10)
+        // #135: counts simultaneous kills instead of measuring elapsed time,
+        // which depends on how busy the host is.
+        let targets: Vec<KillTarget> = (0..20)
             .map(|i| KillTarget {
                 pid: 1000 + i,
                 start_time: 1,
             })
             .collect();
-        let started = std::time::Instant::now();
+        let running = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
         let result = kill_processes_with(targets, |_| {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            running.fetch_sub(1, Ordering::SeqCst);
             Ok(())
         })
         .expect("batch kill");
-        let elapsed = started.elapsed();
-        let expected: Vec<u32> = (0..10).map(|i| 1000 + i).collect();
+        let expected: Vec<u32> = (0..20).map(|i| 1000 + i).collect();
         assert_eq!(result.killed, expected, "order must match input");
         assert!(result.failed.is_empty());
-        assert!(
-            elapsed < std::time::Duration::from_millis(1200),
-            "batch took {elapsed:?}; kills are not running in parallel"
-        );
+        let peak = peak.load(Ordering::SeqCst);
+        assert!((2..=8).contains(&peak), "{peak} simultaneous kills");
+    }
+
+    #[test]
+    fn kill_processes_with_signals_a_repeated_target_once() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let target = KillTarget {
+            pid: 42,
+            start_time: 1,
+        };
+        let result = kill_processes_with(vec![target.clone(), target], |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .expect("batch kill");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.killed, vec![42]);
     }
 
     #[test]

@@ -623,7 +623,7 @@ end run
 
     /// AppleScript that focuses a Chromium tab BY ID ONLY (#136). The old
     /// `(id is targetID) or (URL is targetURL)` fallback could focus a
-    /// different tab that merely shares the URL — a silent wrong-tab
+    /// different tab that merely shares the URL: a silent wrong-tab
     /// action. A stale id now reports "not_found" honestly.
     fn chromium_focus_script(app_name: &str) -> String {
         format!(

@@ -235,6 +235,7 @@ pub fn replace_geoip_db_from_json(payload_json: &str) -> Result<usize, String> {
 fn write_or_recover(lock: &RwLock<RulesState>) -> std::sync::RwLockWriteGuard<'_, RulesState> {
     lock.write().unwrap_or_else(|poisoned| {
         tracing::error!("[rules-engine] state lock poisoned on write; recovering");
+        lock.clear_poison();
         poisoned.into_inner()
     })
 }
@@ -246,6 +247,7 @@ fn read_rules_cloned(lock: &RwLock<RulesState>) -> Vec<AlertRule> {
     lock.read()
         .unwrap_or_else(|poisoned| {
             tracing::error!("[rules-engine] state lock poisoned on read; recovering");
+            lock.clear_poison();
             poisoned.into_inner()
         })
         .rules
@@ -298,6 +300,7 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
     {
         let guard = state().read().unwrap_or_else(|poisoned| {
             tracing::error!("[rules-engine] state lock poisoned on read; recovering");
+            state().clear_poison();
             poisoned.into_inner()
         });
         let has_enabled_rule = guard.rules.iter().any(|r| r.enabled);
@@ -308,6 +311,7 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
 
     let mut guard = state().write().unwrap_or_else(|poisoned| {
         tracing::error!("[rules-engine] state lock poisoned on write; recovering");
+        state().clear_poison();
         poisoned.into_inner()
     });
 
