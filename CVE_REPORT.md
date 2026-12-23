@@ -1,8 +1,8 @@
 # OmniMon CVE Report
 
-Date: 2026-12-10
+Date: 2026-12-23
 Command: `python3 scripts/cve_report.py` (wraps `cargo audit` and `bun audit`; exit 0 clean, 1 findings, 2 incomplete)
-Result: **Rust: 0 advisories. Bun: 0 advisories.** (`cargo-audit` and `bun` were both available, so the run is complete.)
+Result: **Rust: 0 advisories. Bun: 0 advisories.** (`cargo-audit` and `bun` were both available, so the run is complete; `bun audit --prod --audit-level=high` also clean. `cargo audit` reports warnings only: 3 `unmaintained`, 4 `yanked` — no vulnerabilities, including none for `reqwest` 0.13.5 / `rustls` 0.23.46.)
 Lockfile SoT: `v4/Cargo.lock`, `v4/apps/desktop/bun.lock`
 
 ## Mitigations carried by the lockfiles
