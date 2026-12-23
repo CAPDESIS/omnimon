@@ -84,7 +84,7 @@ get_dmg_url() {
 verify_artifact() {
     local file_path="$1"
     local asset_name="${file_path##*/}"
-    local sums_url sums_file line count
+    local sums_url sums_file expected count actual
 
     sums_url=$(get_asset_url "SHA256SUMS\.txt")
     if [[ -z "$sums_url" ]]; then
@@ -95,21 +95,37 @@ verify_artifact() {
     info "Downloading SHA256SUMS.txt to verify ${asset_name}..."
     curl -fsSL -o "$sums_file" "$sums_url" || error "Failed to download SHA256SUMS.txt. Refusing to install an unverified artifact."
 
-    line=$(awk -v n="$asset_name" '{f=$NF; sub(/^\*/, "", f); if (f == n) print}' "$sums_file")
-    count=$(printf '%s\n' "$line" | grep -c .)
+    # Parse "<hash>  <name>" / "<hash> *<name>" lines in awk: the name is
+    # everything after the first field, so names with spaces match (#152).
+    # Rebuilding a sha256sum -c line from a parsed name breaks on spaces.
+    expected=$(awk -v n="$asset_name" '
+        {
+            line = $0
+            sub(/^\\/, "", line)
+            sp = index(line, " ")
+            if (sp == 0) next
+            rest = substr(line, sp + 1)
+            sub(/^[ \t]+/, "", rest)
+            sub(/^\*/, "", rest)
+            if (rest == n) print substr(line, 1, sp - 1)
+        }' "$sums_file")
+    count=$(printf '%s\n' "$expected" | grep -c .)
     if [[ "$count" -ne 1 ]]; then
         error "Expected exactly one SHA256 entry for ${asset_name} in SHA256SUMS.txt (found ${count}). Refusing to install."
     fi
 
     info "Verifying SHA256 checksum of ${asset_name}..."
     if command -v sha256sum >/dev/null 2>&1; then
-        (cd "$TMPDIR_INSTALL" && printf '%s\n' "$line" | sha256sum -c -) \
-            || error "SHA256 verification failed for ${asset_name}. Aborting install."
+        actual=$(sha256sum "$file_path" | awk '{print $1}')
     elif command -v shasum >/dev/null 2>&1; then
-        (cd "$TMPDIR_INSTALL" && printf '%s\n' "$line" | shasum -a 256 -c -) \
-            || error "SHA256 verification failed for ${asset_name}. Aborting install."
+        actual=$(shasum -a 256 "$file_path" | awk '{print $1}')
     else
         error "Neither sha256sum nor shasum is available. Refusing to install an unverified artifact."
+    fi
+    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+    actual=$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')
+    if [[ "$actual" != "$expected" ]]; then
+        error "SHA256 mismatch for ${asset_name} (expected ${expected}, got ${actual}). Aborting install."
     fi
     info "Checksum OK: ${asset_name}"
 }

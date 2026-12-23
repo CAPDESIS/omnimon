@@ -36,8 +36,15 @@ else:
     if "test:e2e" not in runs:
         errors.append("jobs.e2e does not run the Playwright suite (test:e2e)")
 
+pw = Path(__file__).resolve().parent.parent / "v4/apps/desktop/playwright.config.ts"
+pw_text = pw.read_text() if pw.exists() else ""
+if "retries: process.env.CI ? 1 : 0" not in pw_text:
+    errors.append("playwright.config.ts retries must stay pinned to `process.env.CI ? 1 : 0` (#152)")
+if "workers: process.env.CI ? 1 : undefined" not in pw_text:
+    errors.append("playwright.config.ts workers must stay pinned to `process.env.CI ? 1 : undefined` (#152)")
+
 if errors:
     print("E2E CI guard FAILED:")
     [print(f" - {e}") for e in errors]
     sys.exit(1)
-print("E2E CI guard OK: push=main, concurrency per-SHA on push, jobs.e2e runs test:e2e, no continue-on-error")
+print("E2E CI guard OK: push=main, concurrency per-SHA on push, jobs.e2e runs test:e2e, no continue-on-error, playwright retries/workers pinned")

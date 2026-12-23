@@ -28,6 +28,8 @@ on:
     # Local-first policy: PR/push validation runs on the developer machine.
     # Remote CI is manual or staggered daily to avoid runner bottlenecks.
     # Release/sign jobs stay gated to tags and workflow_dispatch (no daily deploys).
+    # GitHub cron always runs in UTC: Sundays 12:29 UTC, 16 min after
+    # release-policy (13 12) so the two weekly lanes never collide (#152).
     - cron: '29 12 * * 0'
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
@@ -195,6 +197,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: ./v4
 
+      # Serial on purpose (#152): core cloud/keychain-adjacent tests share
+      # process env and the login keychain mutex, and parallel runs flaked
+      # (2026-10-14). The hermetic fix kept --test-threads=1 global; scope it
+      # per-crate only with a plan to prove the shared-state tests isolated.
       - name: Run Backend Tests
         run: cargo test --workspace -- --test-threads=1
         working-directory: ./v4
@@ -331,6 +337,8 @@ jobs:
           # reported ~91.75% while honest RAW was ~82.84% on ci-runner-node (2026-07-31).
           # Ratcheted to 85 after T16 tests lifted honest workspace total to ~86.4% (2026-07-31).
           MIN_RAW=85
+          # --test-threads=1: same shared-state flake as the Backend Tests
+          # job above; keep coverage numbers comparable run-to-run (#152).
           cargo llvm-cov --workspace --fail-under-lines "${MIN_RAW}" -- --test-threads=1
           echo "Rust gate: RAW workspace lines >= ${MIN_RAW}%"
           echo "--- Legacy regex-filtered view (informational only, NOT the gate) ---"
