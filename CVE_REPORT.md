@@ -15,7 +15,7 @@ These advisories were reported against older versions in earlier revisions of th
 | `time` | 0.3.55 | `CVE-2026-25727` / `RUSTSEC-2026-0009` needs `>= 0.3.47` |
 | `h2` | 0.4.20 | `RUSTSEC-2026-0258` needs `>= 0.4.16` |
 | `url`, `cookie` | 2.5.9, 0.18.3 | `RUSTSEC-2026-0592` / `0594` mitigations (PR #114) |
-| `ed25519-dalek` | 3.0.0 | `RUSTSEC-2026-0620` mitigation (PR #119) |
+| `ed25519-dalek`, `curve25519-dalek` | 3.0.0, 5.1.0 | `RUSTSEC-2026-0620` is in `curve25519-dalek`, needs `>= 5.1.0`; it arrives through `ed25519-dalek` (PR #119) |
 | `glib`, `tauri` | 0.22.11, 2.13.1 | `GHSA-wrw7-89jp-8q8g` mitigation (CHANGELOG 6.8.2) |
 | `ws`, `undici`, `vite` | pinned `8.23.0`, `7.30.2`, `8.3.8` in `v4/apps/desktop/package.json` | exact pins protect against stale HIGH advisories |
 

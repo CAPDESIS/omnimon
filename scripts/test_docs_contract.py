@@ -303,7 +303,7 @@ class DocumentationContracts(unittest.TestCase):
         # must not send developers to a Node major that CI no longer pins.
         lock = read("v4/Cargo.lock")
         lock_versions = {}
-        for name in ("time", "h2", "url", "cookie", "ed25519-dalek", "glib"):
+        for name in ("time", "h2", "url", "cookie", "ed25519-dalek", "curve25519-dalek", "glib"):
             match = re.search(rf'name = "{name}"\nversion = "([^"]+)"', lock)
             self.assertIsNotNone(match, f"{name} missing from Cargo.lock")
             lock_versions[name] = match.group(1)
@@ -322,10 +322,14 @@ class DocumentationContracts(unittest.TestCase):
                 self.assertIn(advisory, section_682)
 
         ci = read(".github/workflows/omnimon-ci.yml")
-        node_pin = re.search(r'node-version:\s*"([^"]+)"', ci)
-        self.assertIsNotNone(node_pin, "omnimon-ci.yml no longer pins node-version")
         prereqs = read("v4/INSTALACION_PREREQUISITOS.md")
-        self.assertIn(node_pin.group(1), prereqs)
+        for tool, key in (("Node.js", "node-version"), ("Rust", "toolchain"), ("Bun", "bun-version")):
+            with self.subTest(tool=tool):
+                pins = set(re.findall(rf'\b{key}:\s*"([^"]+)"', ci))
+                self.assertEqual(len(pins), 1, f"omnimon-ci.yml must pin one {key}: {pins}")
+                row = re.search(rf"^\| \*\*{re.escape(tool)}\*\* \|([^|]+)\|", prereqs, re.M)
+                self.assertIsNotNone(row, f"{tool} row missing in prerequisites")
+                self.assertIn(pins.pop(), row.group(1))
         self.assertNotIn("setup_22.x", prereqs)
 
     def test_readme_en_es_section_parity(self):
