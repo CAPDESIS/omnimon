@@ -829,7 +829,7 @@ pub struct ChatResponse {
 /// Produce a stable 24-bit pseudonymous token for `input`. Shared by every
 /// privacy-mode helper so identical strings map to the same token across all
 /// redaction surfaces (name, path, URL, etc.).
-fn pseudonym(input: &str) -> u32 {
+pub(crate) fn pseudonym(input: &str) -> u32 {
     let mut hasher = DefaultHasher::new();
     input.hash(&mut hasher);
     (hasher.finish() & 0x00FF_FFFF) as u32
@@ -1107,7 +1107,7 @@ fn redact_string_for_key(s: &str, key: Option<&str>, names: &[&str]) -> String {
     }
 }
 
-fn redact_host_value(value: &str) -> String {
+pub(crate) fn redact_host_value(value: &str) -> String {
     // "203.0.113.7:443" keeps its port; only the host part is tokenized.
     if let Some((host, port)) = value.rsplit_once(':') {
         if !port.is_empty()
@@ -1120,7 +1120,7 @@ fn redact_host_value(value: &str) -> String {
     redact_hostname_or_ip(value, true)
 }
 
-fn scrub_free_text(s: &str, names: &[&str]) -> String {
+pub(crate) fn scrub_free_text(s: &str, names: &[&str]) -> String {
     let mut out = s.to_string();
     for name in names {
         if out.contains(name) {

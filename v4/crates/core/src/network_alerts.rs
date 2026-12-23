@@ -214,19 +214,37 @@ pub fn redact_alert(alert: &mut NetworkAlert, privacy_mode: bool) {
     if !privacy_mode {
         return;
     }
-    if let Some(name) = &alert.process_name {
-        alert.process_name = Some(crate::ai::redact_process_name(name, true));
+    // The raw values come from the alert itself, not from the process cache:
+    // that covers IPv6 and processes that already exited.
+    let mut replacements = Vec::new();
+    if let Some(destination) = &mut alert.destination {
+        let token = crate::ai::redact_host_value(destination);
+        replacements.push((std::mem::replace(destination, token.clone()), token));
     }
-    if let Some(destination) = &alert.destination {
-        alert.destination = Some(crate::ai::redact_hostname_or_ip(destination, true));
+    if let Some(name) = &mut alert.process_name {
+        let token = crate::ai::redact_process_name(name, true);
+        replacements.push((std::mem::replace(name, token.clone()), token));
     }
-    // The alert id embeds the candidate cooldown key, which for
-    // connection rules contains the raw destination (ip:port) (#150).
-    alert.id = crate::ai::redact_context_json(&alert.id, true);
-    alert.message = crate::ai::redact_context_json(&alert.message, true);
+    let scrub = |text: &str| {
+        let mut out = text.to_string();
+        for (raw, token) in replacements.iter().filter(|(raw, _)| !raw.is_empty()) {
+            out = out.replace(raw.as_str(), token);
+        }
+        crate::ai::scrub_free_text(&out, &[])
+    };
+    alert.message = scrub(&alert.message);
     for detail in &mut alert.details {
-        *detail = crate::ai::redact_context_json(detail, true);
+        *detail = scrub(detail);
     }
+    // The id embeds the cooldown key, which holds the raw destination. It is
+    // hashed instead of scrubbed because LAN addresses share one token, and the
+    // desktop drops alerts whose id repeats.
+    alert.id = format!(
+        "{}-{:06x}-{}",
+        alert.rule_id,
+        crate::ai::pseudonym(&alert.id),
+        alert.triggered_at_unix_ms
+    );
 }
 
 /// Mutable per-tick state for the alert evaluator. Holds debounce counters
@@ -1130,6 +1148,11 @@ mod tests {
             "message leaked IP: {}",
             alert.message
         );
+        assert!(
+            !alert.message.contains("chrome"),
+            "message leaked process: {}",
+            alert.message
+        );
         assert_ne!(alert.process_name.as_deref(), Some("chrome"));
         let destination = alert.destination.expect("destination kept");
         assert!(
@@ -1138,7 +1161,40 @@ mod tests {
         );
         for detail in &alert.details {
             assert!(!detail.contains("8.8.8.8"), "detail leaked IP: {detail}");
+            assert!(!detail.contains("chrome"), "detail leaked name: {detail}");
         }
+    }
+
+    #[test]
+    fn redact_alert_covers_ipv6_and_keeps_ids_distinct() {
+        let redacted = |destination: &str| {
+            let mut alert = NetworkAlert {
+                id: format!("port-watch-port-watch:{destination}-1000"),
+                rule_id: "port-watch".to_string(),
+                rule_name: "Puerto sospechoso".to_string(),
+                severity: AlertSeverity::Critical,
+                condition_kind: "unusual_port".to_string(),
+                message: format!("Puerto sospechoso en {destination}"),
+                triggered_at_unix_ms: 1_000,
+                notify_ai: true,
+                process_name: None,
+                pid: Some(42),
+                destination: Some(destination.to_string()),
+                bandwidth_mbps: None,
+                connection_count: None,
+                details: Vec::new(),
+            };
+            redact_alert(&mut alert, true);
+            alert
+        };
+        let v6 = format!("{:?}", redacted("2001:db8::7:4444"));
+        assert!(!v6.contains("2001:db8"), "alert leaked IPv6: {v6}");
+
+        // Both LAN hosts read "<lan>:4444"; the desktop dedupes by id.
+        let (a, b) = (redacted("10.0.0.5:4444"), redacted("10.0.0.6:4444"));
+        assert_eq!(a.destination, b.destination);
+        assert_ne!(a.id, b.id);
+        assert!(!a.id.contains("10.0.0.5"), "id leaked IP: {}", a.id);
     }
 
     #[test]

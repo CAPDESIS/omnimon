@@ -7,6 +7,7 @@ import { ipcAnalyzeContext } from "../lib/ipc";
 import { t } from "../lib/i18n";
 import { formatDynamicAlertMessage, formatDynamicAlertTitle, formatLocalizedLabel, formatNetworkAlertDetails, formatNetworkAlertMessage } from "../lib/localizedUi";
 import { aiProviderConfig, notificationLevel } from "./preferences";
+import { processes } from "./processes";
 import { askAiRequest, focusNetworkRequest } from "./uiActions";
 
 export interface FiredAlert {
@@ -438,7 +439,11 @@ export function clearNetworkAlerts(): void {
 }
 
 export function investigateNetworkAlert(alert: NetworkAlert): void {
-  focusNetworkRequest.set(alert.process_name ?? "");
+  // With privacy mode on the alert only carries a pseudonym, which matches no
+  // row in the network view: look the live process up by PID instead.
+  const redacted = /^process_[0-9a-f]{6}$/.test(alert.process_name ?? "");
+  const live = redacted ? get(processes).find((process) => process.pid === alert.pid) : undefined;
+  focusNetworkRequest.set(live?.name ?? alert.process_name ?? "");
 }
 
 export function askAiAboutNetworkAlert(alert: NetworkAlert): void {
