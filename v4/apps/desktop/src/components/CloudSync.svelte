@@ -2,6 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   import { t } from "../lib/i18n";
+  import { cloudSyncEnabled } from "../stores/preferences";
 
   import Button from "./Button.svelte";
 
@@ -86,6 +87,11 @@
 
 <div class="cloud-sync">
   <h3>{t("cloudSync.title")}</h3>
+  <label class="consent">
+    <input type="checkbox" bind:checked={$cloudSyncEnabled} />
+    {t("cloudSync.consent")}
+  </label>
+  <p class="fields">{t("cloudSync.fields")}</p>
   <div class="input-group">
      <label for="cloud-key">{t("cloudSync.apiKey")}</label>
     <input
@@ -102,7 +108,7 @@
     <Button variant="primary" onclick={saveKey} disabled={loadingKey || savingKey || syncing || !key.trim()}>
        {savingKey ? t("cloudSync.saving") : t("cloudSync.saveKey")}
       </Button>
-      <Button variant="secondary" onclick={syncNow} disabled={loadingKey || savingKey || syncing}>{syncing ? t("cloudSync.syncing") : t("cloudSync.syncNow")}</Button>
+      <Button variant="secondary" onclick={syncNow} disabled={loadingKey || savingKey || syncing || !$cloudSyncEnabled}>{syncing ? t("cloudSync.syncing") : t("cloudSync.syncNow")}</Button>
    </div>
   {#if status}
     <p class="status" class:error={syncState === "error"} class:success={syncState === "success"} role="status" aria-live="polite">{status}</p>
@@ -120,6 +126,18 @@
   .cloud-sync h3 {
     margin-top: 0;
     margin-bottom: 1rem;
+  }
+  .consent {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+    cursor: pointer;
+  }
+  .fields {
+    margin: 0 0 1rem;
+    font-size: 0.85rem;
+    color: var(--fg-muted, #999);
   }
   .input-group {
     margin-bottom: 1rem;

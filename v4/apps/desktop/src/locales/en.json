@@ -928,7 +928,9 @@
     "syncing": "Syncing...",
     "syncSuccess": "Sync completed ({bytes} bytes uploaded).",
     "saved": "Key saved successfully!",
-    "error": "Error: {error}"
+    "error": "Error: {error}",
+    "consent": "Allow cloud sync (off by default)",
+    "fields": "When you sync, OmniMon uploads a telemetry snapshot to CrabNebula: app version, CPU/memory/swap totals, network rates, total process count, and for up to 50 processes: PID, name, memory bytes, CPU %, network rates and whether each is a system process. Process paths and icons are never sent. The payload is encrypted with a key derived from your API key — the same key sent as Bearer — so CrabNebula can decrypt it: encryption protects the data in transit, not from the server."
   },
   "themeSelector": {
     "selectTheme": "Select theme",

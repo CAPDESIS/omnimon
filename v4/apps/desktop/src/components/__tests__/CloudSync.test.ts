@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import { invoke } from "@tauri-apps/api/core";
 
 import CloudSync from "../CloudSync.svelte";
+import { cloudSyncEnabled } from "../../stores/preferences";
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -14,6 +15,11 @@ describe("CloudSync", () => {
 
   beforeEach(() => {
     mockInvoke.mockReset();
+    cloudSyncEnabled.set(true);
+  });
+
+  afterEach(() => {
+    cloudSyncEnabled.set(false);
   });
 
   it("never receives the stored secret: has_cloud_key bool + saved placeholder (#340)", async () => {
@@ -51,6 +57,27 @@ describe("CloudSync", () => {
     expect(input).toHaveValue("");
     expect(input).toHaveAttribute("placeholder", "Enter your CrabNebula API key");
     expect(screen.getByText("Save key")).toBeDisabled();
+  });
+
+  it("keeps Sync disabled until cloud consent is granted (#241)", async () => {
+    cloudSyncEnabled.set(false);
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "has_cloud_key") return false;
+      throw new Error(`Unexpected command: ${String(command)}`);
+    });
+
+    render(CloudSync);
+
+    // Field declaration is always visible, consent starts off.
+    expect(await screen.findByText(/uploads a telemetry snapshot to CrabNebula/)).toBeInTheDocument();
+    expect(screen.getByText("Sync now")).toBeDisabled();
+
+    const consent = screen.getByLabelText(/Allow cloud sync/);
+    expect(consent).not.toBeChecked();
+    await fireEvent.click(consent);
+
+    expect(screen.getByText("Sync now")).toBeEnabled();
+    expect(mockInvoke).not.toHaveBeenCalledWith("sync_cloud");
   });
 
   it("saves a typed key, then clears the input and shows the saved placeholder (#340)", async () => {
