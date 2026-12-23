@@ -6,6 +6,7 @@ import {
   aiProviderConfig,
   idleThreshold,
   pollIntervalMs,
+  aiDailyLimit,
   automationIntervalSecs,
   aiCacheTtlMinutes,
   activeProfilePreset,
@@ -236,6 +237,49 @@ describe("loadPreferences", () => {
     expect(get(theme)).toBe("dark");
     expect(get(userMode)).toBe("basic");
     expect(get(tabPanelHeight)).toBe(240);
+  });
+
+  it("migrates files written before the interval knobs were unified (#240)", async () => {
+    mockStore.get.mockImplementation((key: string) => {
+      if (key === "refreshInterval") return 3000;
+      if (key === "pollIntervalMs") return 500;
+      if (key === "activeProfilePreset") return "general";
+      if (key === "profilePresets") return DEFAULT_PROFILE_PRESETS.map((preset) => ({ ...preset, pollIntervalMs: preset.id === "battery" ? 4000 : 500 }));
+      return undefined;
+    });
+
+    await loadPreferences();
+
+    // The visible interval wins over the dead 500 ms value.
+    expect(get(pollIntervalMs)).toBe(3000);
+    expect(get(refreshInterval)).toBe(3000);
+    expect(get(profilePresets).map((preset) => preset.pollIntervalMs)).toEqual([2000, 1500, 1000, 4000]);
+
+    await savePreferences();
+    expect(mockStore.set).toHaveBeenCalledWith("pollIntervalMs", 3000);
+    expect(mockStore.set).toHaveBeenCalledWith("refreshInterval", null);
+  });
+
+  it("keeps a user-chosen 500 ms preset once the knobs are unified (#240)", async () => {
+    mockStore.get.mockImplementation((key: string) => {
+      if (key === "refreshInterval") return null;
+      if (key === "pollIntervalMs") return 500;
+      if (key === "profilePresets") return DEFAULT_PROFILE_PRESETS.map((preset) => ({ ...preset, pollIntervalMs: 500 }));
+      return undefined;
+    });
+
+    await loadPreferences();
+
+    expect(get(pollIntervalMs)).toBe(500);
+    expect(get(profilePresets)[0].pollIntervalMs).toBe(500);
+  });
+
+  it("clamps a stored aiDailyLimit to the core ceiling and keeps 0 (#355)", async () => {
+    for (const [stored, expected] of [[50_000, 10_000], [10_000, 10_000], [0, 0]]) {
+      mockStore.get.mockImplementation((key: string) => (key === "aiDailyLimit" ? stored : undefined));
+      await loadPreferences();
+      expect(get(aiDailyLimit)).toBe(expected);
+    }
   });
 
   it("ignores out-of-range and invalid preference values", async () => {

@@ -219,7 +219,7 @@ The frontend communicates with Rust through Tauri's IPC bus. All commands are de
 
 | Event | Interval | Payload |
 |-------|----------|---------|
-| `metrics-update` | 2s | Full metrics snapshot |
+| `metrics-update` | Poll interval (`pollIntervalMs`, 1s to 10s) | Full metrics snapshot |
 | `network-update` | 5s | Network analysis snapshot |
 | `security-alert` | 900ms (deduped) | Dynamic rule alerts |
 | `network-alert` | 900ms (deduped) | Network threshold alerts |

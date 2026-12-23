@@ -26,11 +26,8 @@ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 const NETWORK_HISTORY_CAPACITY: usize = 60;
 
 /// Network analysis capture interval (every N watcher ticks).
-/// 3 watcher ticks (3 x poll interval; 9 s at the historical fixed tick).
+/// 3 watcher ticks = 3 x the configured poll interval.
 const NET_ANALYSIS_TICK_INTERVAL: u32 = 3;
-
-/// Watcher tick period in seconds (single source for the loop and the docs).
-pub const WATCHER_TICK_SECS: u64 = 3;
 
 /// Floor for the watcher tick derived from the user poll setting (#240):
 /// full process scans more often than this would burn CPU on a 24/7 daemon.
@@ -43,6 +40,17 @@ const MIN_WATCHER_TICK_MS: u64 = 1000;
 fn watcher_tick_duration(poll_interval_ms: u64) -> Duration {
     Duration::from_millis(
         poll_interval_ms.clamp(MIN_WATCHER_TICK_MS, crate::settings::MAX_POLL_INTERVAL_MS),
+    )
+}
+
+/// Watcher tick for the poll interval currently persisted in the settings
+/// (#240). Shared with the desktop `metrics-update` emitter so the scan and
+/// what the user sees move together.
+pub fn configured_tick_duration() -> Duration {
+    watcher_tick_duration(
+        crate::settings::read_settings()
+            .poll_interval_ms
+            .unwrap_or(crate::settings::DEFAULT_POLL_INTERVAL_MS),
     )
 }
 
@@ -338,18 +346,13 @@ pub fn start_watcher() {
                     *guard = initial;
                 }
 
-                let mut current_poll_ms = crate::settings::read_settings()
-                    .poll_interval_ms
-                    .unwrap_or(crate::settings::DEFAULT_POLL_INTERVAL_MS);
-                let mut interval = tokio::time::interval(watcher_tick_duration(current_poll_ms));
+                let mut period = configured_tick_duration();
+                let mut interval = tokio::time::interval(period);
                 loop {
                     interval.tick().await;
-                    let configured_poll_ms = crate::settings::read_settings()
-                        .poll_interval_ms
-                        .unwrap_or(crate::settings::DEFAULT_POLL_INTERVAL_MS);
-                    if configured_poll_ms != current_poll_ms {
-                        current_poll_ms = configured_poll_ms;
-                        let period = watcher_tick_duration(configured_poll_ms);
+                    let configured = configured_tick_duration();
+                    if configured != period {
+                        period = configured;
                         interval =
                             tokio::time::interval_at(tokio::time::Instant::now() + period, period);
                     }
@@ -584,6 +587,8 @@ pub fn get_filtered_connections(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use sysinfo::System;
 
     #[test]
     fn watcher_tick_duration_follows_poll_setting_with_floor_and_ceiling() {
@@ -603,8 +608,6 @@ mod tests {
             Duration::from_millis(crate::settings::MAX_POLL_INTERVAL_MS)
         );
     }
-    use super::*;
-    use sysinfo::System;
 
     #[test]
     fn swap_used_mb_from_falls_back_to_sysinfo_without_native() {

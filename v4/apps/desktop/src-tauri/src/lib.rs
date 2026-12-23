@@ -1383,8 +1383,8 @@ pub fn run() {
 
                 let app_for_metrics = app.handle().clone();
                 std::thread::spawn(move || loop {
-                    // Aligned to 5s to match backend watcher interval and reduce CPU usage
-                    std::thread::sleep(std::time::Duration::from_millis(5000));
+                    // Same cadence as the watcher that produces the data (#240).
+                    std::thread::sleep(macmon_core::watcher::configured_tick_duration());
                     if let Ok(metrics) = get_metrics(Some(1.0)) {
                         let _ = app_for_metrics.emit("metrics-update", metrics);
                     }
