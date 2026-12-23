@@ -22,7 +22,7 @@ describe("NavigationTabs (#349)", () => {
 
   it("defines a visible :focus-visible indicator for .tab (WCAG 2.4.7)", () => {
     // happy-dom does not cascade component <style> into getComputedStyle,
-    // so the indicator is asserted on the shipped stylesheet — removing
+    // so the indicator is asserted on the shipped stylesheet: removing
     // the :focus-visible rule fails this test (anti-mutation, per issue).
     const source = readFileSync(
       path.resolve(__dirname, "..", "layout", "NavigationTabs.svelte"),
