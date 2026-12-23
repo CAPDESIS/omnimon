@@ -1,35 +1,81 @@
 <script lang="ts">
   import { t } from "../../lib/i18n";
 
-  let { 
-    activeTab, 
+  type NavTab = "processes" | "network" | "browser" | "aichat" | "settings";
+
+  let {
+    activeTab,
     ontabchange,
     showNetwork = true,
     showBrowser = true
-  }: { 
-    activeTab: "processes" | "network" | "browser" | "aichat" | "settings";
-    ontabchange: (tab: "processes" | "network" | "browser" | "aichat" | "settings") => void;
+  }: {
+    activeTab: NavTab;
+    ontabchange: (tab: NavTab) => void;
     showNetwork?: boolean;
     showBrowser?: boolean;
   } = $props();
+
+  const ALL_TABS: NavTab[] = ["processes", "network", "browser", "aichat", "settings"];
+
+  function visibleTabs(): NavTab[] {
+    return ALL_TABS.filter(
+      (tab) => (tab !== "network" || showNetwork) && (tab !== "browser" || showBrowser),
+    );
+  }
+
+  // APG tabs pattern (#132), same shape as NetworkMap's tab bar:
+  // automatic activation + roving tabindex + focus follows selection.
+  function onTabListKeydown(event: KeyboardEvent) {
+    const tabs = visibleTabs();
+    const current = tabs.indexOf(activeTab);
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        nextIndex = (current + 1) % tabs.length;
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        nextIndex = (current - 1 + tabs.length) % tabs.length;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = tabs.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const next = tabs[nextIndex];
+    ontabchange(next);
+    document.getElementById(`nav-tab-${next}`)?.focus();
+  }
 </script>
 
-<div class="tabs-container" role="tablist">
-  <button 
-    role="tab" 
-    class="tab" 
-    class:active={activeTab === "processes"} 
+<div class="tabs-container" role="tablist" onkeydown={onTabListKeydown}>
+  <button
+    role="tab"
+    id="nav-tab-processes"
+    aria-controls="nav-panel-processes"
+    tabindex={activeTab === "processes" ? 0 : -1}
+    class="tab"
+    class:active={activeTab === "processes"}
     aria-selected={activeTab === "processes"}
     onclick={() => ontabchange("processes")}
   >
       {t("common.processes", { count: 0 }).split(' ')[0]}
   </button>
-  
+
   {#if showNetwork}
-    <button 
-      role="tab" 
-      class="tab" 
-      class:active={activeTab === "network"} 
+    <button
+      role="tab"
+      id="nav-tab-network"
+      aria-controls="nav-panel-network"
+      tabindex={activeTab === "network" ? 0 : -1}
+      class="tab"
+      class:active={activeTab === "network"}
       aria-selected={activeTab === "network"}
       onclick={() => ontabchange("network")}
     >
@@ -38,10 +84,13 @@
   {/if}
 
   {#if showBrowser}
-    <button 
-      role="tab" 
-      class="tab" 
-      class:active={activeTab === "browser"} 
+    <button
+      role="tab"
+      id="nav-tab-browser"
+      aria-controls="nav-panel-browser"
+      tabindex={activeTab === "browser" ? 0 : -1}
+      class="tab"
+      class:active={activeTab === "browser"}
       aria-selected={activeTab === "browser"}
       onclick={() => ontabchange("browser")}
     >
@@ -49,22 +98,28 @@
     </button>
   {/if}
 
-  <button 
-    role="tab" 
-    class="tab" 
-    class:active={activeTab === "aichat"} 
+  <button
+    role="tab"
+    id="nav-tab-aichat"
+    aria-controls="nav-panel-aichat"
+    tabindex={activeTab === "aichat" ? 0 : -1}
+    class="tab"
+    class:active={activeTab === "aichat"}
     aria-selected={activeTab === "aichat"}
     onclick={() => ontabchange("aichat")}
   >
     {t("aiChat.title")}
   </button>
-  
+
   <div class="tab-spacer"></div>
-  
-  <button 
-    role="tab" 
-    class="tab tab-settings" 
-    class:active={activeTab === "settings"} 
+
+  <button
+    role="tab"
+    id="nav-tab-settings"
+    aria-controls="nav-panel-settings"
+    tabindex={activeTab === "settings" ? 0 : -1}
+    class="tab tab-settings"
+    class:active={activeTab === "settings"}
     aria-selected={activeTab === "settings"}
     onclick={() => ontabchange("settings")}
   >

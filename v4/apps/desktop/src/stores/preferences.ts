@@ -828,6 +828,17 @@ export function initPreferenceSubscriptions(): () => void {
   };
 }
 
+/**
+ * Sets the font size clamped to [MIN_FONT_SIZE, MAX_FONT_SIZE] (#132).
+ * The toolbar number input writes through here: previously `bind:value`
+ * mutated only the toolbar's local prop copy, so typed values neither
+ * clamped nor reached `AppLayout`.
+ */
+export function setFontSize(value: number): void {
+  if (!Number.isFinite(value)) return;
+  fontSize.set(Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(value))));
+}
+
 /** Increases the font size by 1px, clamped to MAX_FONT_SIZE. */
 export function increaseFontSize(): void {
   fontSize.update((v) => Math.min(v + 1, MAX_FONT_SIZE));

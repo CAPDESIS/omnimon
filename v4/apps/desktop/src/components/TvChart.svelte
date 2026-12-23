@@ -4,6 +4,7 @@
   import { theme } from "../stores/preferences";
   import { t } from "../lib/i18n";
   import { formatRate, formatPercent } from "../lib/formatting";
+  import { withAlpha } from "../lib/colorAlpha";
   import type { MetricPoint } from "../stores/metricsHistory";
   import {
     createChart,
@@ -62,9 +63,8 @@
     return colorRef;
   }
 
-  function hexAlpha(hex: string, alpha: string): string {
-    return hex + alpha;
-  }
+  // Alpha application lives in lib/colorAlpha (#132): theme vars resolve
+  // to rgb()/oklch() strings, where `hex + alpha` concatenation is invalid.
 
   function fmtPercent(v: number): string {
     return formatPercent(v);
@@ -175,8 +175,8 @@
 
         const areaSeries = chart.addSeries(AreaSeries, {
           lineColor: color,
-          topColor: hexAlpha(color, sparkline ? "30" : "40"),
-          bottomColor: hexAlpha(color, "05"),
+          topColor: withAlpha(color, (sparkline ? 0x30 : 0x40) / 255),
+          bottomColor: withAlpha(color, 0x05 / 255),
           // The library renders fractional widths; its LineWidth type only lists 1-4.
           lineWidth: (sparkline ? 1.5 : 2) as 2,
           crosshairMarkerVisible: !sparkline,
@@ -278,8 +278,8 @@
         lastColors[i] = newColor;
         seriesApis[i].applyOptions({
           lineColor: newColor,
-          topColor: hexAlpha(newColor, sparkline ? "30" : "40"),
-          bottomColor: hexAlpha(newColor, "05"),
+          topColor: withAlpha(newColor, (sparkline ? 0x30 : 0x40) / 255),
+          bottomColor: withAlpha(newColor, 0x05 / 255),
         });
       }
     }

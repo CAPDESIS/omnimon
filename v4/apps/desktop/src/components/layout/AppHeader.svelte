@@ -26,7 +26,8 @@
     onopensettings,
     onopenhelp,
     ondecreasefont,
-    onincreasefont
+    onincreasefont,
+    onsetfont
   } = $props();
 </script>
 
@@ -57,6 +58,7 @@
     onopenhelp={onopenhelp}
     ondecreasefont={ondecreasefont}
     onincreasefont={onincreasefont}
+    onsetfont={onsetfont}
   />
 </div>
 

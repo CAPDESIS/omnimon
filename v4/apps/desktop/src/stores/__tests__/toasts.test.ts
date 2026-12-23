@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { get } from "svelte/store";
-import { toasts, addToast, dismissToast, toast, _resetToasts } from "../toasts";
+import { toasts, addToast, dismissToast, pauseToast, resumeToast, toast, _resetToasts, MAX_TOASTS } from "../toasts";
 
 describe("toasts store", () => {
   beforeEach(() => {
@@ -76,5 +76,29 @@ describe("toasts store", () => {
   it("error toast defaults to 6s duration", () => {
     toast.error("Err");
     expect(get(toasts)[0].duration).toBe(6000);
+  });
+
+  it("caps simultaneous toasts, dropping the oldest (#132)", () => {
+    for (let i = 0; i < MAX_TOASTS + 2; i++) {
+      addToast("info", `T${i}`, undefined, 4000);
+    }
+    const list = get(toasts);
+    expect(list).toHaveLength(MAX_TOASTS);
+    expect(list.map((t) => t.title)).toEqual(["T2", "T3", "T4", "T5"]);
+    // Evicted toasts' timers were cancelled: only the survivors' remain.
+    expect(vi.getTimerCount()).toBe(MAX_TOASTS);
+  });
+
+  it("pauseToast freezes auto-dismiss until resumeToast (#132)", () => {
+    const id = addToast("info", "Hover me", undefined, 2000);
+    vi.advanceTimersByTime(1500);
+    pauseToast(id);
+    vi.advanceTimersByTime(60000);
+    expect(get(toasts)).toHaveLength(1);
+    resumeToast(id);
+    vi.advanceTimersByTime(499);
+    expect(get(toasts)).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(get(toasts)).toHaveLength(0);
   });
 });
