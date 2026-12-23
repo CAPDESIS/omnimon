@@ -73,10 +73,11 @@ bun install
 bun run tauri dev
 ```
 
-**Nota:** Para captura de red en Linux, ejecuta con `sudo` o configura capabilities:
+**Nota:** Para captura de red en Linux, ejecuta con `sudo` o configura capabilities. Cargar/adjuntar los kprobes eBPF requiere `CAP_BPF`/`CAP_PERFMON` (no basta `cap_net_raw`):
 ```bash
-sudo setcap cap_net_raw+ep target/debug/omnimon-desktop
+sudo setcap cap_bpf,cap_perfmon,cap_net_raw+ep target/debug/omnimon-desktop
 ```
+Ten en cuenta que el objeto BPF (`tcp_udp_sendmsg.bpf.o`) aun no se incluye con la app: sin un objeto valido en la ruta configurada (`OMNIMON_EBPF_OBJECT`), la captura eBPF no estara disponible aunque existan las capabilities y se usara el fallback de conexiones.
 
 ---
 

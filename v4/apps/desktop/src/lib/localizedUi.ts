@@ -67,6 +67,20 @@ export function captureNeedsPrivilegeHint(
   return normalized.includes("libpcap") || normalized.includes("packet filter") || normalized === "pcap";
 }
 
+/**
+ * True when the backend reports eBPF but deep packet inspection is not
+ * active (#201): the Linux collector could not load its BPF object (none
+ * is bundled yet) and fell back, so the UI must say capture is
+ * unavailable instead of presenting the eBPF label as live.
+ */
+export function captureBackendUnavailableHint(
+  backend: string | null | undefined,
+  dpiActive: boolean,
+): boolean {
+  if (dpiActive) return false;
+  return (backend ?? "").trim().toLowerCase() === "ebpf";
+}
+
 export function formatPluginStatus(status: string, enabled: boolean): string {
   if (!enabled) return t("plugins.disabled");
   switch (status) {

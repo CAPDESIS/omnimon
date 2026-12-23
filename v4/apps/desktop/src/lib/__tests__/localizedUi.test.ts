@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { locale, t } from "../i18n";
 import {
   captureNeedsPrivilegeHint,
+  captureBackendUnavailableHint,
   formatCaptureBackendLabel,
   formatConnectionState,
   formatDirectionLabel,
@@ -317,5 +318,23 @@ describe("captureNeedsPrivilegeHint (#202)", () => {
   it("is case-insensitive on the backend label", () => {
     expect(captureNeedsPrivilegeHint("PACKET FILTER (LIBPCAP)", false, false)).toBe(true);
     expect(captureNeedsPrivilegeHint("LibPcap", false, false)).toBe(true);
+  });
+});
+
+describe("captureBackendUnavailableHint (#201)", () => {
+  it("shows unavailable when backend is eBPF and DPI is off", () => {
+    expect(captureBackendUnavailableHint("eBPF", false)).toBe(true);
+    expect(captureBackendUnavailableHint("ebpf", false)).toBe(true);
+    expect(captureBackendUnavailableHint(" eBPF ", false)).toBe(true);
+  });
+
+  it("hides it when DPI is active", () => {
+    expect(captureBackendUnavailableHint("eBPF", true)).toBe(false);
+  });
+
+  it("never shows it for other backends", () => {
+    for (const backend of ["Packet Filter (libpcap)", "WinDivert", "Unsupported", "unknown", "unavailable", "", null, undefined]) {
+      expect(captureBackendUnavailableHint(backend, false)).toBe(false);
+    }
   });
 });

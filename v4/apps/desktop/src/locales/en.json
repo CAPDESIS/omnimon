@@ -521,6 +521,7 @@
     "heavyDownloaders": "{count} process(es) consuming high bandwidth (e.g. {name}).",
     "captureBackendUnknown": "Unknown backend",
     "captureNeedsBpf": "Packet capture needs BPF permissions (ChmodBPF or a privileged helper) — showing fallback data",
+    "captureBackendUnavailable": "eBPF capture unavailable (BPF object not bundled) — showing fallback data",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",
