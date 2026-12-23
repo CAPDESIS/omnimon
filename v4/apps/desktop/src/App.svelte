@@ -335,7 +335,7 @@
 
   // Fail-closed key check (#192): without a stored key the AI surfaces
   // only fail later with dead-end errors, so say so up front with a CTA.
-  async function refreshApiKeyMissing(provider: AiProviderKind) {
+  async function refreshApiKeyMissing(provider: string) {
     if (!providerRequiresApiKey(provider)) {
       apiKeyMissing = false;
       return;
