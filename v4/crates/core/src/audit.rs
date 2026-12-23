@@ -329,6 +329,8 @@ mod tests {
             crate::crypto::decrypt_json(&key, &encrypted).expect("decrypt heartbeat");
 
         assert_eq!(decrypted.identification.tracked_processes, 10);
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

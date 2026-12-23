@@ -219,6 +219,8 @@ export const DEFAULT_REFRESH_INTERVAL_MS = DEFAULT_POLL_INTERVAL_MS;
 /**
  * Same store as `pollIntervalMs` (#240): the interval shown in Settings, the
  * presets and the Rust watcher share one knob, persisted as `pollIntervalMs`.
+ * Its load path already bounds persisted values to
+ * [MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS] with preset fallback (#160).
  */
 export const refreshInterval = pollIntervalMs;
 
@@ -666,7 +668,7 @@ export async function loadPreferences(): Promise<void> {
 
     const savedDisplayName = await store.get("displayName");
     if (typeof savedDisplayName === "string") {
-      displayName.set(savedDisplayName.trim() === "User" ? "" : savedDisplayName);
+      displayName.set(savedDisplayName.trim() === "User" ? "" : savedDisplayName.slice(0, 64));
     }
 
     const savedProfilePreset = await store.get("profilePreset");
@@ -678,8 +680,16 @@ export async function loadPreferences(): Promise<void> {
     const savedLayoutMode = await store.get("layoutMode");
     if (savedLayoutMode === "tabs" || savedLayoutMode === "split") layoutModeStore.set(savedLayoutMode);
 
+
     const savedFavoriteProcesses = await store.get("favoriteProcesses");
-    if (Array.isArray(savedFavoriteProcesses)) favoriteProcesses.set(savedFavoriteProcesses.filter(s => typeof s === "string"));
+    if (Array.isArray(savedFavoriteProcesses)) {
+      favoriteProcesses.set(
+        savedFavoriteProcesses
+          .filter(s => typeof s === "string")
+          .slice(0, 200)
+          .map(s => (s as string).slice(0, 128)),
+      );
+    }
 
     const savedNotificationLevel = await store.get("notificationLevel");
     if (savedNotificationLevel === "off" || savedNotificationLevel === "critical" || savedNotificationLevel === "all") notificationLevel.set(savedNotificationLevel);

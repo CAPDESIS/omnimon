@@ -830,7 +830,16 @@ impl PluginEngine {
             },
         );
 
-        self.persist(&state.plugins)?;
+        if let Err(err) = self.persist(&state.plugins) {
+            // The script was already written atomically; without a
+            // manifest entry a brand-new plugin would leave an orphan
+            // `.lua` behind (#160). On reinstall the new script already
+            // replaced the old one, so it stays.
+            if !exists {
+                let _ = fs::remove_file(&script_path);
+            }
+            return Err(err);
+        }
         Ok(descriptor_from(&plugin, state.runtime.get(&id)))
     }
 

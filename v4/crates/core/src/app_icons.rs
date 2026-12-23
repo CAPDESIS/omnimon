@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-use std::time::{Duration, Instant};
+use std::time::Instant;
+use std::time::{Duration, SystemTime};
 
 const MAX_ICON_CACHE_ENTRIES: usize = 2048;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -42,6 +43,57 @@ impl IconCacheState {
         self.order.push_back(key.clone());
         self.entries.insert(key, value);
     }
+}
+
+/// File-name prefixes of the on-disk icon cache in the temp dir
+/// (`omnimon-win-icon-<hash>.png`, `omnimon-icon-<hash>-<px>.png`).
+const ORPHAN_ICON_PREFIXES: [&str; 2] = ["omnimon-win-icon-", "omnimon-icon-"];
+/// On-disk icons older than this are treated as orphans (#160): the
+/// in-memory cache evicts by LRU, but the files it materialized were
+/// never reaped, so the temp dir grew without bound.
+const ORPHAN_ICON_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+
+fn is_orphan_icon_name(name: &str) -> bool {
+    ORPHAN_ICON_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn cleanup_orphan_icons_in(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        if !is_orphan_icon_name(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(mtime) = metadata.modified() else {
+            continue;
+        };
+        // A future mtime (clock skew) yields age 0 and is kept.
+        let age = now.duration_since(mtime).unwrap_or_default();
+        if age > max_age && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Delete stale on-disk icon cache files from the temp dir. Best-effort:
+/// per-entry failures are skipped and the number removed is returned.
+pub fn cleanup_orphan_icons() -> usize {
+    cleanup_orphan_icons_in(
+        &std::env::temp_dir(),
+        Duration::from_secs(ORPHAN_ICON_MAX_AGE_SECS),
+        SystemTime::now(),
+    )
 }
 
 type InFlightSignal = Arc<(Mutex<bool>, Condvar)>;
@@ -566,6 +618,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(from_xml.as_ref(), Some(&icon));
         assert_eq!(from_binary.as_ref(), Some(&icon));
+    }
+
+    #[test]
+    fn cleanup_orphan_icons_removes_only_stale_prefixed_files() {
+        let dir =
+            std::env::temp_dir().join(format!("omnimon-icon-cleanup-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create cleanup test dir");
+        let stale = dir.join("omnimon-win-icon-0123456789abcdef.png");
+        let fresh = dir.join("omnimon-icon-abc-256.png");
+        let unrelated = dir.join("unrelated-0123456789abcdef.png");
+        for path in [&stale, &fresh, &unrelated] {
+            fs::write(path, b"png").expect("write test icon");
+        }
+
+        // With the production 7-day horizon nothing just written is stale.
+        let now = SystemTime::now();
+        let removed_now = cleanup_orphan_icons_in(&dir, Duration::from_secs(7 * 24 * 3600), now);
+        assert_eq!(removed_now, 0);
+        assert!(fresh.exists() && stale.exists() && unrelated.exists());
+
+        // With a zero horizon every already-written file qualifies by age,
+        // so only the name prefix decides: both prefixed icons go, the
+        // unrelated file stays.
+        let removed_expired = cleanup_orphan_icons_in(&dir, Duration::ZERO, now);
+        assert_eq!(removed_expired, 2);
+        assert!(!stale.exists() && !fresh.exists());
+        assert!(unrelated.exists(), "non-icon temp files must be kept");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

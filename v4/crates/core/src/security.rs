@@ -217,6 +217,8 @@ mod tests {
 
         let labels = label_and_record_observations(&observations, &trail, &key).expect("record");
         assert_eq!(labels.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
