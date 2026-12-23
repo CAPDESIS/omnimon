@@ -330,6 +330,9 @@ pub fn evaluate_network_alerts(
         rule.enabled && matches!(rule.condition, AlertCondition::NewExternalConnection { .. })
     });
     let mut seen_external_destinations = HashSet::new();
+    // Destinations still inside the confirmation window of an `exclude_known`
+    // rule: they must not become "known" before they had a chance to alert.
+    let mut pending_destinations: HashSet<String> = HashSet::new();
 
     if track_external {
         for event in &snapshot.recent_connections {
@@ -340,62 +343,115 @@ pub fn evaluate_network_alerts(
     }
 
     for rule in rules.iter().filter(|rule| rule.enabled) {
-        let Some(candidate) = check_rule(rule, snapshot, prev_snapshot, history, state) else {
+        let candidates = check_rule(rule, snapshot, prev_snapshot, history, state);
+        if candidates.is_empty() {
             clear_rule_debounce(rule, state);
             continue;
-        };
-
-        let consecutive = state
-            .consecutive_matches
-            .entry(candidate.debounce_key.clone())
-            .and_modify(|count| *count = count.saturating_add(1))
-            .or_insert(1);
-
-        if *consecutive < REQUIRED_CONSECUTIVE_MATCHES {
-            continue;
         }
 
-        let cooldown_ms = u128::from(rule.cooldown_seconds) * 1000;
-        if cooldown_ms > 0
-            && state
+        let excludes_known = matches!(
+            rule.condition,
+            AlertCondition::NewExternalConnection {
+                exclude_known: true
+            }
+        );
+        if excludes_known {
+            // Several destinations debounce at once: drop only the counters
+            // of the ones that are gone from this snapshot.
+            retain_rule_debounce(rule, &candidates, state);
+        }
+
+        for candidate in candidates {
+            let consecutive = state
+                .consecutive_matches
+                .entry(candidate.debounce_key.clone())
+                .and_modify(|count| *count = count.saturating_add(1))
+                .or_insert(1);
+
+            if *consecutive < REQUIRED_CONSECUTIVE_MATCHES {
+                if excludes_known {
+                    pending_destinations.extend(candidate.destination);
+                }
+                continue;
+            }
+
+            let cooldown_ms = u128::from(rule.cooldown_seconds) * 1000;
+            if cooldown_ms > 0
+                && state
+                    .last_triggered_ms
+                    .get(&candidate.cooldown_key)
+                    .copied()
+                    .map(|last_triggered| {
+                        snapshot.captured_at_unix_ms.saturating_sub(last_triggered) < cooldown_ms
+                    })
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+
+            state
                 .last_triggered_ms
-                .get(&candidate.cooldown_key)
-                .copied()
-                .map(|last_triggered| {
-                    snapshot.captured_at_unix_ms.saturating_sub(last_triggered) < cooldown_ms
-                })
-                .unwrap_or(false)
-        {
-            continue;
+                .insert(candidate.cooldown_key.clone(), snapshot.captured_at_unix_ms);
+
+            alerts.push(NetworkAlert {
+                id: format!(
+                    "{}-{}-{}",
+                    rule.id, candidate.cooldown_key, snapshot.captured_at_unix_ms
+                ),
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                severity: rule.severity,
+                condition_kind: candidate.condition_kind,
+                message: candidate.message,
+                triggered_at_unix_ms: snapshot.captured_at_unix_ms,
+                notify_ai: rule.notify_ai,
+                process_name: candidate.process_name,
+                pid: candidate.pid,
+                destination: candidate.destination,
+                bandwidth_mbps: candidate.bandwidth_mbps,
+                connection_count: candidate.connection_count,
+                details: candidate.details,
+            });
         }
-
-        state
-            .last_triggered_ms
-            .insert(candidate.cooldown_key.clone(), snapshot.captured_at_unix_ms);
-
-        alerts.push(NetworkAlert {
-            id: format!(
-                "{}-{}-{}",
-                rule.id, candidate.cooldown_key, snapshot.captured_at_unix_ms
-            ),
-            rule_id: rule.id.clone(),
-            rule_name: rule.name.clone(),
-            severity: rule.severity,
-            condition_kind: candidate.condition_kind,
-            message: candidate.message,
-            triggered_at_unix_ms: snapshot.captured_at_unix_ms,
-            notify_ai: rule.notify_ai,
-            process_name: candidate.process_name,
-            pid: candidate.pid,
-            destination: candidate.destination,
-            bandwidth_mbps: candidate.bandwidth_mbps,
-            connection_count: candidate.connection_count,
-            details: candidate.details,
-        });
     }
 
-    state.remember_destinations(seen_external_destinations);
+    state.remember_destinations(
+        seen_external_destinations
+            .into_iter()
+            .filter(|destination| !pending_destinations.contains(destination)),
+    );
+    prune_expired_cooldowns(rules, snapshot.captured_at_unix_ms, state);
     alerts
+}
+
+/// Drop cooldown timestamps that can no longer suppress anything, so
+/// `last_triggered_ms` stays bounded in a 24/7 watcher (#320).
+fn prune_expired_cooldowns(rules: &[NetworkAlertRule], now_ms: u128, state: &mut EvaluatorState) {
+    let max_cooldown_ms = rules
+        .iter()
+        .filter(|rule| rule.enabled)
+        .map(|rule| u128::from(rule.cooldown_seconds) * 1000)
+        .max()
+        .unwrap_or(0);
+    state
+        .last_triggered_ms
+        .retain(|_, last_triggered| now_ms.saturating_sub(*last_triggered) < max_cooldown_ms);
+}
+
+/// Keep only the debounce counters of `rule` that match a current candidate.
+fn retain_rule_debounce(
+    rule: &NetworkAlertRule,
+    candidates: &[RuleCandidate],
+    state: &mut EvaluatorState,
+) {
+    let prefix = format!("{}:", rule.id);
+    let current: HashSet<&str> = candidates
+        .iter()
+        .map(|candidate| candidate.debounce_key.as_str())
+        .collect();
+    state
+        .consecutive_matches
+        .retain(|key, _| !key.starts_with(&prefix) || current.contains(key.as_str()));
 }
 
 fn clear_rule_debounce(rule: &NetworkAlertRule, state: &mut EvaluatorState) {
@@ -424,8 +480,8 @@ fn check_rule(
     _prev_snapshot: Option<&NetworkSnapshot>,
     history: &[NetworkSnapshot],
     state: &EvaluatorState,
-) -> Option<RuleCandidate> {
-    match &rule.condition {
+) -> Vec<RuleCandidate> {
+    let candidate = match &rule.condition {
         AlertCondition::HighBandwidth {
             threshold_mbps,
             direction,
@@ -438,7 +494,7 @@ fn check_rule(
             process.as_deref(),
         ),
         AlertCondition::NewExternalConnection { exclude_known } => {
-            check_new_external_connection(rule, snapshot, *exclude_known, state)
+            return check_new_external_connections(rule, snapshot, *exclude_known, state);
         }
         AlertCondition::UnusualPort { suspicious_ports } => {
             check_unusual_port(rule, snapshot, suspicious_ports)
@@ -454,7 +510,8 @@ fn check_rule(
         AlertCondition::SuspiciousDestination { patterns } => {
             check_suspicious_destination(rule, snapshot, patterns)
         }
-    }
+    };
+    candidate.into_iter().collect()
 }
 
 fn check_high_bandwidth(
@@ -532,33 +589,48 @@ fn check_high_bandwidth(
     })
 }
 
-fn check_new_external_connection(
+/// Candidates for the "new external connection" rule.
+///
+/// With `exclude_known` every distinct external destination that is not known
+/// yet is a candidate, so a known (or still debouncing) destination listed
+/// first cannot hide a new one (#320). Without it the rule keeps reporting the
+/// first external destination of the snapshot only.
+fn check_new_external_connections(
     rule: &NetworkAlertRule,
     snapshot: &NetworkSnapshot,
     exclude_known: bool,
     state: &EvaluatorState,
-) -> Option<RuleCandidate> {
-    let event = snapshot
-        .recent_connections
-        .iter()
-        .find(|event| is_external_ip(&event.dst_ip))?;
-    let destination = destination_key(event);
-    if exclude_known && state.known_destinations.contains(&destination) {
-        return None;
+) -> Vec<RuleCandidate> {
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for event in &snapshot.recent_connections {
+        if !is_external_ip(&event.dst_ip) {
+            continue;
+        }
+        let destination = destination_key(event);
+        if exclude_known
+            && (state.known_destinations.contains(&destination)
+                || !seen.insert(destination.clone()))
+        {
+            continue;
+        }
+        candidates.push(RuleCandidate {
+            debounce_key: format!("{}:{}", rule.id, destination),
+            cooldown_key: format!("{}:{}", rule.id, destination),
+            condition_kind: "new_external_connection".to_string(),
+            message: format!("Nueva conexión externa observada hacia {}", destination),
+            process_name: None,
+            pid: Some(event.pid),
+            destination: Some(destination),
+            bandwidth_mbps: None,
+            connection_count: None,
+            details: vec![format!("Source port: {}", event.src_port)],
+        });
+        if !exclude_known {
+            break;
+        }
     }
-
-    Some(RuleCandidate {
-        debounce_key: format!("{}:{}", rule.id, destination),
-        cooldown_key: format!("{}:{}", rule.id, destination),
-        condition_kind: "new_external_connection".to_string(),
-        message: format!("Nueva conexión externa observada hacia {}", destination),
-        process_name: None,
-        pid: Some(event.pid),
-        destination: Some(destination.clone()),
-        bandwidth_mbps: None,
-        connection_count: None,
-        details: vec![format!("Source port: {}", event.src_port)],
-    })
+    candidates
 }
 
 fn check_unusual_port(
@@ -1119,6 +1191,139 @@ mod tests {
     }
 
     #[test]
+    fn new_external_connection_exclude_known_fires_on_third_tick() {
+        // #320: si el destino se recuerda al final del primer tick, el
+        // segundo lo ve "conocido", borra el contador y la alerta nunca
+        // alcanza los 3 matches consecutivos.
+        let mut state = EvaluatorState::new();
+        let rules = vec![NetworkAlertRule {
+            id: "external-new".to_string(),
+            name: "Destinos nuevos".to_string(),
+            enabled: true,
+            condition: AlertCondition::NewExternalConnection {
+                exclude_known: true,
+            },
+            severity: AlertSeverity::Warning,
+            cooldown_seconds: 60,
+            notify_ai: false,
+        }];
+
+        let mut snapshot = sample();
+        snapshot.recent_connections = vec![ProcessConnectionEvent {
+            pid: 7,
+            protocol: TransportProtocol::Tcp,
+            direction: TrafficDirection::Outbound,
+            src_ip: "10.0.0.7".to_string(),
+            dst_ip: "1.1.1.1".to_string(),
+            src_port: 55_000,
+            dst_port: 443,
+            bytes: 256,
+        }];
+
+        assert!(evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state).is_empty());
+        snapshot.captured_at_unix_ms += 2_000;
+        assert!(evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state).is_empty());
+        snapshot.captured_at_unix_ms += 2_000;
+        let fired = evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state);
+        assert_eq!(fired.len(), 1, "la alerta debe disparar al tercer tick");
+        assert_eq!(fired[0].destination.as_deref(), Some("1.1.1.1:443"));
+        // Dentro del cooldown (60 s) no vuelve a disparar.
+        snapshot.captured_at_unix_ms += 2_000;
+        assert!(evaluate_network_alerts(&snapshot, None, &rules, &[], &mut state).is_empty());
+    }
+
+    fn exclude_known_rule(cooldown_seconds: u32) -> NetworkAlertRule {
+        NetworkAlertRule {
+            id: "external-new".to_string(),
+            name: "Destinos nuevos".to_string(),
+            enabled: true,
+            condition: AlertCondition::NewExternalConnection {
+                exclude_known: true,
+            },
+            severity: AlertSeverity::Warning,
+            cooldown_seconds,
+            notify_ai: false,
+        }
+    }
+
+    /// Runs one tick over `destinations` and returns the alerted destinations.
+    fn tick_external(
+        state: &mut EvaluatorState,
+        rules: &[NetworkAlertRule],
+        at_ms: u128,
+        destinations: &[&str],
+    ) -> Vec<String> {
+        let mut snapshot = sample();
+        snapshot.captured_at_unix_ms = at_ms;
+        snapshot.recent_connections = destinations
+            .iter()
+            .map(|ip| make_event(7, ip, 443))
+            .collect();
+        evaluate_network_alerts(&snapshot, None, rules, &[], state)
+            .into_iter()
+            .filter_map(|alert| alert.destination)
+            .collect()
+    }
+
+    #[test]
+    fn exclude_known_alerts_every_new_destination_once() {
+        let mut state = EvaluatorState::new();
+        let rules = vec![exclude_known_rule(1)];
+        let both = ["1.1.1.1", "8.8.8.8"];
+        assert!(tick_external(&mut state, &rules, 10_000, &both).is_empty());
+        assert!(tick_external(&mut state, &rules, 12_000, &both).is_empty());
+        assert_eq!(
+            tick_external(&mut state, &rules, 14_000, &both),
+            ["1.1.1.1:443", "8.8.8.8:443"]
+        );
+        // Long past the cooldown both stay silent: they are known now.
+        for at_ms in [60_000, 62_000, 64_000, 66_000] {
+            assert!(tick_external(&mut state, &rules, at_ms, &both).is_empty());
+        }
+        // A new destination listed after known ones still alerts.
+        let three = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+        assert!(tick_external(&mut state, &rules, 70_000, &three).is_empty());
+        assert!(tick_external(&mut state, &rules, 72_000, &three).is_empty());
+        assert_eq!(
+            tick_external(&mut state, &rules, 74_000, &three),
+            ["9.9.9.9:443"]
+        );
+    }
+
+    #[test]
+    fn exclude_known_interrupted_destination_restarts_its_window() {
+        let mut state = EvaluatorState::new();
+        let rules = vec![exclude_known_rule(0)];
+        let both = ["1.1.1.1", "8.8.8.8"];
+        assert!(tick_external(&mut state, &rules, 10_000, &both).is_empty());
+        // 1.1.1.1 disappears for one tick: neither counted nor remembered.
+        assert!(tick_external(&mut state, &rules, 12_000, &["8.8.8.8"]).is_empty());
+        assert_eq!(
+            tick_external(&mut state, &rules, 14_000, &both),
+            ["8.8.8.8:443"]
+        );
+        assert!(tick_external(&mut state, &rules, 16_000, &both).is_empty());
+        assert_eq!(
+            tick_external(&mut state, &rules, 18_000, &both),
+            ["1.1.1.1:443"]
+        );
+    }
+
+    #[test]
+    fn expired_cooldown_timestamps_are_pruned() {
+        let mut state = EvaluatorState::new();
+        let rules = vec![exclude_known_rule(10)];
+        for at_ms in [10_000, 12_000, 14_000] {
+            tick_external(&mut state, &rules, at_ms, &["1.1.1.1"]);
+        }
+        assert_eq!(state.last_triggered_ms.len(), 1);
+        tick_external(&mut state, &rules, 23_999, &["1.1.1.1"]);
+        assert_eq!(state.last_triggered_ms.len(), 1);
+        tick_external(&mut state, &rules, 24_000, &["1.1.1.1"]);
+        assert!(state.last_triggered_ms.is_empty());
+    }
+
+    #[test]
     fn suspicious_destination_rule_matches_regex_patterns() {
         let mut state = EvaluatorState::new();
         let rules = vec![NetworkAlertRule {
@@ -1448,7 +1653,9 @@ mod tests {
             make_event(42, "1.1.1.1", 80),
         ];
 
-        let external = check_new_external_connection(&rule, &snapshot, false, &state)
+        let external = check_new_external_connections(&rule, &snapshot, false, &state)
+            .into_iter()
+            .next()
             .expect("external connection candidate");
         assert!(
             external

@@ -6,6 +6,7 @@ import {
   aiProviderConfig,
   idleThreshold,
   pollIntervalMs,
+  aiDailyLimit,
   automationIntervalSecs,
   aiCacheTtlMinutes,
   activeProfilePreset,
@@ -41,6 +42,7 @@ import {
   MAX_IDLE_THRESHOLD,
   MIN_FONT_SIZE,
   MAX_FONT_SIZE,
+  refreshInterval,
 } from "../preferences";
 import { load } from "@tauri-apps/plugin-store";
 import { getCustomThemeOverrides } from "../../lib/theme";
@@ -89,6 +91,23 @@ beforeEach(() => {
   localePreference.set(DEFAULT_LOCALE);
   userMode.set(DEFAULT_USER_MODE);
   customTheme.set(null);
+});
+
+describe("loadPreferences store failure reporting (#149)", () => {
+  it("shows one error toast and keeps defaults when the store fails to load", async () => {
+    vi.resetModules();
+    mockLoad.mockRejectedValueOnce(new Error("corrupt preferences.json"));
+    const fresh = await import("../preferences");
+    const freshToasts = await import("../toasts");
+    freshToasts._resetToasts();
+    mockLoad.mockRejectedValueOnce(new Error("corrupt preferences.json"));
+    await fresh.loadPreferences();
+    await fresh.loadPreferences();
+    const items = freshToasts.toasts ? (await import("svelte/store")).get(freshToasts.toasts) : [];
+    const errors = items.filter((i: { level: string }) => i.level === "error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0].title).toBe("Could not load saved preferences");
+  });
 });
 
 describe("loadPreferences", () => {
@@ -235,6 +254,49 @@ describe("loadPreferences", () => {
     expect(get(theme)).toBe("dark");
     expect(get(userMode)).toBe("basic");
     expect(get(tabPanelHeight)).toBe(240);
+  });
+
+  it("migrates files written before the interval knobs were unified (#240)", async () => {
+    mockStore.get.mockImplementation((key: string) => {
+      if (key === "refreshInterval") return 3000;
+      if (key === "pollIntervalMs") return 500;
+      if (key === "activeProfilePreset") return "general";
+      if (key === "profilePresets") return DEFAULT_PROFILE_PRESETS.map((preset) => ({ ...preset, pollIntervalMs: preset.id === "battery" ? 4000 : 500 }));
+      return undefined;
+    });
+
+    await loadPreferences();
+
+    // The visible interval wins over the dead 500 ms value.
+    expect(get(pollIntervalMs)).toBe(3000);
+    expect(get(refreshInterval)).toBe(3000);
+    expect(get(profilePresets).map((preset) => preset.pollIntervalMs)).toEqual([2000, 1500, 1000, 4000]);
+
+    await savePreferences();
+    expect(mockStore.set).toHaveBeenCalledWith("pollIntervalMs", 3000);
+    expect(mockStore.set).toHaveBeenCalledWith("refreshInterval", null);
+  });
+
+  it("keeps a user-chosen 500 ms preset once the knobs are unified (#240)", async () => {
+    mockStore.get.mockImplementation((key: string) => {
+      if (key === "refreshInterval") return null;
+      if (key === "pollIntervalMs") return 500;
+      if (key === "profilePresets") return DEFAULT_PROFILE_PRESETS.map((preset) => ({ ...preset, pollIntervalMs: 500 }));
+      return undefined;
+    });
+
+    await loadPreferences();
+
+    expect(get(pollIntervalMs)).toBe(500);
+    expect(get(profilePresets)[0].pollIntervalMs).toBe(500);
+  });
+
+  it("clamps a stored aiDailyLimit to the core ceiling and keeps 0 (#355)", async () => {
+    for (const [stored, expected] of [[50_000, 10_000], [10_000, 10_000], [0, 0]]) {
+      mockStore.get.mockImplementation((key: string) => (key === "aiDailyLimit" ? stored : undefined));
+      await loadPreferences();
+      expect(get(aiDailyLimit)).toBe(expected);
+    }
   });
 
   it("ignores out-of-range and invalid preference values", async () => {
@@ -661,6 +723,21 @@ describe("profile preset helpers", () => {
     expect(get(activeProfilePreset)).toBe("developer");
     expect(get(idleThreshold)).toBe(DEFAULT_PROFILE_PRESETS[1].idleThreshold);
     expect(get(pollIntervalMs)).toBe(DEFAULT_PROFILE_PRESETS[1].pollIntervalMs);
+  });
+
+  it("poll interval values match the Rust preset table (#240)", () => {
+    const byId = new Map(DEFAULT_PROFILE_PRESETS.map((preset) => [preset.id, preset.pollIntervalMs]));
+    expect(byId.get("general")).toBe(2000);
+    expect(byId.get("developer")).toBe(1500);
+    expect(byId.get("gaming")).toBe(1000);
+    expect(byId.get("battery")).toBe(4000);
+  });
+
+  it("applyProfilePresetById also moves refreshInterval to the preset poll (#240)", () => {
+    expect(applyProfilePresetById("battery")).toBe(true);
+    expect(get(refreshInterval)).toBe(4000);
+    expect(applyProfilePresetById("gaming")).toBe(true);
+    expect(get(refreshInterval)).toBe(1000);
   });
 
   it("applyProfilePresetById devuelve false para preset inexistente", () => {

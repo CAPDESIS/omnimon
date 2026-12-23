@@ -187,6 +187,13 @@ describe("AIChat", () => {
     expect(screen.getByText("Send")).toBeInTheDocument();
   });
 
+  it("etiqueta accesible en el textarea de chat (#366)", () => {
+    const { container } = render(AIChat);
+    const textarea = container.querySelector("textarea.chat-input");
+    expect(textarea).not.toBeNull();
+    expect(textarea!.getAttribute("aria-label")).toBeTruthy();
+  });
+
   it("muestra mensajes en la lista", async () => {
     render(AIChat);
 
@@ -875,6 +882,104 @@ describe("AIChat", () => {
     await waitFor(() => {
       expect(mockKillProcess).toHaveBeenCalledWith(101, 1_700_000_000);
       expect(screen.getByText("Closed connection to 8.8.8.8:443 by terminating PID 101")).toBeInTheDocument();
+    });
+  });
+
+  it("confirma close_connection IPv6 usando el payload estructurado (#304)", async () => {
+    mockAiChat.mockResolvedValueOnce({
+      reply: "I can close that connection.",
+      tool_call: {
+        tool: "close_connection",
+        success: true,
+        details: "close_connection:101:2606:4700:4700::1111:443:1700000000",
+        payload: { pid: 101, dst_ip: "2606:4700:4700::1111", dst_port: 443, start_time: 1700000000 },
+      },
+    });
+    mockKillProcess.mockResolvedValueOnce(true);
+
+    render(AIChat);
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Close IPv6 connection" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => {
+      expect(mockKillProcess).toHaveBeenCalledWith(101, 1_700_000_000);
+      expect(screen.getByText("Closed connection to 2606:4700:4700::1111:443 by terminating PID 101")).toBeInTheDocument();
+    });
+  });
+
+  it("confirma close_connection IPv6 con respaldo anclado por la derecha (#304)", async () => {
+    mockAiChat.mockResolvedValueOnce({
+      reply: "I can close that connection.",
+      tool_call: {
+        tool: "close_connection",
+        success: true,
+        details: "close_connection:101:2606:4700:4700::1111:443:1700000000",
+      },
+    });
+    mockKillProcess.mockResolvedValueOnce(true);
+
+    render(AIChat);
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Close IPv6 connection legacy" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => {
+      expect(mockKillProcess).toHaveBeenCalledWith(101, 1_700_000_000);
+      expect(screen.getByText("Closed connection to 2606:4700:4700::1111:443 by terminating PID 101")).toBeInTheDocument();
+    });
+  });
+
+  it("ejecuta kill_by_name con ':' en el nombre usando el payload (#304)", async () => {
+    mockAiChat.mockResolvedValueOnce({
+      reply: "I can kill those processes.",
+      tool_call: {
+        tool: "kill_by_name",
+        success: true,
+        details: "kill_by_name:nginx: worker:101@1700000000",
+        payload: { name: "nginx: worker", targets: [{ pid: 101, start_time: 1700000000 }] },
+      },
+    });
+    mockKillProcesses.mockResolvedValueOnce({ killed: [101], failed: [] });
+
+    render(AIChat);
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Kill nginx workers" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => {
+      expect(mockKillProcesses).toHaveBeenCalledWith([{ pid: 101, startTime: 1_700_000_000 }]);
+      expect(screen.getByText('Killed 1/1 processes matching "nginx: worker"')).toBeInTheDocument();
+    });
+  });
+
+  it("ejecuta kill_by_name con ':' en el nombre con respaldo por la derecha (#304)", async () => {
+    mockAiChat.mockResolvedValueOnce({
+      reply: "I can kill those processes.",
+      tool_call: {
+        tool: "kill_by_name",
+        success: true,
+        details: "kill_by_name:nginx: worker:101@1700000000",
+      },
+    });
+    mockKillProcesses.mockResolvedValueOnce({ killed: [101], failed: [] });
+
+    render(AIChat);
+
+    const input = screen.getByPlaceholderText(/ask ai to act/i);
+    await fireEvent.input(input, { target: { value: "Kill nginx workers legacy" } });
+    await fireEvent.click(screen.getByText("Send"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => {
+      expect(mockKillProcesses).toHaveBeenCalledWith([{ pid: 101, startTime: 1_700_000_000 }]);
+      expect(screen.getByText('Killed 1/1 processes matching "nginx: worker"')).toBeInTheDocument();
     });
   });
 

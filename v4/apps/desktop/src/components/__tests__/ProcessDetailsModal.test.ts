@@ -373,6 +373,14 @@ describe("focus trap", () => {
     expect(document.activeElement).toBe(lastFocusable);
   });
 
+  it("includes the close button in the Tab cycle (#366)", () => {
+    render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn() } });
+    const dialog = screen.getByRole("dialog");
+    const closeBtn = screen.getByLabelText("Close");
+    expect(closeBtn.tabIndex).toBeGreaterThanOrEqual(0);
+    expect(getFocusableElements(dialog)).toContain(closeBtn);
+  });
+
   it("returns early when no focusable elements exist", async () => {
     render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn() } });
     const modal = screen.getByRole("dialog") as HTMLDivElement;

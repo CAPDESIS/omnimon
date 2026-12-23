@@ -997,6 +997,17 @@ fn claim_engine_start(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::SeqCst)
 }
 
+/// Ejecuta un poll bajo catch_unwind: un panic dentro de `poll_once`
+/// (p. ej. en el runtime Lua de un plugin) no debe matar el hilo del
+/// worker: con ENGINE_STARTED ya en true, un hilo muerto dejaría los
+/// plugins muertos en silencio para siempre (#333; mismo patrón que
+/// zombie_killer/automations).
+fn run_guarded_poll(poll: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).is_err() {
+        eprintln!("[plugins] panic in poll_once; skipping this cycle");
+    }
+}
+
 pub fn start_engine(app: AppHandle) -> Result<(), String> {
     if !claim_engine_start(&ENGINE_STARTED) {
         return Ok(());
@@ -1009,9 +1020,11 @@ pub fn start_engine(app: AppHandle) -> Result<(), String> {
         }
     };
     let worker = Arc::clone(&engine);
-    std::thread::spawn(move || loop {
-        worker.poll_once();
-        std::thread::sleep(Duration::from_secs(PLUGIN_LOOP_SECS));
+    macmon_core::shutdown::spawn_worker(move || loop {
+        run_guarded_poll(|| worker.poll_once());
+        if macmon_core::shutdown::sleep_interruptible(Duration::from_secs(PLUGIN_LOOP_SECS)) {
+            break;
+        }
     });
     Ok(())
 }
@@ -1908,6 +1921,22 @@ mod tests {
         assert!(claim_engine_start(&flag));
         assert!(!claim_engine_start(&flag));
         assert!(!claim_engine_start(&flag));
+    }
+
+    #[test]
+    fn guarded_poll_swallows_panic_and_next_poll_runs() {
+        let mut polls = 0;
+        run_guarded_poll(|| {
+            polls += 1;
+            panic!("boom in poll");
+        });
+        run_guarded_poll(|| {
+            polls += 1;
+        });
+        assert_eq!(
+            polls, 2,
+            "el panic no debe propagarse ni impedir el siguiente poll"
+        );
     }
 
     #[test]

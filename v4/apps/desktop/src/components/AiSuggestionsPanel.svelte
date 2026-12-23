@@ -80,10 +80,10 @@
     gap: 12px;
   }
   .ai-suggestion-pid {
-    opacity: 0.6;
+    color: var(--text-secondary);
     font-size: 0.85em;
   }
   .ai-suggestion-reason {
-    opacity: 0.85;
+    color: var(--text-secondary);
   }
 </style>

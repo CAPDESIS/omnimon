@@ -150,5 +150,4 @@ This document defines the JSON contract consumed by:
 ## Frontend integration notes
 
 - Apply rules: `invoke("apply_ai_rules", { payload })`
-- Read contract dynamically: `invoke("get_ai_rules_schema")`
 - Listen alerts: `listen("security-alert", ...)` (payload is `DynamicAlert`)

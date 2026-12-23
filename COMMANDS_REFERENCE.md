@@ -35,7 +35,7 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `omnimon settings get` | Read saved settings | `omnimon settings get` |
 | `omnimon settings set <key> <value>` | Update one setting | `omnimon settings set idle-threshold 2.5` |
 | `omnimon settings presets` | List all available profile presets | `omnimon settings presets` |
-| `omnimon settings use <id>` | Apply a shared profile preset by ID | `omnimon settings use battery-saver` |
+| `omnimon settings use <id>` | Apply a shared profile preset by ID | `omnimon settings use battery` |
 | `omnimon auth login <key>` | Save CrabNebula auth key | `omnimon auth login "cn_live_..."` |
 | `omnimon cloud sync --report-path <path>` | Upload an encrypted report | `omnimon cloud sync --report-path /tmp/omnimon_scan_report.enc` |
 | `omnimon security-scan [--cve-db <path>]` | Run a local security scan | `omnimon security-scan --cve-db ./cves.json` |
@@ -72,7 +72,6 @@ Global CLI flag: `--sync-keychain` (sync/check AI provider keys from the OS keyr
 | `save_ai_config` | `provider: string`, `model: string`, `key: string` | `void` |
 | `check_api_key` | `provider: string` | `boolean` |
 | `apply_ai_rules` | `payload: string` (max 64KB) | `number` of rules applied |
-| `get_ai_rules_schema` | none | JSON schema string |
 | `set_network_alert_rules` | `payload_json: string` (max 128KB) | `number` of rules configured |
 | `validate_api_key` | `provider: string`, `key: string` | `boolean` |
 | `analyze_processes` | `profile: string`, `provider: string`, `model: string` | `ProcessSuggestion[]` |
@@ -98,7 +97,7 @@ Global CLI flag: `--sync-keychain` (sync/check AI provider keys from the OS keyr
 | `set_zombie_killer_config` | `config: ZombieKillerConfig` | `void` |
 | `list_zombie_candidates` | none | `ZombieCandidate[]` |
 | `kill_zombie` | `pid: number`, `startTime: number` | `KillResult` |
-| `kill_all_zombies` | none | `KillResult[]` |
+| `kill_all_zombies` | `targets: { pid: number, startTime: number }[]` | `KillResult[]` |
 | `get_ai_daily_usage` | none | `[used: number, limit: number]` |
 
 ## Readable Output Expectations

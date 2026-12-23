@@ -55,9 +55,9 @@ const DEFAULT_AI_CONFIG: AiProviderConfig = {
 };
 
 const DEFAULT_PROFILE_PRESETS: ProfilePreset[] = [
-  { id: "general", label: "toolbar.general", idleThreshold: 1.0, pollIntervalMs: 500, automationIntervalSecs: 5, aiProfile: "general" },
-  { id: "developer", label: "toolbar.developer", idleThreshold: 0.6, pollIntervalMs: 500, automationIntervalSecs: 3, aiProfile: "developer" },
-  { id: "gaming", label: "toolbar.gaming", idleThreshold: 0.4, pollIntervalMs: 500, automationIntervalSecs: 2, aiProfile: "gaming" },
+  { id: "general", label: "toolbar.general", idleThreshold: 1.0, pollIntervalMs: 2000, automationIntervalSecs: 5, aiProfile: "general" },
+  { id: "developer", label: "toolbar.developer", idleThreshold: 0.6, pollIntervalMs: 1500, automationIntervalSecs: 3, aiProfile: "developer" },
+  { id: "gaming", label: "toolbar.gaming", idleThreshold: 0.4, pollIntervalMs: 1000, automationIntervalSecs: 2, aiProfile: "gaming" },
   { id: "battery", label: "toolbar.batterySaver", idleThreshold: 2.0, pollIntervalMs: 4000, automationIntervalSecs: 10, aiProfile: "battery" },
 ];
 
@@ -79,9 +79,12 @@ const MAX_NETWORK_PANEL_HEIGHT = 720;
 const DEFAULT_AI_CHAT_HEIGHT = 220;
 const MIN_AI_CHAT_HEIGHT = 140;
 const MAX_AI_CHAT_HEIGHT = 640;
-const DEFAULT_POLL_INTERVAL_MS = 500;
+const DEFAULT_POLL_INTERVAL_MS = 2000;
 const MIN_POLL_INTERVAL_MS = 500;
+const LEGACY_PRESET_POLL_INTERVAL_MS = 500;
 const MAX_POLL_INTERVAL_MS = 10_000;
+/** Same ceiling as `MAX_AI_DAILY_LIMIT` in the Rust core settings (#355). */
+const MAX_AI_DAILY_LIMIT = 10_000;
 const DEFAULT_AUTOMATION_INTERVAL_SECS = 5;
 const MIN_AUTOMATION_INTERVAL_SECS = 1;
 const MAX_AUTOMATION_INTERVAL_SECS = 300;
@@ -212,8 +215,12 @@ export const dashboardLayout = writable<"compact" | "standard" | "expanded">("st
 export const layoutModeStore = writable<"tabs" | "split">("tabs");
 
 /** Canonical default polling interval (ms); also what Reset to Defaults restores. */
-export const DEFAULT_REFRESH_INTERVAL_MS = 3000;
-export const refreshInterval = writable(DEFAULT_REFRESH_INTERVAL_MS);
+export const DEFAULT_REFRESH_INTERVAL_MS = DEFAULT_POLL_INTERVAL_MS;
+/**
+ * Same store as `pollIntervalMs` (#240): the interval shown in Settings, the
+ * presets and the Rust watcher share one knob, persisted as `pollIntervalMs`.
+ */
+export const refreshInterval = pollIntervalMs;
 
 export const favoriteProcesses = writable<string[]>([]);
 export const notificationLevel = writable<"off" | "critical" | "all">("all");
@@ -413,6 +420,13 @@ function sanitizeProfilePreset(raw: unknown): ProfilePreset | null {
   };
 }
 
+/** Presets shipped before #240 persisted a dead 500 ms value; move built-ins to the real one. */
+function upgradeLegacyPresetCadence(preset: ProfilePreset): ProfilePreset {
+  const builtIn = DEFAULT_PROFILE_PRESETS.find((entry) => entry.id === preset.id);
+  if (!builtIn || preset.pollIntervalMs !== LEGACY_PRESET_POLL_INTERVAL_MS) return preset;
+  return { ...preset, pollIntervalMs: builtIn.pollIntervalMs };
+}
+
 function sanitizeProfilePresets(raw: unknown): ProfilePreset[] {
   if (!Array.isArray(raw)) return [...DEFAULT_PROFILE_PRESETS];
   const seen = new Set<string>();
@@ -467,16 +481,22 @@ export function setProfilePresets(nextPresets: ProfilePreset[]): void {
 }
 
 let storeInstance: { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void>; save(): Promise<void> } | null = null;
+let storeLoadFailureReported = false;
 
 async function getStore() {
   if (storeInstance) return storeInstance;
   try {
     const { load } = await import("@tauri-apps/plugin-store");
     storeInstance = await load("preferences.json", { autoSave: false, defaults: {} });
+    storeLoadFailureReported = false;
     console.debug("[PREFERENCES] Loaded Tauri store instance.");
     return storeInstance;
   } catch (err) {
     console.warn("[PREFERENCES] Failed to load Tauri store instance:", err);
+    if (!storeLoadFailureReported) {
+      storeLoadFailureReported = true;
+      toast.error(t("toast.preferencesLoadFailedTitle"));
+    }
     return null;
   }
 }
@@ -526,7 +546,12 @@ export async function loadPreferences(): Promise<void> {
     networkAlertRules.set(sanitizeNetworkAlertRules(savedNetworkAlertRules));
 
     const savedProfilePresets = await store.get("profilePresets");
-    const sanitizedPresets = sanitizeProfilePresets(savedProfilePresets);
+    // A numeric `refreshInterval` marks a file written before both intervals
+    // were unified (#240): it holds the value the user actually saw.
+    const legacyRefreshInterval = await store.get("refreshInterval");
+    const hasLegacyCadence = typeof legacyRefreshInterval === "number";
+    const loadedPresets = sanitizeProfilePresets(savedProfilePresets);
+    const sanitizedPresets = hasLegacyCadence ? loadedPresets.map(upgradeLegacyPresetCadence) : loadedPresets;
     setProfilePresets(sanitizedPresets);
 
     const savedActiveProfilePreset = await store.get("activeProfilePreset");
@@ -544,7 +569,7 @@ export async function loadPreferences(): Promise<void> {
       idleThreshold.set(fallbackPreset.idleThreshold);
     }
 
-    const savedPollIntervalMs = await store.get("pollIntervalMs");
+    const savedPollIntervalMs = hasLegacyCadence ? legacyRefreshInterval : await store.get("pollIntervalMs");
     if (typeof savedPollIntervalMs === "number" && savedPollIntervalMs >= MIN_POLL_INTERVAL_MS && savedPollIntervalMs <= MAX_POLL_INTERVAL_MS) {
       pollIntervalMs.set(Math.round(savedPollIntervalMs));
     } else if (fallbackPreset) {
@@ -581,8 +606,8 @@ export async function loadPreferences(): Promise<void> {
     const savedAiDailyLimit = await store.get("aiDailyLimit");
     if (savedAiDailyLimit === null || savedAiDailyLimit === undefined) {
       aiDailyLimit.set(null);
-    } else if (typeof savedAiDailyLimit === "number" && Number.isInteger(savedAiDailyLimit) && savedAiDailyLimit >= 0 && savedAiDailyLimit <= 100_000) {
-      aiDailyLimit.set(savedAiDailyLimit);
+    } else if (typeof savedAiDailyLimit === "number" && Number.isInteger(savedAiDailyLimit) && savedAiDailyLimit >= 0) {
+      aiDailyLimit.set(Math.min(savedAiDailyLimit, MAX_AI_DAILY_LIMIT));
     }
 
     const savedCustomTheme = await store.get("customTheme");
@@ -645,9 +670,6 @@ export async function loadPreferences(): Promise<void> {
 
     const savedLayoutMode = await store.get("layoutMode");
     if (savedLayoutMode === "tabs" || savedLayoutMode === "split") layoutModeStore.set(savedLayoutMode);
-
-    const savedRefreshInterval = await store.get("refreshInterval");
-    if (typeof savedRefreshInterval === "number") refreshInterval.set(savedRefreshInterval);
 
     const savedFavoriteProcesses = await store.get("favoriteProcesses");
     if (Array.isArray(savedFavoriteProcesses)) favoriteProcesses.set(savedFavoriteProcesses.filter(s => typeof s === "string"));
@@ -714,7 +736,8 @@ export async function savePreferences(): Promise<void> {
     await store.set("dashboardLayout", get(dashboardLayout));
     await store.set("layoutMode", get(layoutModeStore));
         // Actually, Svelte's `get` works with any store that has a `.subscribe` method. 
-    await store.set("refreshInterval", get(refreshInterval));
+    // Unified into `pollIntervalMs` (#240); null retires the legacy key.
+    await store.set("refreshInterval", null);
     await store.set("favoriteProcesses", get(favoriteProcesses));
     await store.set("notificationLevel", get(notificationLevel));
 
@@ -763,7 +786,6 @@ export function initPreferenceSubscriptions(): () => void {
     profilePreset.subscribe(() => debouncedSave()),
     dashboardLayout.subscribe(() => debouncedSave()),
     layoutModeStore.subscribe(() => debouncedSave()),
-    refreshInterval.subscribe(() => debouncedSave()),
     favoriteProcesses.subscribe(() => debouncedSave()),
     notificationLevel.subscribe(() => debouncedSave()),
 

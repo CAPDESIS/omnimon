@@ -11,6 +11,8 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
+use crate::{read_ui_locale, UiLocale};
+
 use macmon_core::zombie_killer::{self, ZombieCandidate, ZombieKillerConfig};
 
 const STORE_FILE: &str = "zombie_killer.json";
@@ -104,38 +106,6 @@ fn save_config(app: &AppHandle, config: &ZombieKillerConfig) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UiLocale {
-    En,
-    Es,
-}
-
-fn detect_system_locale() -> UiLocale {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(v) = std::env::var(key) {
-            if v.to_ascii_lowercase().starts_with("es") {
-                return UiLocale::Es;
-            }
-        }
-    }
-    UiLocale::En
-}
-
-fn read_ui_locale(app: &AppHandle) -> UiLocale {
-    if let Ok(store) = app.store("preferences.json") {
-        if let Some(v) = store.get("localePreference") {
-            if let Some(s) = v.as_str() {
-                return match s {
-                    "es" => UiLocale::Es,
-                    "en" => UiLocale::En,
-                    _ => detect_system_locale(),
-                };
-            }
-        }
-    }
-    detect_system_locale()
-}
-
 fn notification_title(locale: UiLocale, killed: bool) -> &'static str {
     match (locale, killed) {
         (UiLocale::Es, true) => "Zombie eliminado",
@@ -226,9 +196,35 @@ pub fn kill_zombie(pid: u32, start_time: u64) -> Result<macmon_core::killer::Kil
     Ok(result)
 }
 
+/// One confirmed kill target from the frontend's kill-all dialog snapshot
+/// (#297): the dialog lists a specific set of zombies, and the command must
+/// act only on that set even if the candidate list refreshes meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KillAllTarget {
+    pub pid: u32,
+    pub start_time: u64,
+}
+
+/// Select the store entries whose `(pid, start_time)` the user confirmed.
+/// Matching the pair (not the pid alone) keeps a recycled pid with a
+/// different start time out of the confirmed set.
+fn select_confirmed_zombies<'a>(
+    zombies: &'a [ZombieCandidate],
+    targets: &[KillAllTarget],
+) -> Vec<&'a ZombieCandidate> {
+    let confirmed: HashSet<(u32, u64)> = targets.iter().map(|t| (t.pid, t.start_time)).collect();
+    zombies
+        .iter()
+        .filter(|z| confirmed.contains(&(z.pid, z.start_time)))
+        .collect()
+}
+
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-pub fn kill_all_zombies() -> Result<Vec<macmon_core::killer::KillResult>, String> {
+pub fn kill_all_zombies(
+    targets: Vec<KillAllTarget>,
+) -> Result<Vec<macmon_core::killer::KillResult>, String> {
     macmon_core::rate_limit::check_rate_limit(
         "kill_all_zombies",
         &macmon_core::rate_limit::profiles::KILL,
@@ -240,9 +236,10 @@ pub fn kill_all_zombies() -> Result<Vec<macmon_core::killer::KillResult>, String
         let nk = read_lock_or_recover(&config_arc).never_kill.clone();
         (z, nk)
     };
-    let mut results = Vec::with_capacity(zombies.len());
+    let selected = select_confirmed_zombies(&zombies, &targets);
+    let mut results = Vec::with_capacity(selected.len());
     let mut killed_keys: HashSet<ProcessKey> = HashSet::new();
-    for z in &zombies {
+    for z in selected {
         match identified_kill_for_zombie(z, &never_kill) {
             Ok(r) => {
                 killed_keys.insert((z.pid, z.start_time));
@@ -290,7 +287,7 @@ pub fn start_engine(app: AppHandle) {
 
     let _ = get_zombie_killer_config(app.clone());
 
-    std::thread::spawn(move || {
+    macmon_core::shutdown::spawn_worker(move || {
         // `first_seen[(pid, start_time)]` = unix seconds when the process first
         // crossed the thresholds. The value is tiny (u64) so we clone freely.
         let mut first_seen: HashMap<ProcessKey, u64> = HashMap::new();
@@ -299,7 +296,9 @@ pub fn start_engine(app: AppHandle) {
         let mut notified: HashSet<ProcessKey> = HashSet::new();
 
         loop {
-            std::thread::sleep(Duration::from_secs(TICK_INTERVAL_SECS));
+            if macmon_core::shutdown::sleep_interruptible(Duration::from_secs(TICK_INTERVAL_SECS)) {
+                break;
+            }
 
             // Run the tick body under catch_unwind. If rules evaluation, a kill,
             // or a store write panics, we log and skip this cycle instead of
@@ -348,7 +347,6 @@ fn run_tick(
         )
     });
 
-    let locale = read_ui_locale(app);
     let mut notifications_sent = 0usize;
     for z in &confirmed {
         let key: ProcessKey = (z.pid, z.start_time);
@@ -365,7 +363,10 @@ fn run_tick(
             }
         }
 
-        if notifications_sent < MAX_NOTIFICATIONS_PER_TICK {
+        if notifications_sent < MAX_NOTIFICATIONS_PER_TICK
+            && crate::os_notification_allowed(crate::read_notification_level(app), is_kill)
+        {
+            let locale = read_ui_locale(app);
             if let Err(e) = app
                 .notification()
                 .builder()
@@ -480,14 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn detect_system_locale_is_valid() {
-        assert!(matches!(
-            detect_system_locale(),
-            UiLocale::En | UiLocale::Es
-        ));
-    }
-
-    #[test]
     fn notification_body_covers_all_locale_branches() {
         for locale in [UiLocale::En, UiLocale::Es] {
             for killed in [true, false] {
@@ -588,8 +581,8 @@ mod tests {
         assert!(missing_start.is_err());
         let result = kill_zombie(u32::MAX - 11, 1_700_000_000);
         assert!(result.is_err() || result.is_ok());
-        let all = kill_all_zombies();
-        assert!(all.is_ok());
+        let all = kill_all_zombies(Vec::new()).expect("empty confirmed set is a no-op");
+        assert!(all.is_empty(), "empty confirmed set must kill nothing");
     }
 
     #[test]
@@ -607,5 +600,55 @@ mod tests {
         };
         let err = identified_kill_for_zombie(&z, &[]).expect_err("start_time 0 must not SIGTERM");
         assert!(err.contains("start_time"), "{err}");
+    }
+
+    #[test]
+    fn select_confirmed_zombies_matches_pid_and_start_time_297() {
+        fn zombie(pid: u32, start_time: u64) -> ZombieCandidate {
+            ZombieCandidate {
+                pid,
+                name: "proc".into(),
+                exec_name: "proc".into(),
+                exe_path: None,
+                cpu_pct: 99.0,
+                memory_bytes: 1024,
+                age_secs: 3600,
+                reason: macmon_core::zombie_killer::ZombieReason::CpuSustained,
+                start_time,
+            }
+        }
+        let list = vec![zombie(100, 1000), zombie(200, 2000), zombie(100, 3000)];
+
+        // Same pid, different start_time: only the confirmed pair is selected.
+        let one = select_confirmed_zombies(
+            &list,
+            &[KillAllTarget {
+                pid: 100,
+                start_time: 3000,
+            }],
+        );
+        assert_eq!(one.len(), 1);
+        assert_eq!((one[0].pid, one[0].start_time), (100, 3000));
+
+        // Empty confirmation selects nothing (kill-all with empty dialog).
+        assert!(select_confirmed_zombies(&list, &[]).is_empty());
+
+        // Full snapshot selects exactly its members, in store order; an
+        // unconfirmed extra entry (list grew during the dialog) is excluded.
+        let full = select_confirmed_zombies(
+            &list,
+            &[
+                KillAllTarget {
+                    pid: 200,
+                    start_time: 2000,
+                },
+                KillAllTarget {
+                    pid: 100,
+                    start_time: 1000,
+                },
+            ],
+        );
+        let keys: Vec<(u32, u64)> = full.iter().map(|z| (z.pid, z.start_time)).collect();
+        assert_eq!(keys, vec![(100, 1000), (200, 2000)]);
     }
 }

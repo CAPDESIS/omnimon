@@ -63,7 +63,7 @@ describe("ProfileSettings", () => {
     const balancedBtn = screen.getByText("Balanced");
     await fireEvent.click(balancedBtn);
     expect(get(profilePreset)).toBe("balanced");
-    expect(get(refreshInterval)).toBe(3000);
+    expect(get(refreshInterval)).toBe(2000);
   });
 
   it("adds and removes favorite processes", async () => {
@@ -103,7 +103,7 @@ describe("ProfileSettings", () => {
       expect(get(displayName)).toBe("");
       expect(get(profilePreset)).toBe("balanced");
       expect(get(dashboardLayout)).toBe("standard");
-      expect(get(refreshInterval)).toBe(3000);
+      expect(get(refreshInterval)).toBe(2000);
       expect(get(favoriteProcesses)).toEqual([]);
       expect(get(notificationLevel)).toBe("all");
       expect(get(aiPrivacyMode)).toBe(false);

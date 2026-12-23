@@ -1,13 +1,11 @@
 # OmniMon V6 Global Distribution Architecture
 
 ## 1. Apple Notarization
-*   Utilizando `actions/checkout@v4` y `tauri-apps/tauri-action@v0`.
-*   Añadido proceso de firma con certificados en GitHub Secrets (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`).
-*   Notarización automática con `APPLE_ID` y `APPLE_APP_SPECIFIC_PASSWORD`.
+*   **Estado: pendiente.** El pipeline (`.github/workflows/omnimon-ci.yml`) firma los artefactos con Ed25519/SHA-256 y la firma de actualizaciones de Tauri (`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`); no hay secretos `APPLE_*` ni paso `notarytool` todavía. La referencia canónica del pendiente es `docs/ROADMAP.md`.
 
 ## 2. Cross-platform Native Packages
-*   **Windows**: Soporte `msix` habilitado.
+*   **Windows**: paquetes `msi` (targets de `tauri.conf.json`: `msi`, `appimage`, `deb`, `rpm`, `dmg`); `msix` no está habilitado.
 *   **Linux**: Paquetes `.deb`, `.rpm` y `AppImage` configurados en `tauri.conf.json`.
 
-## 3. Homebrew Formula
-*   Script Ruby proporcionado para permitir `brew install omnimon`.
+## 3. Homebrew Cask
+*   Cask en `distribution/homebrew/omnimon.rb` (tap `chochy2001/homebrew-omnimon`, `Casks/omnimon.rb`): `brew install --cask omnimon`. No existe fórmula (`Formula/omnimon.rb`) ni instalación sin `--cask`.

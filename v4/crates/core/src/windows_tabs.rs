@@ -14,8 +14,8 @@ use crate::browser::{BrowserKind, BrowserTab};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, TRUE};
+use windows::core::{BOOL, PWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
 };
@@ -229,11 +229,11 @@ fn uia_list_tabs(windows: &[BrowserWindow]) -> Result<Vec<BrowserTab>, String> {
                     let mut v = VARIANT::default();
                     // VT_I4 variant with the control type ID
                     (*v.Anonymous.Anonymous).vt = VT_I4;
-                    (*v.Anonymous.Anonymous).Anonymous.lVal = tab_item_id as i32;
+                    (*v.Anonymous.Anonymous).Anonymous.lVal = tab_item_id;
                     v
                 };
                 let condition =
-                    match automation.CreatePropertyCondition(UIA_ControlTypePropertyId, variant) {
+                    match automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &variant) {
                         Ok(c) => c,
                         Err(_) => continue,
                     };

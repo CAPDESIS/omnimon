@@ -577,6 +577,7 @@ pub async fn analyze_with_ai_key(
     // OpenAI-compatible endpoint (OpenRouter, Gemini)
     let body = serde_json::json!({
         "model": model,
+        "max_tokens": MAX_TOKENS_ANALYSIS,
         "messages": [
             {
                 "role": "system",
@@ -703,6 +704,7 @@ pub async fn analyze_context_key(
         // OpenAI-compatible
         let body = serde_json::json!({
             "model": model,
+            "max_tokens": MAX_TOKENS_CONTEXT,
             "messages": [
                 { "role": "system", "content": system_msg },
                 { "role": "user", "content": context }
@@ -756,6 +758,23 @@ fn tool_result(tool: &str, success: bool, details: impl Into<String>) -> ToolRes
         success,
         details: details.into(),
         payload: None,
+    }
+}
+
+/// Como [`tool_result`] pero con payload estructurado: los valores que
+/// contienen ':' (IPv6, nombres de proceso POSIX) no sobreviven a un
+/// `details` delimitado por ':'; el frontend debe leer el payload (#304).
+fn tool_result_with_payload(
+    tool: &str,
+    success: bool,
+    details: impl Into<String>,
+    payload: serde_json::Value,
+) -> ToolResult {
+    ToolResult {
+        tool: tool.into(),
+        success,
+        details: details.into(),
+        payload: Some(payload),
     }
 }
 
@@ -865,13 +884,21 @@ pub fn redact_hostname_or_ip(value: &str, privacy_mode: bool) -> String {
 fn is_private_ip(ip: &std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.octets()[0] == 0 // 0.0.0.0/8 (incluye la wildcard 0.0.0.0)
+        }
         IpAddr::V6(v6) => {
             let segs = v6.segments();
             v6.is_loopback()
-                // fc00::/7 (unique local) + fe80::/10 (link-local)
-                || (segs[0] & 0xfe00) == 0xfc00
-                || (segs[0] & 0xffc0) == 0xfe80
+                || v6.is_unspecified() // ::
+                || v6.is_multicast() // ff00::/8
+                || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                || (segs[0] & 0xffc0) == 0xfe80 // fe80::/10 link local
         }
     }
 }
@@ -1344,13 +1371,18 @@ pub fn execute_tool_call(
                 );
             }
 
-            tool_result(
+            tool_result_with_payload(
                 "kill_process",
                 true,
                 format!(
                     "kill_process:{}:{}:{}",
                     pid, proc_info.name, proc_info.start_time
                 ),
+                serde_json::json!({
+                    "pid": pid,
+                    "name": proc_info.name,
+                    "start_time": proc_info.start_time,
+                }),
             )
         }
         "kill_by_name" => {
@@ -1380,10 +1412,17 @@ pub fn execute_tool_call(
                 .collect::<Vec<_>>()
                 .join(",");
 
-            tool_result(
+            tool_result_with_payload(
                 "kill_by_name",
                 true,
                 format!("kill_by_name:{}:{}", name, pids_csv),
+                serde_json::json!({
+                    "name": name,
+                    "targets": matching
+                        .iter()
+                        .map(|(pid, start)| serde_json::json!({ "pid": pid, "start_time": start }))
+                        .collect::<Vec<_>>(),
+                }),
             )
         }
         "close_tabs" => {
@@ -1406,6 +1445,19 @@ pub fn execute_tool_call(
                     "add_automation_rule",
                     false,
                     "tool_automation_rule_missing_fields",
+                );
+            }
+            // El schema del rules_engine core no tiene kind de CPU
+            // (RuleKind no lo incluye): una regla "cpu" se persistiría como
+            // ProcessMemory sin umbral (que nunca dispara) reportando
+            // éxito. Fallo explícito en su lugar (#331); las reglas CPU
+            // viven en el AutomationRule del desktop, que intercepta esta
+            // tool antes de llegar aquí.
+            if args["metric"].as_str() == Some("cpu") {
+                return tool_result(
+                    "add_automation_rule",
+                    false,
+                    "tool_automation_rule_unsupported_metric",
                 );
             }
             let call = RawToolCall {
@@ -1704,6 +1756,19 @@ fn is_locale_tag(tag: &str) -> bool {
     }
 }
 
+/// `&s[..max]` sin partir un carácter UTF-8: si `max` cae en mitad de un
+/// carácter multibyte, retrocede hasta el límite anterior (#303).
+fn truncate_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Send a chat message to the AI and optionally execute tool calls.
 pub async fn chat_with_tools(
     provider: AiProvider,
@@ -1753,10 +1818,7 @@ pub async fn chat_with_tools(
         eprintln!("[ai-chat] anthropic response status={}", status.as_u16());
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
-            eprintln!(
-                "[ai-chat] ERROR body: {}",
-                &body_text[..body_text.len().min(500)]
-            );
+            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1778,6 +1840,7 @@ pub async fn chat_with_tools(
         openai_msgs.extend(msg_array.iter().cloned());
         let body = serde_json::json!({
             "model": model,
+            "max_tokens": MAX_TOKENS_CHAT,
             "messages": openai_msgs
         });
         let resp = send_with_retry(|| {
@@ -1798,10 +1861,7 @@ pub async fn chat_with_tools(
         );
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
-            eprintln!(
-                "[ai-chat] ERROR body: {}",
-                &body_text[..body_text.len().min(500)]
-            );
+            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1900,6 +1960,7 @@ where
         openai_msgs.extend(msg_array.iter().cloned());
         let body = json!({
             "model": model,
+            "max_tokens": MAX_TOKENS_CHAT,
             "messages": openai_msgs,
             "stream": true
         });
@@ -1934,6 +1995,115 @@ where
     Ok((full_text, tool_call))
 }
 
+/// Upper bound for one SSE line. A server that never sends a line break must
+/// not grow the buffer without limit (#305).
+const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+
+/// Reassembles SSE lines from raw network chunks (#305).
+///
+/// Chunks are not aligned to UTF-8 boundaries, so bytes are buffered and only
+/// complete lines are decoded: a multibyte character split between two chunks
+/// never turns into U+FFFD.
+#[derive(Default)]
+struct SseLineBuffer {
+    pending: Vec<u8>,
+}
+
+impl SseLineBuffer {
+    /// Appends `chunk` and hands every complete line to `on_line`. Returns
+    /// `Ok(true)` as soon as the handler asks to stop.
+    fn push(
+        &mut self,
+        chunk: &[u8],
+        on_line: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<bool, String> {
+        // Bytes that were already pending hold no line break.
+        let mut scan_from = self.pending.len();
+        self.pending.extend_from_slice(chunk);
+
+        let mut line_start = 0;
+        let mut stop = false;
+        while let Some(offset) = self.pending[scan_from..].iter().position(|b| *b == b'\n') {
+            let line_end = scan_from + offset;
+            stop = deliver_sse_line(&self.pending[line_start..line_end], on_line);
+            line_start = line_end + 1;
+            scan_from = line_start;
+            if stop {
+                break;
+            }
+        }
+        self.pending.drain(..line_start);
+
+        if !stop && self.pending.len() > MAX_SSE_LINE_BYTES {
+            return Err(format!(
+                "AI stream line exceeds {MAX_SSE_LINE_BYTES} bytes without a line break"
+            ));
+        }
+        Ok(stop)
+    }
+
+    /// Delivers the unterminated last line once the stream reaches EOF.
+    fn finish(&mut self, on_line: &mut dyn FnMut(&str) -> bool) {
+        let rest = std::mem::take(&mut self.pending);
+        deliver_sse_line(&rest, on_line);
+    }
+}
+
+fn deliver_sse_line(raw: &[u8], on_line: &mut dyn FnMut(&str) -> bool) -> bool {
+    let line = String::from_utf8_lossy(raw);
+    let line = line.trim_end();
+    !line.is_empty() && on_line(line)
+}
+
+/// Payload of a `data` field. The space after the colon is optional in SSE.
+fn sse_data(line: &str) -> Option<&str> {
+    let data = line.strip_prefix("data:")?;
+    Some(data.strip_prefix(' ').unwrap_or(data))
+}
+
+/// Handles one line of an OpenAI-compatible stream; returns true on `[DONE]`.
+fn handle_openai_sse_line(line: &str, full_text: &mut String, on_token: &dyn Fn(&str)) -> bool {
+    let Some(data) = sse_data(line) else {
+        return false;
+    };
+    if data == "[DONE]" {
+        return true;
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+        if let Some(content) = parsed
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("delta"))
+            .and_then(|d| d.get("content"))
+            .and_then(|c| c.as_str())
+        {
+            full_text.push_str(content);
+            on_token(content);
+        }
+    }
+    false
+}
+
+/// Handles one line of an Anthropic stream. It never asks to stop.
+fn handle_anthropic_sse_line(line: &str, full_text: &mut String, on_token: &dyn Fn(&str)) -> bool {
+    let Some(data) = sse_data(line) else {
+        return false;
+    };
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+        if parsed.get("type").and_then(|t| t.as_str()) == Some("content_block_delta") {
+            if let Some(text) = parsed
+                .get("delta")
+                .and_then(|d| d.get("text"))
+                .and_then(|t| t.as_str())
+            {
+                full_text.push_str(text);
+                on_token(text);
+            }
+        }
+    }
+    false
+}
+
 /// Reads an OpenAI-compatible SSE stream and emits tokens via the callback.
 /// Returns the full assembled text.
 async fn read_sse_stream_openai<F>(
@@ -1944,40 +2114,19 @@ where
     F: Fn(&str) + Send + Sync,
 {
     let mut full_text = String::new();
-    let mut buffer = String::new();
+    let mut lines = SseLineBuffer::default();
     let mut stream = resp.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim_end().to_string();
-            buffer = buffer[pos + 1..].to_string();
-
-            if line.is_empty() {
-                continue;
-            }
-
-            if let Some(data) = line.strip_prefix("data: ") {
-                if data == "[DONE]" {
-                    return Ok(full_text);
-                }
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
-                    if let Some(content) = parsed
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|c| c.get("delta"))
-                        .and_then(|d| d.get("content"))
-                        .and_then(|c| c.as_str())
-                    {
-                        full_text.push_str(content);
-                        on_token(content);
-                    }
-                }
-            }
+        let done = lines.push(&chunk, &mut |line| {
+            handle_openai_sse_line(line, &mut full_text, on_token)
+        })?;
+        if done {
+            return Ok(full_text);
         }
     }
+    lines.finish(&mut |line| handle_openai_sse_line(line, &mut full_text, on_token));
     Ok(full_text)
 }
 
@@ -1991,38 +2140,16 @@ where
     F: Fn(&str) + Send + Sync,
 {
     let mut full_text = String::new();
-    let mut buffer = String::new();
+    let mut lines = SseLineBuffer::default();
     let mut stream = resp.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim_end().to_string();
-            buffer = buffer[pos + 1..].to_string();
-
-            if line.is_empty() {
-                continue;
-            }
-
-            if let Some(data) = line.strip_prefix("data: ") {
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
-                    let event_type = parsed.get("type").and_then(|t| t.as_str());
-                    if event_type == Some("content_block_delta") {
-                        if let Some(text) = parsed
-                            .get("delta")
-                            .and_then(|d| d.get("text"))
-                            .and_then(|t| t.as_str())
-                        {
-                            full_text.push_str(text);
-                            on_token(text);
-                        }
-                    }
-                }
-            }
-        }
+        lines.push(&chunk, &mut |line| {
+            handle_anthropic_sse_line(line, &mut full_text, on_token)
+        })?;
     }
+    lines.finish(&mut |line| handle_anthropic_sse_line(line, &mut full_text, on_token));
     Ok(full_text)
 }
 
@@ -2423,6 +2550,131 @@ mod tests {
     /// `OMNIMON_*_API_URL` env vars and the shared `AI_CACHE`) so the
     /// suite passes under `cargo test`'s default parallel execution.
     static AI_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    // --- truncate_bytes: nunca parte un carácter UTF-8 (#303) ---
+
+    #[test]
+    fn truncate_bytes_never_splits_multibyte_at_limit() {
+        // 499 ASCII + 'á' (2 bytes): el byte 500 cae en mitad del carácter.
+        let mut body = "a".repeat(499);
+        body.push('\u{e1}');
+        body.push_str(&"b".repeat(100));
+        let out = truncate_bytes(&body, 500);
+        assert_eq!(out.len(), 499);
+        assert!(out.chars().all(|c| c == 'a'));
+    }
+
+    #[test]
+    fn truncate_bytes_backs_over_four_byte_char() {
+        // 498 ASCII + '🔥' (4 bytes): límite 500 dentro del emoji.
+        let mut body = "a".repeat(498);
+        body.push('\u{1F525}');
+        body.push_str(&"b".repeat(100));
+        let out = truncate_bytes(&body, 500);
+        assert_eq!(out.len(), 498);
+    }
+
+    #[test]
+    fn truncate_bytes_keeps_short_and_exact_ascii() {
+        assert_eq!(truncate_bytes("abc", 500), "abc");
+        let exact = "a".repeat(500);
+        assert_eq!(truncate_bytes(&exact, 500), exact);
+        let over = "a".repeat(501);
+        assert_eq!(truncate_bytes(&over, 500).len(), 500);
+    }
+
+    // --- SSE reassembly from raw chunks (#305) ---
+
+    type SseLineHandler = fn(&str, &mut String, &dyn Fn(&str)) -> bool;
+
+    /// Feeds `chunks` through the production line buffer and `handler`;
+    /// returns the assembled text and the emitted tokens.
+    fn run_sse(handler: SseLineHandler, chunks: &[&[u8]]) -> Result<(String, Vec<String>), String> {
+        let tokens = std::cell::RefCell::new(Vec::new());
+        let on_token = |token: &str| tokens.borrow_mut().push(token.to_string());
+        let mut full_text = String::new();
+        let mut lines = SseLineBuffer::default();
+        let mut done = false;
+        for chunk in chunks {
+            done = lines.push(chunk, &mut |line| handler(line, &mut full_text, &on_token))?;
+            if done {
+                break;
+            }
+        }
+        if !done {
+            lines.finish(&mut |line| handler(line, &mut full_text, &on_token));
+        }
+        Ok((full_text, tokens.into_inner()))
+    }
+
+    const SSE_TEXT: &str = "diagn\u{f3}stico \u{2014} \u{f1}and\u{fa} \u{1F680}";
+
+    fn sse_frames() -> [(SseLineHandler, String); 2] {
+        [
+            (
+                handle_openai_sse_line,
+                format!(r#"data: {{"choices":[{{"delta":{{"content":"{SSE_TEXT}"}}}}]}}"#),
+            ),
+            (
+                handle_anthropic_sse_line,
+                format!(
+                    r#"data: {{"type":"content_block_delta","delta":{{"text":"{SSE_TEXT}"}}}}"#
+                ),
+            ),
+        ]
+    }
+
+    #[test]
+    fn sse_multibyte_text_survives_every_possible_chunk_split() {
+        for (handler, frame) in sse_frames() {
+            let stream = format!("{frame}\n\n");
+            let bytes = stream.as_bytes();
+            for cut in 0..=bytes.len() {
+                let (text, tokens) =
+                    run_sse(handler, &[&bytes[..cut], &bytes[cut..]]).expect("stream");
+                assert_eq!(text, SSE_TEXT, "cut at byte {cut}");
+                assert_eq!(tokens, [SSE_TEXT], "cut at byte {cut}");
+            }
+        }
+    }
+
+    #[test]
+    fn sse_last_frame_without_line_break_is_delivered_at_eof() {
+        for (handler, frame) in sse_frames() {
+            let (text, tokens) = run_sse(handler, &[frame.as_bytes()]).expect("stream");
+            assert_eq!(text, SSE_TEXT);
+            assert_eq!(tokens, [SSE_TEXT]);
+        }
+    }
+
+    #[test]
+    fn sse_accepts_data_field_without_space_and_crlf() {
+        for (handler, frame) in sse_frames() {
+            let stream = format!("{}\r\n\r\n", frame.replacen("data: ", "data:", 1));
+            let (text, _) = run_sse(handler, &[stream.as_bytes()]).expect("stream");
+            assert_eq!(text, SSE_TEXT);
+        }
+    }
+
+    #[test]
+    fn sse_done_marker_stops_the_openai_stream() {
+        let stream = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+            "data: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n",
+        );
+        let (text, _) = run_sse(handle_openai_sse_line, &[stream.as_bytes()]).expect("stream");
+        assert_eq!(text, "a");
+    }
+
+    #[test]
+    fn sse_line_without_break_is_bounded() {
+        let half = vec![b'x'; MAX_SSE_LINE_BYTES / 2];
+        assert!(run_sse(handle_openai_sse_line, &[&half, &half]).is_ok());
+        let err = run_sse(handle_openai_sse_line, &[&half, &half, b"x"])
+            .expect_err("oversized line must fail");
+        assert!(err.contains("without a line break"), "{err}");
+    }
 
     // --- Env URL override validation (#341) ---
 
@@ -3007,6 +3259,16 @@ mod tests {
             kill_ok.details,
             "kill_process:4242:Google Chrome:1700000000"
         );
+        // Payload estructurado: el frontend no debe depender de partir
+        // `details` por ':' (#304).
+        assert_eq!(
+            kill_ok.payload,
+            Some(serde_json::json!({
+                "pid": 4242,
+                "name": "Google Chrome",
+                "start_time": 1_700_000_000,
+            }))
+        );
 
         let kill_missing =
             execute_tool_call("kill_process", &serde_json::json!({ "pid": 9999 }), &state);
@@ -3020,6 +3282,38 @@ mod tests {
         );
         assert!(kill_by_name.success);
         assert_eq!(kill_by_name.details, "kill_by_name:chrome:4242@1700000000");
+        assert_eq!(
+            kill_by_name.payload,
+            Some(serde_json::json!({
+                "name": "chrome",
+                "targets": [{ "pid": 4242, "start_time": 1_700_000_000 }],
+            }))
+        );
+
+        // Nombre con ':' (nginx: worker): el payload conserva el nombre
+        // completo; partir `details` por ':' lo truncaba (#304).
+        let colon_state = crate::watcher::SystemState {
+            cached_process_info: vec![crate::watcher::CachedProcessInfo {
+                pid: 4243,
+                name: "nginx: worker".to_string(),
+                start_time: 1_700_000_100,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let kill_colon = execute_tool_call(
+            "kill_by_name",
+            &serde_json::json!({ "name": "nginx: worker" }),
+            &colon_state,
+        );
+        assert!(kill_colon.success);
+        assert_eq!(
+            kill_colon.payload,
+            Some(serde_json::json!({
+                "name": "nginx: worker",
+                "targets": [{ "pid": 4243, "start_time": 1_700_000_100 }],
+            }))
+        );
 
         let close_tabs = execute_tool_call(
             "close_tabs",
@@ -3074,6 +3368,33 @@ mod tests {
             "add_automation_rule must persist rule in rules_engine"
         );
         assert!(crate::rules_engine::remove_rule_by_id("ram-watch").unwrap());
+
+        // metric "cpu": el schema del rules_engine core no tiene kind de
+        // CPU; persistirla como ProcessMemory sin umbral crearía una
+        // regla que nunca dispara reportando éxito (#331). Debe fallar
+        // explícito y NO persistir.
+        let add_cpu = execute_tool_call(
+            "add_automation_rule",
+            &serde_json::json!({
+                "id": "cpu-watch",
+                "process_pattern": "Chrome",
+                "metric": "cpu",
+                "threshold": 90,
+                "duration_secs": 30,
+                "action": "alert"
+            }),
+            &state,
+        );
+        assert!(!add_cpu.success);
+        assert!(add_cpu
+            .details
+            .contains("tool_automation_rule_unsupported_metric"));
+        assert!(
+            !crate::rules_engine::active_rules()
+                .iter()
+                .any(|r| r.id == "cpu-watch"),
+            "cpu rule must not persist as a dead rule"
+        );
 
         let add_failure = execute_tool_call(
             "add_automation_rule",
@@ -3166,6 +3487,35 @@ mod tests {
         );
         assert!(ok.success);
         assert_eq!(ok.details, "close_connection:7:8.8.8.8:443:1700000000");
+        assert_eq!(
+            ok.payload,
+            Some(serde_json::json!({
+                "pid": 7,
+                "dst_ip": "8.8.8.8",
+                "dst_port": 443,
+                "start_time": 1_700_000_000,
+            }))
+        );
+
+        // IPv6: dst_ip contiene ':': solo el payload es parseable sin
+        // ambigüedad (#304).
+        for dst_ip in ["::1", "2606:4700:4700::1111"] {
+            let v6 = execute_tool_call(
+                "close_connection",
+                &serde_json::json!({ "pid": 7, "dst_ip": dst_ip, "dst_port": 443 }),
+                &state,
+            );
+            assert!(v6.success, "dst_ip {dst_ip}");
+            assert_eq!(
+                v6.payload,
+                Some(serde_json::json!({
+                    "pid": 7,
+                    "dst_ip": dst_ip,
+                    "dst_port": 443,
+                    "start_time": 1_700_000_000,
+                }))
+            );
+        }
 
         let missing = execute_tool_call(
             "close_connection",
@@ -3476,7 +3826,20 @@ mod tests {
         assert!(is_private_ip(&"10.0.0.1".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"192.168.1.1".parse::<IpAddr>().unwrap()));
         assert!(is_private_ip(&"127.0.0.1".parse::<IpAddr>().unwrap()));
+        // Mismo hueco que en network_analysis (#362): 0.0.0.0/8, ::,
+        // fe80::/10, fc00::/7 y multicast tampoco son resolubles.
+        assert!(is_private_ip(&"0.0.0.0".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"0.1.2.3".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"224.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"255.255.255.255".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"::".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"fe80::1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"fd00::1".parse::<IpAddr>().unwrap()));
+        assert!(is_private_ip(&"ff02::1".parse::<IpAddr>().unwrap()));
         assert!(!is_private_ip(&"8.8.8.8".parse::<IpAddr>().unwrap()));
+        assert!(!is_private_ip(
+            &"2001:4860:4860::8888".parse::<IpAddr>().unwrap()
+        ));
     }
 
     #[test]
@@ -3578,6 +3941,9 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*2048"#.to_string(),
+            ))
             .create_async()
             .await;
         clear_ai_cache();
@@ -3602,6 +3968,48 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    async fn chat_streaming_openai_compatible_sends_max_tokens() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut server = mockito::Server::new_async().await;
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n";
+        let _m = server
+            .mock("POST", "/v1/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*2048"#.to_string(),
+            ))
+            .create_async()
+            .await;
+        clear_ai_cache();
+        std::env::set_var(
+            "OMNIMON_GEMINI_API_URL",
+            format!("{}/v1/chat/completions", server.url()),
+        );
+        let messages = vec![("user".to_string(), "hi".to_string())];
+        let tokens: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let (reply, _tool) = chat_with_tools_streaming(
+            AiProvider::Gemini,
+            "gemini-2.0-flash",
+            "sk-test",
+            &messages,
+            "system",
+            5,
+            |t: &str| {
+                if let Ok(mut v) = tokens.lock() {
+                    v.push(t.to_string());
+                }
+            },
+        )
+        .await
+        .expect("streaming chat");
+        std::env::remove_var("OMNIMON_GEMINI_API_URL");
+        assert_eq!(reply, "Hello");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn analyze_with_ai_key_parses_openai_compatible_response() {
         let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut server = mockito::Server::new_async().await;
@@ -3618,6 +4026,9 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*4096"#.to_string(),
+            ))
             .create_async()
             .await;
 
@@ -3654,6 +4065,9 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(body)
+            .match_body(mockito::Matcher::Regex(
+                r#""max_tokens"\s*:\s*2048"#.to_string(),
+            ))
             .create_async()
             .await;
 
@@ -4341,13 +4755,20 @@ fn execute_close_connection(
         );
     }
 
-    // Return a deferred instruction so the frontend can dispatch an IPC command
-    tool_result(
+    // Return a deferred instruction so the frontend can dispatch an IPC command.
+    // dst_ip puede ser IPv6 (con ':'): el payload es la vía sin ambigüedad (#304).
+    tool_result_with_payload(
         "close_connection",
         true,
         format!(
             "close_connection:{}:{}:{}:{}",
             pid, dst_ip, dst_port, proc_info.start_time
         ),
+        serde_json::json!({
+            "pid": pid,
+            "dst_ip": dst_ip,
+            "dst_port": dst_port,
+            "start_time": proc_info.start_time,
+        }),
     )
 }

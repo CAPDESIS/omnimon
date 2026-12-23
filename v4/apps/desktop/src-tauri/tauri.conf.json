@@ -28,7 +28,7 @@
   },
   "plugins": {
     "shell": {
-      "open": "https://(?:github\\.com/(?:CAPDESIS/omnimon(?:/issues/new\\?template=bug_report\\.yml)?|sponsors/chochy2001)|www\\.tradingview\\.com/)"
+      "open": "(?:[Hh][Tt][Tt][Pp][Ss]?://|[Mm][Aa][Ii][Ll][Tt][Oo]:)[^\\s\"<>]+"
     },
     "updater": {
       "endpoints": [

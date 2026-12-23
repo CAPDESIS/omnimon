@@ -7,6 +7,7 @@
     "procs": "Procs",
     "idle": "Idle",
     "ramUsage": "RAM usage",
+    "ramOf": "{pct}% of {total}GB",
     "cpuUsage": "Average CPU usage",
     "deepDive": "Deep Dive",
     "metricSeries": "Now {now} - Avg {avg} - Max {max}",
@@ -755,7 +756,9 @@
     "alertsCreatedTitle": "Alerts Created",
     "rulesAppliedTitle": "Rules Applied",
     "rulesErrorTitle": "Rules Error",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "linkOpenFailedTitle": "Could not open link",
+    "preferencesLoadFailedTitle": "Could not load saved preferences"
   },
   "cdpHelp": {
     "automationTitle": "Browser tabs need permission",
@@ -856,7 +859,6 @@
     "protocols": "Protocols:",
     "ports": "Ports:",
     "totalTraffic": "Total traffic:",
-    "geoRegion": "GeoIP / Region:",
     "unknownRegion": "Unknown (N/A)",
     "duration": "Duration:",
     "active": "Active"

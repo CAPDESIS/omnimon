@@ -19,12 +19,12 @@ if (-not $msvc) {
 }
 Write-Host "✅ MSVC Build Tools detectadas."
 
-# 2. Verificar Node.js / NPM
-if (!(Get-Command npm -ErrorAction SilentlyContinue)) {
-    Write-Error "❌ Error: 'npm' no está instalado. Instala Node.js."
+# 2. Verificar Bun (package manager del repo; no se usa npm)
+if (!(Get-Command bun -ErrorAction SilentlyContinue)) {
+    Write-Error "❌ Error: 'bun' no está instalado. Instala Bun (https://bun.sh/)."
     exit 1
 }
-Write-Host "✅ npm detectado: $(npm --version)"
+Write-Host "✅ bun detectado: $(bun --version)"
 
 # 3. Verificar WebView2 (requerido para Tauri en Windows)
 $webview2 = Get-ItemProperty -Path "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue
@@ -35,14 +35,14 @@ if ($null -eq $webview2) {
     Write-Host "✅ WebView2 Runtime detectado."
 }
 
-# 4. Instalando dependencias NPM
-Write-Host "`n📦 Instalando dependencias de NPM (si aplica)..."
+# 4. Instalando dependencias con Bun
+Write-Host "`n📦 Instalando dependencias con Bun (si aplica)..."
 if (Test-Path "apps\desktop") {
     Set-Location apps\desktop
     if (Test-Path "package.json") {
-        npm install
+        bun install --frozen-lockfile
     } else {
-        Write-Warning "⚠️ No se encontró package.json en apps/desktop, omitiendo npm install."
+        Write-Warning "⚠️ No se encontró package.json en apps/desktop, omitiendo bun install."
     }
     Set-Location ..\..
 }

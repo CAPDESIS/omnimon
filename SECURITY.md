@@ -61,6 +61,8 @@ Strict CSP in `v4/apps/desktop/src-tauri/tauri.conf.json`:
 
 All AI provider calls (OpenRouter, Anthropic, Gemini, and local Ollama at `http://localhost:11434` / `http://127.0.0.1:11434`) and CrabNebula Cloud uploads (`https://api.crabnebula.dev/v1`) originate from native Rust (`core::ai` / `core::cloud`) via Tauri IPC rather than browser `fetch`, so the webview `connect-src` stays restricted to `'self'`. `img-src 'self' data:` permits native process icons and inline SVG UI icons.
 
+Cloud sync is a one-way encrypted telemetry upload: it is **not** a backup and cannot restore settings, rules, or preferences on another machine. Back up the local app data directory yourself if you need portability.
+
 ### 9. Lua plugins (restricted stdlib, not a sandbox)
 Embedded Lua 5.4 plugins load only `coroutine`/`table`/`string`/`utf8`/`math`. `io`, `os`, `package`, and `debug` are not loaded; `load`/`loadfile`/`dofile` are nilled. Memory (1 MiB) and instruction-budget (150 ms) limits apply. This is **not** a process/seccomp sandbox. Only install scripts you trust.
 
@@ -74,7 +76,7 @@ The following runtime overrides are read by the native binaries and test harness
 | `OMNIMON_ANTHROPIC_API_URL` | `https://api.anthropic.com/v1/messages` | Overrides Anthropic endpoint in Rust | `v4/crates/core/src/ai.rs` |
 | `OMNIMON_OLLAMA_API_URL` | `http://localhost:11434/v1/chat/completions` | Overrides local Ollama chat endpoint (`http://` loopback by default) | `v4/crates/core/src/ai.rs`, `v4/crates/tui/src/event.rs` |
 | `OMNIMON_CN_API_BASE` | `https://api.crabnebula.dev/v1` | Overrides CrabNebula Cloud API base URL (permits local `http://` mock servers) | `v4/crates/core/src/cloud.rs` |
-| `OMNIMON_EBPF_OBJECT` | `/opt/omnimon/tcp_udp_sendmsg.bpf.o` | Overrides Linux eBPF object path loaded by `LinuxEbpfCollector` | `v4/crates/core/src/network.rs` |
+| `OMNIMON_EBPF_OBJECT` | `/opt/omnimon/tcp_udp_sendmsg.bpf.o` | Overrides Linux eBPF object path loaded by `LinuxEbpfCollector`. The resolved file must be a `.bpf.o` under `/opt/omnimon`; anything else is rejected | `v4/crates/core/src/network.rs` |
 | `OMNIMON_CLI_STARTUP_WAIT_MS` | `2500` | Overrides CLI initial watcher warmup sleep (ms) | `v4/crates/cli/src/lib.rs` |
 | `OMNIMON_DEMO` | unset (disabled) | Enables synthetic desktop demo telemetry fixture when truthy | `v4/apps/desktop/src-tauri/src/lib.rs` |
 | `OMNIMON_E2E_PORT` / `OMNIMON_E2E_REUSE` | `1420` / unset (`0`) | Playwright test-server port and opt-in server reuse | `v4/apps/desktop/playwright.config.ts` |
@@ -143,6 +145,8 @@ CSP estricto en `v4/apps/desktop/src-tauri/tauri.conf.json`:
 `default-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`
 
 Todas las llamadas a proveedores de IA (OpenRouter, Anthropic, Gemini y Ollama local en `http://localhost:11434` / `http://127.0.0.1:11434`) y CrabNebula Cloud (`https://api.crabnebula.dev/v1`) se originan en Rust nativo (`core::ai` / `core::cloud`) vía IPC de Tauri y no mediante `fetch` del webview, manteniendo `connect-src` acotado a `'self'`. `img-src 'self' data:` habilita los iconos nativos de procesos y SVG en línea.
+
+La sincronización cloud es una subida de telemetría cifrada en un solo sentido: **no** es una copia de seguridad y no puede restaurar ajustes, reglas ni preferencias en otra máquina. Haz tu propia copia del directorio de datos local si necesitas portabilidad.
 
 ### 9. Plugins Lua (stdlib restringida, no es sandbox)
 Los plugins Lua 5.4 embebidos cargan solo `coroutine`/`table`/`string`/`utf8`/`math`. No se cargan `io`, `os`, `package` ni `debug`; `load`/`loadfile`/`dofile` se anulan. Hay tope de memoria (1 MiB) y presupuesto de instrucciones (150 ms). **No** es un sandbox de proceso/seccomp. Solo instala scripts de confianza.

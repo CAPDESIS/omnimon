@@ -16,8 +16,8 @@ try {
     Write-Host "  BUN INSTALADO EXITOSAMENTE" -ForegroundColor Green
     Write-Host "============================================" -ForegroundColor Green
     Write-Host ""
-    Write-Host "NOTA: Bun es el package manager preferido del proyecto" -ForegroundColor Cyan
-    Write-Host "      pero npm tambien funciona." -ForegroundColor Cyan
+    Write-Host "NOTA: Bun es el package manager del proyecto" -ForegroundColor Cyan
+    Write-Host "      y los scripts de desarrollo lo requieren." -ForegroundColor Cyan
     Write-Host ""
 
 } catch {
@@ -29,7 +29,7 @@ try {
     Write-Host "  1. Visita: https://bun.sh/" -ForegroundColor White
     Write-Host "  2. Sigue las instrucciones de instalacion para Windows" -ForegroundColor White
     Write-Host ""
-    Write-Host "O puedes usar npm (ya instalado) en vez de bun." -ForegroundColor Cyan
+    Write-Host "Los scripts de desarrollo no funcionan sin Bun." -ForegroundColor Cyan
     Write-Host ""
 }
 

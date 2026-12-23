@@ -40,7 +40,7 @@
       return;
     }
     const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0 || parsed > 100_000) {
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0 || parsed > 10_000) {
       // Ignore invalid input — the user can keep typing to reach a valid value.
       return;
     }
@@ -225,7 +225,7 @@
         id="aiDailyLimit"
         type="number"
         min="0"
-        max="100000"
+        max="10000"
         step="1"
         placeholder={t("profileSettings.aiDailyLimitDefault")}
         value={aiDailyLimitText}

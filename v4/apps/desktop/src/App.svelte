@@ -85,7 +85,7 @@
     layoutModeStore,
     dashboardLayout,
   } from "./stores/preferences";
-  import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache } from "./lib/ipc";
+  import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache, ipcGetWindowVisible } from "./lib/ipc";
   import { resolveConfirmDialog } from "./lib/confirm";
   import { listen } from "@tauri-apps/api/event";
   import { t, locale, initI18n, resolvedLocale } from "./lib/i18n";
@@ -389,6 +389,26 @@
     restoreFocus(settingsReturnFocusEl);
   }
 
+  // ColumnKey -> locale key: the settings column list must show and
+  // announce localized names, not raw store identifiers (#366, #369).
+  const columnLabelKey: Record<string, string> = {
+    name: "table.name",
+    detail: "table.detail",
+    group: "table.group",
+    ram: "table.ram",
+    cpu: "table.cpu",
+    energy: "table.energy",
+    network: "table.network",
+    uptime: "table.time",
+    pid: "table.pid",
+    state: "process.state",
+  };
+
+  function columnLabel(key: string): string {
+    const localeKey = columnLabelKey[key];
+    return localeKey ? t(localeKey) : key;
+  }
+
   function handleSettingsKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
       closeSettings();
@@ -471,11 +491,29 @@
     console.debug(`[APP] Platform detected: ${platform}`);
     document.documentElement.setAttribute("data-platform", platform);
 
+    // Polling only runs while the window is visible. `null` until the first
+    // visibility event or the initial query answers.
+    let windowVisible: boolean | null = null;
+    const setWindowVisible = (visible: boolean) => {
+      windowVisible = visible;
+      if (visible) {
+        startPolling($refreshInterval);
+      } else {
+        stopPolling();
+      }
+    };
+    // A focused window is on screen even if no visibility event was emitted
+    // (for example, macOS unhiding the app with Cmd+Tab).
+    const onWindowFocus = () => {
+      if (windowVisible === false) setWindowVisible(true);
+    };
+    window.addEventListener("focus", onWindowFocus);
+
     loadPreferences().then(() => {
       if (disposed) return;
       console.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
-      startPolling($refreshInterval);
+      if (windowVisible !== false) startPolling($refreshInterval);
     });
     loadAutostartState();
     const unsubPrefs = initPreferenceSubscriptions();
@@ -488,20 +526,28 @@
       if (val !== lastInterval) {
         lastInterval = val;
         stopPolling();
-        startPolling(val);
+        if (windowVisible !== false) startPolling(val);
       }
     });
 
     registerUnlistener(initSecurityAlertListener());
     registerUnlistener(
       listen<boolean>("window-visibility", (event: { payload: boolean }) => {
-        if (event.payload) {
-          startPolling($refreshInterval);
-        } else {
-          stopPolling();
-        }
+        setWindowVisible(event.payload);
       }),
     );
+
+    // Reconcile the initial visibility: the listener above only fires on
+    // change, so a window that starts hidden would keep polling until the
+    // first visibility event arrives.
+    void ipcGetWindowVisible()
+      .then((visible) => {
+        // A visibility event that already arrived is newer than this answer.
+        if (!disposed && windowVisible === null && !visible) setWindowVisible(false);
+      })
+      .catch(() => {
+        // Keep the current polling state if the query fails.
+      });
 
     registerUnlistener(
       listen("navigate-dashboard", () => {
@@ -531,6 +577,7 @@
       console.debug("[APP] onMount cleanup (disposed)");
       disposed = true;
       document.removeEventListener("click", handleMarkdownLinkClick, true);
+      window.removeEventListener("focus", onWindowFocus);
       stopPolling();
       clearTimeout(debounceTimer);
       window.removeEventListener("mousemove", onDividerMousemove);
@@ -951,10 +998,11 @@
             <div class="col-order-row">
               <input
                 type="checkbox"
+                aria-label={columnLabel(key)}
                 checked={$columns[key]}
                 onchange={() => columns.update((c) => ({ ...c, [key]: !c[key as keyof typeof c] }))}
               />
-              <span class="col-order-name">{key.charAt(0).toUpperCase() + key.slice(1)}</span>
+              <span class="col-order-name">{columnLabel(key)}</span>
               <div class="col-order-btns">
                 <Button
                   class="col-move-btn"
@@ -964,7 +1012,7 @@
                   disabled={i === 0}
                   onclick={() => moveColumnUp(key)}
                   title={t("settings.moveUp")}
-                  aria-label={t("settings.moveColumnUp", { column: key })}
+                  aria-label={t("settings.moveColumnUp", { column: columnLabel(key) })}
                 >&#9650;</Button>
                 <Button
                   class="col-move-btn"
@@ -974,7 +1022,7 @@
                   disabled={i === $columnOrder.length - 1}
                   onclick={() => moveColumnDown(key)}
                   title={t("settings.moveDown")}
-                  aria-label={t("settings.moveColumnDown", { column: key })}
+                  aria-label={t("settings.moveColumnDown", { column: columnLabel(key) })}
                 >&#9660;</Button>
               </div>
             </div>
@@ -1030,22 +1078,24 @@
         <div class="settings-section-label">{t("settings.performance")}</div>
         <div class="settings-row">
           <label class="settings-label" for="idle-threshold">{t("settings.idleCpu")}</label>
-          <input
-            id="idle-threshold"
-            class="settings-input"
-            type="number"
-            step="0.1"
-            min={MIN_IDLE_THRESHOLD}
-            max={MAX_IDLE_THRESHOLD}
-            value={$idleThreshold}
-            oninput={(e: Event) => {
-              const v = parseFloat((e.target as HTMLInputElement).value);
-              if (!isNaN(v) && v >= MIN_IDLE_THRESHOLD && v <= MAX_IDLE_THRESHOLD) {
-                $idleThreshold = v;
-              }
-            }}
-          />
-          <span class="settings-hint">{t("settings.idleHint")}</span>
+          <div class="settings-field-stack">
+            <input
+              id="idle-threshold"
+              class="settings-input"
+              type="number"
+              step="0.1"
+              min={MIN_IDLE_THRESHOLD}
+              max={MAX_IDLE_THRESHOLD}
+              value={$idleThreshold}
+              oninput={(e: Event) => {
+                const v = parseFloat((e.target as HTMLInputElement).value);
+                if (!isNaN(v) && v >= MIN_IDLE_THRESHOLD && v <= MAX_IDLE_THRESHOLD) {
+                  $idleThreshold = v;
+                }
+              }}
+            />
+            <span class="settings-hint">{t("settings.idleHint")}</span>
+          </div>
         </div>
         <div class="settings-row">
           <label class="settings-label" for="poll-interval">{t("settings.pollInterval")}</label>
@@ -1085,22 +1135,24 @@
         </div>
         <div class="settings-row">
           <label class="settings-label" for="ai-cache-ttl">{t("settings.aiCacheTtl")}</label>
-          <input
-            id="ai-cache-ttl"
-            class="settings-input"
-            type="number"
-            min={MIN_AI_CACHE_TTL_MINUTES}
-            max={MAX_AI_CACHE_TTL_MINUTES}
-            step="1"
-            value={$aiCacheTtlMinutes}
-            oninput={(e: Event) => {
-              const v = parseInt((e.target as HTMLInputElement).value, 10);
-              if (!Number.isNaN(v) && v >= MIN_AI_CACHE_TTL_MINUTES && v <= MAX_AI_CACHE_TTL_MINUTES) {
-                $aiCacheTtlMinutes = v;
-              }
-            }}
-          />
-          <span class="settings-hint">{t("settings.aiCacheTtlHelp")}</span>
+          <div class="settings-field-stack">
+            <input
+              id="ai-cache-ttl"
+              class="settings-input"
+              type="number"
+              min={MIN_AI_CACHE_TTL_MINUTES}
+              max={MAX_AI_CACHE_TTL_MINUTES}
+              step="1"
+              value={$aiCacheTtlMinutes}
+              oninput={(e: Event) => {
+                const v = parseInt((e.target as HTMLInputElement).value, 10);
+                if (!Number.isNaN(v) && v >= MIN_AI_CACHE_TTL_MINUTES && v <= MAX_AI_CACHE_TTL_MINUTES) {
+                  $aiCacheTtlMinutes = v;
+                }
+              }}
+            />
+            <span class="settings-hint">{t("settings.aiCacheTtlHelp")}</span>
+          </div>
         </div>
         <div class="settings-row">
           <label class="settings-label" for="clear-ai-cache">{t("settings.aiCache")}</label>
@@ -1343,7 +1395,6 @@
     font-size: calc(var(--base-font-size) * 0.85);
     color: var(--text-secondary);
     margin-top: 4px;
-    margin-left: 152px;
   }
 
   .settings-footer {

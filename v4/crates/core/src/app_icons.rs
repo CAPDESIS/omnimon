@@ -263,9 +263,7 @@ fn macos_icon_data_url(exe_path: Option<&str>, bundle_id: Option<&str>) -> Optio
     use std::hash::{Hash, Hasher};
     use std::process::Command;
 
-    let app_root = bundle_id
-        .map(PathBuf::from)
-        .or_else(|| exe_path.and_then(app_bundle_root_from_exe))?;
+    let app_root = macos_app_root(exe_path, bundle_id)?;
 
     let icon_source = macos_bundle_icon_file(&app_root)
         .or_else(|| first_matching_file(&app_root.join("Contents/Resources"), &["icns", "png"]))?;
@@ -310,6 +308,16 @@ fn macos_icon_data_url(exe_path: Option<&str>, bundle_id: Option<&str>) -> Optio
     file_to_data_url(&output_path)
 }
 
+/// Bundle root of a process. `exe_path` wins because it keeps the real case of
+/// the volume; `bundle_id` is lowercased by `process_identity` and does not
+/// resolve on case-sensitive APFS (#311).
+#[cfg(target_os = "macos")]
+fn macos_app_root(exe_path: Option<&str>, bundle_id: Option<&str>) -> Option<PathBuf> {
+    exe_path
+        .and_then(app_bundle_root_from_exe)
+        .or_else(|| bundle_id.map(PathBuf::from))
+}
+
 #[cfg(target_os = "macos")]
 fn app_bundle_root_from_exe(exe_path: &str) -> Option<PathBuf> {
     let marker = ".app/";
@@ -319,8 +327,19 @@ fn app_bundle_root_from_exe(exe_path: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn macos_bundle_icon_file(app_root: &Path) -> Option<PathBuf> {
-    let plist = fs::read_to_string(app_root.join("Contents/Info.plist")).ok()?;
-    let icon_name = plist_value(&plist, "CFBundleIconFile")?;
+    let info = fs::read(app_root.join("Contents/Info.plist")).ok()?;
+    let icon_name = if info.starts_with(b"bplist00") {
+        // Binary property list: what Xcode emits for most native apps (#311).
+        plist::Value::from_reader(std::io::Cursor::new(info))
+            .ok()?
+            .as_dictionary()?
+            .get("CFBundleIconFile")?
+            .as_string()?
+            .trim()
+            .to_string()
+    } else {
+        plist_value(std::str::from_utf8(&info).ok()?, "CFBundleIconFile")?
+    };
     let mut path = app_root.join("Contents/Resources").join(&icon_name);
     if path.extension().is_none() {
         path.set_extension("icns");
@@ -447,10 +466,15 @@ fn first_matching_file(dir: &Path, extensions: &[&str]) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
-        let ext = path.extension().and_then(|ext| ext.to_str())?;
+        // Sin extensión o con extensión no UTF-8: saltar la entrada, no
+        // abortar la búsqueda (#311).
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+            continue;
+        };
         if extensions
             .iter()
             .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+            && path.is_file()
         {
             return Some(path);
         }
@@ -461,6 +485,88 @@ fn first_matching_file(dir: &Path, extensions: &[&str]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn first_matching_file_skips_extensionless_entries() {
+        // #311: una entrada sin extensión (o con extensión no UTF-8) en
+        // Contents/Resources no debe abortar la búsqueda del icono.
+        // Se repite con nombres distintos porque el orden de read_dir no
+        // está garantizado: con el `?` original, el round falla en cuanto
+        // una entrada mala se itera antes que el .icns.
+        // El .icns se crea el último y su nombre ordena tras toda la
+        // basura: cualquier orden de iteración razonable (creación,
+        // alfabético o por hash) pone antes una entrada sin extensión.
+        for round in 0..12 {
+            let dir =
+                std::env::temp_dir().join(format!("omnimon-fmf-{round}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for i in 0..60 {
+                let junk = format!("junk-{round}-{i}");
+                std::fs::write(dir.join(junk), b"x").unwrap();
+            }
+            std::fs::write(dir.join("README"), b"x").unwrap();
+            // Un directorio con la extensión buscada tampoco es un icono.
+            std::fs::create_dir_all(dir.join("aaa-folder.icns")).unwrap();
+            let icns = dir.join("zzz-icon.icns");
+            std::fs::write(&icns, b"x").unwrap();
+            let found = first_matching_file(&dir, &["icns", "png"]);
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(found, Some(icns), "round {round}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_app_root_prefers_exe_path_case_over_lowercased_bundle_id() {
+        assert_eq!(
+            macos_app_root(
+                Some("/Applications/Warp.app/Contents/MacOS/stable"),
+                Some("/applications/warp.app"),
+            ),
+            Some(PathBuf::from("/Applications/Warp.app"))
+        );
+        assert_eq!(
+            macos_app_root(None, Some("/applications/warp.app")),
+            Some(PathBuf::from("/applications/warp.app"))
+        );
+        assert_eq!(macos_app_root(Some("/usr/bin/true"), None), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_bundle_icon_file_reads_xml_and_binary_plists() {
+        let root = std::env::temp_dir().join(format!("omnimon-plist-{}.app", std::process::id()));
+        let resources = root.join("Contents/Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let icon = resources.join("AppIcon.icns");
+        std::fs::write(&icon, b"x").unwrap();
+        let info = root.join("Contents/Info.plist");
+
+        std::fs::write(
+            &info,
+            "<plist><dict><key>CFBundleIconFile</key><string>AppIcon</string></dict></plist>",
+        )
+        .unwrap();
+        let from_xml = macos_bundle_icon_file(&root);
+
+        let mut dict = plist::Dictionary::new();
+        dict.insert(
+            "CFBundleIconFile".to_string(),
+            plist::Value::String("AppIcon".to_string()),
+        );
+        let mut binary = Vec::new();
+        plist::Value::Dictionary(dict)
+            .to_writer_binary(&mut binary)
+            .unwrap();
+        assert!(binary.starts_with(b"bplist00"));
+        std::fs::write(&info, &binary).unwrap();
+        let from_binary = macos_bundle_icon_file(&root);
+
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(from_xml.as_ref(), Some(&icon));
+        assert_eq!(from_binary.as_ref(), Some(&icon));
+    }
 
     #[test]
     fn resolve_icon_cache_hit_after_miss() {

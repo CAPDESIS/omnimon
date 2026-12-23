@@ -56,6 +56,10 @@
     }
     if (closeOnEscape && event.key === "Escape") {
       event.preventDefault();
+      // The modal consumed this Escape: keep it from bubbling to window
+      // handlers (e.g. App's panel-level Escape-to-close), which would
+      // close the whole panel behind the dialog (#297).
+      event.stopPropagation();
       triggerClose();
     }
   }

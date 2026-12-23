@@ -100,4 +100,52 @@ describe("ConnectionsTable", () => {
     expect(screen.getByText("4.00 KB")).toBeInTheDocument();
     expect(screen.getByText("8.00 KB")).toBeInTheDocument();
   });
+
+  it("expands only the clicked connection when a process has multiple sockets (#323)", async () => {
+    const base = {
+      process_id: 4242,
+      process_name: "SocketApp",
+      protocol: "TCP",
+      local_address: "192.168.1.10",
+      remote_hostname: "",
+      state: "ESTABLISHED",
+      bytes_per_sec_up: 0,
+      bytes_per_sec_down: 0,
+    };
+    const connA = {
+      ...base,
+      local_port: 51000,
+      remote_address: "93.184.216.34",
+      remote_port: 443,
+      bytes_up: 1_024,
+      bytes_down: 2_048,
+    };
+    const connB = {
+      ...base,
+      local_port: 51001,
+      remote_address: "93.184.216.34",
+      remote_port: 8443,
+      bytes_up: 512,
+      bytes_down: 1_024,
+    };
+    mockConnections.push(connA, connB);
+    try {
+      const { container } = render(ConnectionsTable);
+      const expandedCount = () => container.querySelectorAll(".expanded-row").length;
+
+      const socketRows = screen.getAllByText(/SocketApp/);
+      expect(socketRows).toHaveLength(2);
+
+      await fireEvent.click(socketRows[0]);
+      expect(expandedCount()).toBe(1);
+
+      await fireEvent.click(socketRows[1]);
+      expect(expandedCount()).toBe(1);
+
+      await fireEvent.click(socketRows[1]);
+      expect(expandedCount()).toBe(0);
+    } finally {
+      mockConnections.splice(mockConnections.length - 2, 2);
+    }
+  });
 });

@@ -2,7 +2,8 @@
 //!
 //! # Zero-Allocation Hot Path
 //!
-//! The watcher tick runs every [`WATCHER_TICK_SECS`] seconds. To minimize heap churn on a 24/7
+//! The watcher tick runs at the configured poll interval (see
+//! `watcher_tick_duration`, floored at 1000 ms). To minimize heap churn on a 24/7
 //! daemon, all temporary data structures (`HashMap`, `Vec`) used inside the
 //! tick are pre-allocated in [`WatcherBuffers`] and reused across iterations
 //! via `clear()` + refill, preserving their backing capacity.
@@ -25,11 +26,33 @@ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 const NETWORK_HISTORY_CAPACITY: usize = 60;
 
 /// Network analysis capture interval (every N watcher ticks).
-/// 3 ticks of [`WATCHER_TICK_SECS`] = 9 seconds between network captures.
+/// 3 watcher ticks = 3 x the configured poll interval.
 const NET_ANALYSIS_TICK_INTERVAL: u32 = 3;
 
-/// Watcher tick period in seconds (single source for the loop and the docs).
-pub const WATCHER_TICK_SECS: u64 = 3;
+/// Floor for the watcher tick derived from the user poll setting (#240):
+/// full process scans more often than this would burn CPU on a 24/7 daemon.
+const MIN_WATCHER_TICK_MS: u64 = 1000;
+
+/// Effective watcher tick period for a configured poll interval (#240).
+/// The settings value is already clamped to [500, 10000] on load; the
+/// watcher additionally floors it at [`MIN_WATCHER_TICK_MS`] so a legacy
+/// 500 ms preset cannot turn the daemon into a busy loop.
+fn watcher_tick_duration(poll_interval_ms: u64) -> Duration {
+    Duration::from_millis(
+        poll_interval_ms.clamp(MIN_WATCHER_TICK_MS, crate::settings::MAX_POLL_INTERVAL_MS),
+    )
+}
+
+/// Watcher tick for the poll interval currently persisted in the settings
+/// (#240). Shared with the desktop `metrics-update` emitter so the scan and
+/// what the user sees move together.
+pub fn configured_tick_duration() -> Duration {
+    watcher_tick_duration(
+        crate::settings::read_settings()
+            .poll_interval_ms
+            .unwrap_or(crate::settings::DEFAULT_POLL_INTERVAL_MS),
+    )
+}
 
 fn network_history_handle() -> Arc<RwLock<crate::network_analysis::SnapshotHistory>> {
     Arc::clone(NETWORK_HISTORY.get_or_init(|| {
@@ -141,6 +164,13 @@ fn state_handle() -> Arc<RwLock<SystemState>> {
 /// Static backend label used when no network engine data is available yet.
 const BACKEND_UNKNOWN: &str = "Unknown";
 
+/// MB de swap en uso: el snapshot nativo manda cuando existe; sin él
+/// (Windows/Linux siempre, o fallo FFI en macOS) se lee de sysinfo
+/// (`used_swap`, en bytes). Antes el fallback era 0 constante (#315).
+fn swap_used_mb_from(native_mb: Option<u64>, sysinfo_used_swap_bytes: u64) -> u64 {
+    native_mb.unwrap_or(sysinfo_used_swap_bytes / (1024 * 1024))
+}
+
 /// Collects system metrics into the provided buffer, avoiding fresh Vec/HashMap allocations.
 ///
 /// `buf.process_info` is cleared and refilled in-place so its heap capacity
@@ -183,7 +213,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
     let free_memory_bytes = native.map(|m| m.free_memory_bytes).unwrap_or(fallback_free);
     let used_memory_bytes = native.map(|m| m.used_memory_bytes).unwrap_or(fallback_used);
     let free_percent = native.map(|m| m.free_percent).unwrap_or(fallback_free_pct);
-    let swap_used_mb = native.map(|m| m.swap_used_mb).unwrap_or(0);
+    let swap_used_mb = swap_used_mb_from(native.map(|m| m.swap_used_mb), system.used_swap());
     let cpu_usage_percent = system.global_cpu_info().cpu_usage();
     let updated_at_unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -316,9 +346,24 @@ pub fn start_watcher() {
                     *guard = initial;
                 }
 
-                let mut interval = tokio::time::interval(Duration::from_secs(WATCHER_TICK_SECS));
+                let mut period = configured_tick_duration();
+                let mut interval = tokio::time::interval(period);
                 loop {
                     interval.tick().await;
+                    let configured = configured_tick_duration();
+                    if configured != period {
+                        period = configured;
+                        interval =
+                            tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                    }
+
+                    // Cooperative shutdown: the desktop app requests this on
+                    // Tauri RunEvent::Exit so the watcher thread (and the
+                    // runtime hosting it) ends with the process instead of
+                    // being aborted mid-tick by termination.
+                    if crate::shutdown::shutdown_requested() {
+                        break;
+                    }
 
                     // Wrap tick body in catch_unwind so a transient panic
                     // (e.g. in network sampling or rules evaluation) doesn't
@@ -552,6 +597,38 @@ pub fn get_filtered_connections(
 mod tests {
     use super::*;
     use sysinfo::System;
+
+    #[test]
+    fn watcher_tick_duration_follows_poll_setting_with_floor_and_ceiling() {
+        assert_eq!(
+            watcher_tick_duration(4000),
+            Duration::from_millis(4000),
+            "battery preset must slow the watcher tick"
+        );
+        assert_eq!(watcher_tick_duration(2000), Duration::from_millis(2000));
+        assert_eq!(
+            watcher_tick_duration(500),
+            Duration::from_millis(MIN_WATCHER_TICK_MS),
+            "legacy 500 ms values floor at the watcher minimum"
+        );
+        assert_eq!(
+            watcher_tick_duration(60_000),
+            Duration::from_millis(crate::settings::MAX_POLL_INTERVAL_MS)
+        );
+    }
+
+    #[test]
+    fn swap_used_mb_from_falls_back_to_sysinfo_without_native() {
+        // Windows/Linux: native siempre None → debe leer sysinfo (#315).
+        assert_eq!(swap_used_mb_from(None, 5 * 1024 * 1024), 5);
+        assert_eq!(swap_used_mb_from(None, 0), 0);
+    }
+
+    #[test]
+    fn swap_used_mb_from_prefers_native_when_present() {
+        assert_eq!(swap_used_mb_from(Some(7), 5 * 1024 * 1024), 7);
+        assert_eq!(swap_used_mb_from(Some(0), 5 * 1024 * 1024), 0);
+    }
 
     #[test]
     fn write_recovering_survives_poisoned_lock() {

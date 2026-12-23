@@ -150,6 +150,13 @@ fn classify_process(
         return None;
     }
 
+    // start_time == 0 significa "arranque desconocido" (sysinfo sin
+    // dato): sin edad demostrable no hay candidato (fail closed), como
+    // en killer::kill_process_current (#363).
+    if proc.start_time == 0 {
+        return None;
+    }
+
     let age_secs = now_unix_secs.saturating_sub(proc.start_time);
     if age_secs < config.min_uptime_secs {
         return None;
@@ -239,7 +246,14 @@ mod tests {
     #[test]
     fn impostor_with_protected_name_from_untrusted_path_is_a_candidate() {
         let config = ZombieKillerConfig::default();
-        let mut p = make_proc(1, "launchd", 99.0, 10_000_000_000, 0);
+        // Arranque hace 30 días (no 0: 0 = desconocido y ya no clasifica, #363).
+        let mut p = make_proc(
+            1,
+            "launchd",
+            99.0,
+            10_000_000_000,
+            10_000_000 - 30 * 24 * 60 * 60,
+        );
         p.exe_path = Some("/tmp/launchd".into());
         assert_eq!(identify_candidates(&[p], &config, 10_000_000).len(), 1);
     }
@@ -389,6 +403,16 @@ mod tests {
         let start = now + 1_000;
         let procs = vec![make_proc(1, "future", 99.0, 0, start)];
         assert!(identify_candidates(&procs, &config, now).is_empty());
+    }
+
+    #[test]
+    fn start_time_zero_unknown_is_not_flagged() {
+        // sysinfo devuelve 0 cuando desconoce el arranque: la edad sería
+        // "now" completo y cualquier proceso caliente pasaría el umbral
+        // de uptime (#363).
+        let config = ZombieKillerConfig::default();
+        let procs = vec![make_proc(7, "unknown-start", 99.0, 1_000_000_000, 0)];
+        assert!(identify_candidates(&procs, &config, 10_000_000).is_empty());
     }
 
     #[test]

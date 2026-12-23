@@ -43,7 +43,10 @@
         ></div>
       </div>
       <span class="value" style="color: {ramColor}">
-        {$stats.ram_used_pct}% of {$stats.ram_total_gb.toFixed(0)}GB
+        {t("status.ramOf", {
+          pct: $stats.ram_used_pct,
+          total: $stats.ram_total_gb.toFixed(0),
+        })}
       </span>
     </div>
     <div class="metric">

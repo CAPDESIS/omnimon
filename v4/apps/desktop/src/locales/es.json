@@ -7,6 +7,7 @@
     "procs": "Procs",
     "idle": "Inact",
     "ramUsage": "Uso de RAM",
+    "ramOf": "{pct}% de {total}GB",
     "cpuUsage": "Uso promedio de CPU",
     "deepDive": "Vista detallada",
     "metricSeries": "Ahora {now} - Prom {avg} - Max {max}",
@@ -755,7 +756,9 @@
     "alertsCreatedTitle": "Alertas creadas",
     "rulesAppliedTitle": "Reglas aplicadas",
     "rulesErrorTitle": "Error de reglas",
-    "dismiss": "Cerrar"
+    "dismiss": "Cerrar",
+    "linkOpenFailedTitle": "No se pudo abrir el enlace",
+    "preferencesLoadFailedTitle": "No se pudieron cargar las preferencias guardadas"
   },
   "cdpHelp": {
     "automationTitle": "Las pestañas necesitan permiso",
@@ -856,7 +859,6 @@
     "protocols": "Protocolos:",
     "ports": "Puertos:",
     "totalTraffic": "Tráfico total:",
-    "geoRegion": "GeoIP / Región:",
     "unknownRegion": "Desconocido (N/A)",
     "duration": "Duración:",
     "active": "Activa"

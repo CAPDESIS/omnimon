@@ -104,4 +104,41 @@ describe("ModalShell single-close behavior", () => {
 
     expect(onclose).not.toHaveBeenCalled();
   });
+
+  it("stops Escape from propagating to window handlers while closing (#297)", async () => {
+    const onclose = vi.fn();
+    const windowKeydown = vi.fn();
+    window.addEventListener("keydown", windowKeydown);
+    try {
+      render(ModalShell, {
+        props: { titleId: "m-title", onclose, children: modalWithButtonsSnippet() },
+      });
+      await fireEvent.keyDown(screen.getByTestId("last"), { key: "Escape" });
+      expect(onclose).toHaveBeenCalledTimes(1);
+      expect(windowKeydown).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", windowKeydown);
+    }
+  });
+
+  it("lets Escape reach window handlers when closeOnEscape is false (#297)", async () => {
+    const onclose = vi.fn();
+    const windowKeydown = vi.fn();
+    window.addEventListener("keydown", windowKeydown);
+    try {
+      render(ModalShell, {
+        props: {
+          titleId: "m-title",
+          closeOnEscape: false,
+          onclose,
+          children: modalBodySnippet(),
+        },
+      });
+      await fireEvent.keyDown(screen.getByRole("presentation"), { key: "Escape" });
+      expect(onclose).not.toHaveBeenCalled();
+      expect(windowKeydown).toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", windowKeydown);
+    }
+  });
 });

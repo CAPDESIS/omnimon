@@ -271,9 +271,5 @@ export function formatToolResultDetails(result: ToolResult): string {
     return t("aiChat.systemSummaryTitle");
   }
 
-  if (result.tool === "explain_process" && !result.success) {
-    return t("aiChat.processExplanationUnavailable");
-  }
-
   return localizeBackendError(result.details);
 }

@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/svelte";
 import { writable } from "svelte/store";
 import StatusBar from "../StatusBar.svelte";
+import { locale } from "../../lib/i18n";
 
 const { mockStats, mockFiltered, mockProcesses, mockNetworkTelemetryStatus } = vi.hoisted(() => {
   const { writable } = require("svelte/store") as typeof import("svelte/store");
@@ -64,6 +65,17 @@ describe("StatusBar", () => {
     expect(screen.getByText("Idle")).toBeInTheDocument();
     // idleCount is 1 (pid 102 is idle)
     expect(screen.getByText("1")).toBeInTheDocument();
+  });
+
+  it("renderiza el resumen RAM localizado sin 'of' en español (#369)", () => {
+    locale.set("es");
+    try {
+      render(StatusBar);
+      expect(screen.getByText("40% de 16GB")).toBeInTheDocument();
+      expect(screen.queryByText(/% of /)).not.toBeInTheDocument();
+    } finally {
+      locale.set("en");
+    }
   });
 
   it("muestra la insignia DPI cuando esta activa", () => {
