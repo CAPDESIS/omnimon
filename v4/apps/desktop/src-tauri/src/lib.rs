@@ -12,7 +12,7 @@ use macmon_core::browser::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
@@ -21,6 +21,7 @@ use tauri::{
     AppHandle, Emitter, Manager,
 };
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
 const MAX_AI_RULES_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -1441,6 +1442,117 @@ fn should_toggle_on_shortcut_state(state: tauri_plugin_global_shortcut::Shortcut
     matches!(state, tauri_plugin_global_shortcut::ShortcutState::Pressed)
 }
 
+/// Notifications that may hold a thread waiting for a click, in the whole
+/// process. `notify-rust` waits without a time limit, so without a cap every
+/// notification the user ignores could keep a thread (#190).
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_CLICK_WAITERS: usize = 1;
+
+#[cfg(windows)]
+static CLICK_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn may_wait_for_click(waiting: usize) -> bool {
+    waiting < MAX_CLICK_WAITERS
+}
+
+/// One place among the click waiters, given back on drop: also when the
+/// notification fails, its thread cannot start or it panics.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct ClickSlot<'a>(&'a AtomicUsize);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl<'a> ClickSlot<'a> {
+    /// `None` when the places are taken: the notification goes out without
+    /// waiting for a click. Losing a race counts as taken.
+    fn acquire(waiters: &'a AtomicUsize) -> Option<Self> {
+        let waiting = waiters.load(Ordering::SeqCst);
+        let acquired = may_wait_for_click(waiting)
+            && waiters
+                .compare_exchange(waiting, waiting + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+        acquired.then(|| ClickSlot(waiters))
+    }
+}
+
+impl Drop for ClickSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Windows: shows the notification and brings the window forward on a click.
+/// The plugin would start such a thread for every notification and offers no
+/// way to stop, hence the direct use of its backend.
+#[cfg(windows)]
+fn show_waiting_for_click(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    slot: ClickSlot<'static>,
+) -> std::io::Result<()> {
+    let mut notification = notify_rust::Notification::new();
+    notification.summary(title).body(body);
+    // Same rule as the plugin: a build tree has no registered app id.
+    let exe = std::env::current_exe()?;
+    let in_build_tree = exe
+        .parent()
+        .is_some_and(|dir| dir.ends_with("target/debug") || dir.ends_with("target/release"));
+    if !in_build_tree {
+        notification.app_id(&app.config().identifier);
+    }
+    let app = app.clone();
+    let title = title.to_string();
+    std::thread::Builder::new()
+        .name("notification-click".into())
+        .spawn(move || {
+            let _slot = slot;
+            let handle = match notification.show() {
+                Ok(handle) => handle,
+                Err(e) => return report_notification_failure(&app, &title, &e.to_string()),
+            };
+            let waited =
+                handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+                    if response.is_default_action() {
+                        show_main_window(&app);
+                    }
+                });
+            if let Err(e) = waited {
+                tracing::debug!(error = %e, "notification closed without a response");
+            }
+        })
+        .map(|_| ())
+}
+
+fn report_notification_failure(app: &tauri::AppHandle, title: &str, error: &str) {
+    tracing::warn!(error, "OS notification could not be shown");
+    if let Err(e) = app.emit(
+        "os-notification-failed",
+        serde_json::json!({ "title": title, "error": error }),
+    ) {
+        tracing::debug!(error = %e, "emit os-notification-failed failed");
+    }
+}
+
+/// Show an OS notification; callers check the notification level first.
+///
+/// The desktop plugin delivers it on a background thread and drops the result,
+/// so an error from it only means it could not be prepared. A permission denied
+/// in the system settings is not reported: the preferences screen tells the
+/// user where to look (#190).
+fn show_os_notification(app: &tauri::AppHandle, title: &str, body: &str) {
+    #[cfg(windows)]
+    if let Some(slot) = ClickSlot::acquire(&CLICK_WAITERS) {
+        match show_waiting_for_click(app, title, body, slot) {
+            Ok(()) => return,
+            Err(e) => tracing::debug!(error = %e, "notification sent without a click listener"),
+        }
+    }
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        report_notification_failure(app, title, &e.to_string());
+    }
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         if let Err(e) = window.show() {
@@ -1513,6 +1625,23 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            // A click on an OS notification (#190) only brings the window
+            // forward: nothing in the notification is read or executed.
+            // Registering this makes the plugin wait for a click on every
+            // notification. On Linux one shared thread does that. On Windows it
+            // is a thread each, so `show_os_notification` waits for one at a
+            // time instead. On macOS it is a thread and a 0.5 s poll each, with
+            // no time limit, so clicks are left to the system.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let handle = app.handle().clone();
+                if let Err(e) = app
+                    .notification()
+                    .on_action(move |_| show_main_window(&handle))
+                {
+                    tracing::warn!(error = %e, "notification click listener not registered");
+                }
+            }
             let locale = read_ui_locale(app.handle());
             // --- macOS Application Menu Bar ---
             let about_metadata = AboutMetadata {
@@ -1598,10 +1727,6 @@ pub fn run() {
                             if let Err(e) = app_for_alerts.emit("security-alert", alert) {
                                 tracing::debug!(error = %e, "emit security-alert failed");
                             }
-
-                            // TODO(#143): Add notification actions when user clicks
-                            // tauri-plugin-notification supports actions on Windows/macOS
-                            // but requires frontend to handle the response via event listeners
                         }
 
                         for alert in network_alerts {
@@ -1613,10 +1738,6 @@ pub fn run() {
                             if let Err(e) = app_for_alerts.emit("network-alert", alert) {
                                 tracing::debug!(error = %e, "emit network-alert failed");
                             }
-
-                            // TODO(#143): Add notification actions when user clicks
-                            // Example: Show "Terminate Process" and "Ignore" buttons
-                            // The frontend should register event listeners for these actions
                         }
                     }
                 });
@@ -1939,6 +2060,29 @@ mod tests {
         assert!(!os_notification_allowed(NotificationLevel::Critical, false));
         assert!(os_notification_allowed(NotificationLevel::All, true));
         assert!(os_notification_allowed(NotificationLevel::All, false));
+    }
+
+    #[test]
+    fn only_one_notification_waits_for_a_click() {
+        assert!(may_wait_for_click(0));
+        assert!(!may_wait_for_click(1));
+        assert!(!may_wait_for_click(usize::MAX));
+    }
+
+    #[test]
+    fn click_slot_is_given_back_on_drop_and_on_panic() {
+        let waiters = AtomicUsize::new(0);
+        let slot = ClickSlot::acquire(&waiters).expect("free");
+        assert!(ClickSlot::acquire(&waiters).is_none(), "already taken");
+        assert_eq!(waiters.load(Ordering::SeqCst), 1, "a refusal takes nothing");
+        drop(slot);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _slot = ClickSlot::acquire(&waiters).expect("free again");
+            panic!("notification thread");
+        }));
+        assert!(panicked.is_err());
+        assert!(ClickSlot::acquire(&waiters).is_some(), "free after a panic");
+        assert_eq!(waiters.load(Ordering::SeqCst), 0);
     }
 
     #[test]

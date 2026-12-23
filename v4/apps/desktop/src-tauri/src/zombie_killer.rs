@@ -8,7 +8,6 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 
 use crate::{read_ui_locale, UiLocale};
@@ -369,15 +368,11 @@ fn run_tick(
             && crate::os_notification_allowed(crate::read_notification_level(app), is_kill)
         {
             let locale = read_ui_locale(app);
-            if let Err(e) = app
-                .notification()
-                .builder()
-                .title(notification_title(locale, is_kill))
-                .body(notification_body(locale, is_kill, &z.name, z.pid))
-                .show()
-            {
-                tracing::warn!("[zombie_killer] notification show failed: {e}");
-            }
+            crate::show_os_notification(
+                app,
+                notification_title(locale, is_kill),
+                &notification_body(locale, is_kill, &z.name, z.pid),
+            );
             notifications_sent += 1;
         }
         notified.insert(key);

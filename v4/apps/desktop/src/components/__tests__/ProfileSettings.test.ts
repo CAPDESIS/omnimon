@@ -52,6 +52,15 @@ describe("ProfileSettings", () => {
     expect(screen.getByText("chrome")).toBeInTheDocument();
   });
 
+  it("explains blocked system notifications unless they are off", async () => {
+    render(ProfileSettings);
+    const help = /allow notifications for OmniMon in your system settings/i;
+    expect(screen.getByText(help)).toBeInTheDocument();
+    await fireEvent.change(screen.getByLabelText(/Notifications/i), { target: { value: "off" } });
+    expect(get(notificationLevel)).toBe("off");
+    expect(screen.queryByText(help)).not.toBeInTheDocument();
+  });
+
   it("changes preset and verifies options update", async () => {
     render(ProfileSettings);
     const minimalBtn = screen.getByText("Minimal");

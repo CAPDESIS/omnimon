@@ -419,7 +419,19 @@ export async function initSecurityAlertListener(): Promise<() => void> {
       }
     });
 
-    unlisteners.push(securityUnlisten, networkUnlisten);
+    // OS notifications the backend could not prepare (#190). A permission denied
+    // in the system settings never gets here: ProfileSettings explains it.
+    const osFailureUnlisten = await listen<{ title: string; error: string }>(
+      "os-notification-failed",
+      (event) => {
+        toast.warning(
+          t("alerts.osNotificationFailed"),
+          `${event.payload.title}: ${event.payload.error}`,
+        );
+      },
+    );
+
+    unlisteners.push(securityUnlisten, networkUnlisten, osFailureUnlisten);
     logger.debug("[DynamicAlerts] Initialized Tauri security-alert listener");
     return () => {
       for (const unlisten of unlisteners) {
