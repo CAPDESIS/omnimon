@@ -562,28 +562,58 @@ fn kill_error_code(err: &macmon_core::killer::KillError, pid: u32) -> String {
 /// `error_identity_mismatch` without ever invoking the killer.
 fn kill_processes_with<F>(
     targets: Vec<KillTarget>,
-    mut kill_one: F,
+    kill_one: F,
 ) -> Result<KillProcessesResult, String>
 where
-    F: FnMut(&KillTarget) -> Result<(), String>,
+    F: Fn(&KillTarget) -> Result<(), String> + Sync,
 {
     if targets.len() > MAX_KILL_BATCH {
         return Err(format!("error_batch_limit:{}", MAX_KILL_BATCH));
     }
 
+    // Each kill waits on process exit (~700ms), so a sequential batch of
+    // 50 could hold the blocking pool for ~35s (#135). Run kills in
+    // bounded-parallel chunks; identities without start_time still fail
+    // without ever invoking the killer, and result order matches input.
+    const KILL_PARALLELISM: usize = 8;
+    let mut outcomes: Vec<Option<Result<(), String>>> = (0..targets.len()).map(|_| None).collect();
+    for (idx, target) in targets.iter().enumerate() {
+        if target.start_time == 0 {
+            outcomes[idx] = Some(Err(format!("error_identity_mismatch:{}", target.pid)));
+        }
+    }
+    let valid: Vec<usize> = (0..targets.len())
+        .filter(|&idx| targets[idx].start_time != 0)
+        .collect();
+
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<(), String>)>();
+    let targets_ref = &targets;
+    for chunk in valid.chunks(KILL_PARALLELISM) {
+        std::thread::scope(|scope| {
+            for &idx in chunk {
+                let tx = tx.clone();
+                let kill_one = &kill_one;
+                scope.spawn(move || {
+                    let _ = tx.send((idx, kill_one(&targets_ref[idx])));
+                });
+            }
+        });
+    }
+    drop(tx);
+    for (idx, outcome) in rx {
+        outcomes[idx] = Some(outcome);
+    }
+
     let mut killed = Vec::new();
     let mut failed = Vec::new();
-    for target in targets {
-        if target.start_time == 0 {
-            failed.push((
+    for (idx, target) in targets.into_iter().enumerate() {
+        match outcomes[idx].take() {
+            Some(Ok(())) => killed.push(target.pid),
+            Some(Err(err)) => failed.push((target.pid, err)),
+            None => failed.push((
                 target.pid,
                 format!("error_identity_mismatch:{}", target.pid),
-            ));
-            continue;
-        }
-        match kill_one(&target) {
-            Ok(()) => killed.push(target.pid),
-            Err(err) => failed.push((target.pid, err)),
+            )),
         }
     }
     Ok(KillProcessesResult { killed, failed })
@@ -2154,6 +2184,32 @@ mod tests {
         assert_eq!(
             result.failed,
             vec![(42, "error_identity_mismatch:42".to_string())]
+        );
+    }
+
+    #[test]
+    fn kill_processes_with_runs_kills_in_bounded_parallel() {
+        // #135: 10 kills x 200ms each: sequential would take ~2s; bounded
+        // parallel (8 at a time) finishes the batch in ~2 rounds (~0.4s).
+        let targets: Vec<KillTarget> = (0..10)
+            .map(|i| KillTarget {
+                pid: 1000 + i,
+                start_time: 1,
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let result = kill_processes_with(targets, |_| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            Ok(())
+        })
+        .expect("batch kill");
+        let elapsed = started.elapsed();
+        let expected: Vec<u32> = (0..10).map(|i| 1000 + i).collect();
+        assert_eq!(result.killed, expected, "order must match input");
+        assert!(result.failed.is_empty());
+        assert!(
+            elapsed < std::time::Duration::from_millis(1200),
+            "batch took {elapsed:?}; kills are not running in parallel"
         );
     }
 

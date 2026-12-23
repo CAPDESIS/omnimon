@@ -194,12 +194,17 @@ fn now_unix_ms() -> u128 {
 }
 
 fn read_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
-    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock.read().unwrap_or_else(|poisoned| {
+        tracing::error!("[plugins] lock poisoned on read; recovering");
+        poisoned.into_inner()
+    })
 }
 
 fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
-    lock.write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock.write().unwrap_or_else(|poisoned| {
+        tracing::error!("[plugins] lock poisoned on write; recovering");
+        poisoned.into_inner()
+    })
 }
 
 fn plugin_root() -> Result<PathBuf, String> {
