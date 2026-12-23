@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
@@ -208,6 +208,31 @@ fn save_rules(app: &AppHandle, rules: &[AutomationRule]) -> Result<(), String> {
     })
 }
 
+/// Serializes disk persistence of the rule list. Held only around the
+/// snapshot clone + save — never around mutations — so readers
+/// (`get_automation_rules`) are not blocked behind store I/O and the
+/// write lock is never held during disk writes (#140).
+static RULES_PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn rules_persist_lock() -> &'static Mutex<()> {
+    RULES_PERSIST_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Persist the CURRENT rule list. The snapshot is cloned under the read
+/// lock while holding the persist lock, so when adds/removes race with
+/// saves the last writer always stores the freshest state (an older
+/// snapshot can never overwrite a newer one on disk).
+fn persist_current<F>(arc: &Arc<RwLock<Vec<AutomationRule>>>, persist: F) -> Result<(), String>
+where
+    F: FnOnce(&[AutomationRule]) -> Result<(), String>,
+{
+    let _persist_guard = rules_persist_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let snapshot = read_lock_or_recover(arc).clone();
+    persist(&snapshot)
+}
+
 fn add_rule_with_persist<F>(
     arc: &Arc<RwLock<Vec<AutomationRule>>>,
     rule: AutomationRule,
@@ -216,12 +241,21 @@ fn add_rule_with_persist<F>(
 where
     F: FnOnce(&[AutomationRule]) -> Result<(), String>,
 {
-    let mut rules = write_lock_or_recover(arc);
-    check_capacity(&rules, &rule)?;
-    let rule = sanitize_rule(rule);
-    rules.push(rule);
-    if let Err(err) = persist(&rules) {
-        rules.pop();
+    let rule_id = {
+        let mut rules = write_lock_or_recover(arc);
+        check_capacity(&rules, &rule)?;
+        let rule = sanitize_rule(rule);
+        let rule_id = rule.id.clone();
+        rules.push(rule);
+        rule_id
+    };
+    if let Err(err) = persist_current(arc, persist) {
+        // Roll back only our own rule; concurrent adds keep theirs. (If a
+        // racing save already flushed a state containing this rule, disk
+        // and memory diverge until the next successful persist — the
+        // error surfaced to the caller still reports the failure.)
+        let mut rules = write_lock_or_recover(arc);
+        rules.retain(|r| r.id != rule_id);
         return Err(err);
     }
     Ok(())
@@ -235,11 +269,21 @@ fn remove_rule_with_persist<F>(
 where
     F: FnOnce(&[AutomationRule]) -> Result<(), String>,
 {
-    let mut rules = write_lock_or_recover(arc);
-    let previous = rules.clone();
-    rules.retain(|r| r.id != id);
-    if let Err(err) = persist(&rules) {
-        *rules = previous;
+    let removed = {
+        let mut rules = write_lock_or_recover(arc);
+        let removed = rules.iter().find(|r| r.id == id).cloned();
+        rules.retain(|r| r.id != id);
+        removed
+    };
+    if let Err(err) = persist_current(arc, persist) {
+        // Restore the removed rule (at the end — order is not contractual)
+        // unless a concurrent add already reinstated the same id.
+        if let Some(rule) = removed {
+            let mut rules = write_lock_or_recover(arc);
+            if !rules.iter().any(|r| r.id == rule.id) {
+                rules.push(rule);
+            }
+        }
         return Err(err);
     }
     Ok(())
@@ -537,6 +581,102 @@ mod tests {
         let arc = get_rules();
         let rules = read_lock_or_recover(&arc);
         assert!(!rules.iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn persist_does_not_block_readers() {
+        // #140: disk persistence must not hold the rules write lock. A
+        // persist that sleeps must not delay a concurrent read.
+        let arc = Arc::new(RwLock::new(Vec::new()));
+        let entered = Arc::new(AtomicBool::new(false));
+        let worker_arc = Arc::clone(&arc);
+        let worker_entered = Arc::clone(&entered);
+        let worker = std::thread::spawn(move || {
+            add_rule_with_persist(
+                &worker_arc,
+                make_rule("reader-block-rule", "proc", "cpu", 90.0),
+                |_| {
+                    worker_entered.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(80));
+                    Ok(())
+                },
+            )
+        });
+        // Wait until the worker is inside persist (past the mutation).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !entered.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "worker never entered persist");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let started = Instant::now();
+        let rules = read_lock_or_recover(&arc).clone();
+        let elapsed = started.elapsed();
+        assert!(rules.iter().any(|r| r.id == "reader-block-rule"));
+        assert!(
+            elapsed < Duration::from_millis(40),
+            "read blocked behind persist for {elapsed:?}"
+        );
+        worker.join().expect("worker panicked").expect("add failed");
+    }
+
+    #[test]
+    fn concurrent_adds_persist_latest_snapshot_without_deadlock() {
+        // #140: 16 racing adds — no deadlock, memory ends with all rules,
+        // and the last persisted snapshot contains all of them.
+        let arc = Arc::new(RwLock::new(Vec::new()));
+        let last_saved: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            let arc = Arc::clone(&arc);
+            let last_saved = Arc::clone(&last_saved);
+            handles.push(std::thread::spawn(move || {
+                let id = format!("conc-rule-{i}");
+                add_rule_with_persist(&arc, make_rule(&id, "proc", "cpu", 50.0), |rules| {
+                    std::thread::sleep(Duration::from_millis(1));
+                    *last_saved
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        rules.iter().map(|r| r.id.clone()).collect();
+                    Ok(())
+                })
+                .expect("concurrent add failed");
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker panicked");
+        }
+        {
+            let rules = read_lock_or_recover(&arc);
+            assert_eq!(rules.len(), 16, "all concurrent adds must survive");
+        }
+        let saved = last_saved
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(
+            saved.len(),
+            16,
+            "last persisted snapshot is stale: {saved:?}"
+        );
+        for i in 0..16 {
+            assert!(saved.contains(&format!("conc-rule-{i}")));
+        }
+    }
+
+    #[test]
+    fn failed_persist_rolls_back_only_own_rule() {
+        let arc = Arc::new(RwLock::new(vec![make_rule(
+            "pre-existing",
+            "proc",
+            "cpu",
+            10.0,
+        )]));
+        let result = add_rule_with_persist(&arc, make_rule("doomed", "proc", "cpu", 10.0), |_| {
+            Err("disk full".to_string())
+        });
+        assert!(result.is_err());
+        let rules = read_lock_or_recover(&arc);
+        assert!(rules.iter().any(|r| r.id == "pre-existing"));
+        assert!(!rules.iter().any(|r| r.id == "doomed"));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! filters that the frontend can drive via IPC.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
@@ -386,6 +386,11 @@ const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 /// Maximum concurrent DNS lookups.
 const DNS_MAX_CONCURRENT: usize = 10;
 
+/// Maximum cached DNS entries. Past the cap, inserts evict the oldest
+/// entries (expired first, then by age) so a long session with many
+/// distinct peers cannot grow the cache without bound (#140).
+const DNS_MAX_ENTRIES: usize = 2048;
+
 struct DnsCacheEntry {
     hostname: Option<String>,
     resolved_at: Instant,
@@ -394,13 +399,34 @@ struct DnsCacheEntry {
 /// Thread-safe DNS cache with TTL-based expiration.
 struct DnsCache {
     entries: RwLock<HashMap<IpAddr, DnsCacheEntry>>,
+    /// IPs with a resolver thread currently in flight (singleflight, #140):
+    /// repeat misses for the same IP reuse the pending lookup instead of
+    /// spawning duplicate threads that burn concurrency slots.
+    in_flight: RwLock<HashSet<IpAddr>>,
 }
 
 impl DnsCache {
     fn new() -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
+            in_flight: RwLock::new(HashSet::new()),
         }
+    }
+
+    /// Mark `ip` as resolving. Returns true only for the first caller —
+    /// everyone else must reuse the pending lookup (singleflight).
+    fn try_mark_in_flight(&self, ip: &IpAddr) -> bool {
+        self.in_flight
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(*ip)
+    }
+
+    fn clear_in_flight(&self, ip: &IpAddr) {
+        self.in_flight
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(ip);
     }
 
     /// Look up a cached hostname. Returns `Some` if resolved, `None` if not
@@ -421,8 +447,13 @@ impl DnsCache {
             }
         }
 
-        // Schedule background resolution
-        spawn_dns_lookup(*ip);
+        // Schedule background resolution — singleflight (#140): only the
+        // first miss for an IP spawns a resolver; concurrent misses for the
+        // same IP wait on the pending lookup instead of duplicating work.
+        if self.try_mark_in_flight(ip) && !spawn_dns_lookup(*ip) {
+            // Saturated (or spawn failed): unmark so a later miss retries.
+            self.clear_in_flight(ip);
+        }
 
         None
     }
@@ -436,6 +467,21 @@ impl DnsCache {
                     resolved_at: Instant::now(),
                 },
             );
+            if entries.len() > DNS_MAX_ENTRIES {
+                // Bound the cache (#140): drop expired entries first, then
+                // evict oldest-by-resolution until back under the cap.
+                entries.retain(|_, entry| entry.resolved_at.elapsed() < DNS_CACHE_TTL * 2);
+                while entries.len() >= DNS_MAX_ENTRIES {
+                    let Some(oldest) = entries
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.resolved_at)
+                        .map(|(key, _)| *key)
+                    else {
+                        break;
+                    };
+                    entries.remove(&oldest);
+                }
+            }
         }
     }
 
@@ -498,7 +544,9 @@ fn spawn_dns_lookup(ip: IpAddr) -> bool {
 /// Runs the lookup assuming a slot is already held; always releases it.
 fn resolve_and_cache(ip: IpAddr) {
     let hostname = resolve_hostname_blocking(&ip);
-    dns_cache().insert(ip, hostname);
+    let cache = dns_cache();
+    cache.insert(ip, hostname);
+    cache.clear_in_flight(&ip);
     DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
 }
 
@@ -2638,6 +2686,48 @@ short line
         if let Ok(entries) = cache.entries.read() {
             assert!(entries.contains_key(&ip));
         };
+    }
+
+    #[test]
+    fn dns_cache_insert_is_bounded_by_max_entries() {
+        // #140: 10k distinct inserts must not grow the cache past the cap.
+        let cache = DnsCache::new();
+        for i in 0..10_000u32 {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32.wrapping_add(i)));
+            cache.insert(ip, Some(format!("host-{i}.example.com")));
+        }
+        let entries = cache.entries.read().expect("entries lock");
+        assert!(
+            entries.len() <= DNS_MAX_ENTRIES,
+            "cache grew to {} entries, cap is {DNS_MAX_ENTRIES}",
+            entries.len()
+        );
+    }
+
+    #[test]
+    fn dns_singleflight_only_one_thread_marks_in_flight() {
+        // #140: 16 concurrent misses for the same IP produce exactly one
+        // winner allowed to spawn a resolver.
+        let cache = std::sync::Arc::new(DnsCache::new());
+        let ip = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
+        let winners = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let cache = std::sync::Arc::clone(&cache);
+            let winners = std::sync::Arc::clone(&winners);
+            handles.push(std::thread::spawn(move || {
+                if cache.try_mark_in_flight(&ip) {
+                    winners.fetch_add(1, Ordering::SeqCst);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+        assert_eq!(winners.load(Ordering::SeqCst), 1, "singleflight violated");
+        // After the winner clears, a new miss may spawn again.
+        cache.clear_in_flight(&ip);
+        assert!(cache.try_mark_in_flight(&ip));
     }
 
     // --- Tests from sprint3/net-testing ---
