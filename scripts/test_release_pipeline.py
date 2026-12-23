@@ -116,6 +116,22 @@ class WorkflowGraphTests(unittest.TestCase):
     def test_release_waits_for_the_test_job(self) -> None:
         self.assertIn("test", self.needs("release"))
 
+    def test_other_os_compile_check_gates_pull_requests(self) -> None:
+        # #203: cfg(windows)/cfg(macos) code must compile on every PR, not
+        # only at release-build time. The job is check-only and carries no
+        # continue-on-error at job or step level, so a deliberate compile
+        # error in OS-specific code turns the PR red.
+        self.assertIn("compile-check-other-os", self.jobs)
+        job = self.jobs["compile-check-other-os"]
+        self.assertNotIn("continue-on-error", job)
+        legs = job["strategy"]["matrix"]["include"]
+        self.assertEqual({leg["os"] for leg in legs}, {"macos-latest", "windows-latest"})
+        self.assertIn("lint", self.needs("compile-check-other-os"))
+        runs = [str(s.get("run", "")) for s in job["steps"]]
+        self.assertTrue(any("cargo check --workspace --all-targets" in r for r in runs))
+        for step in job["steps"]:
+            self.assertNotIn("continue-on-error", step, step.get("name"))
+
     def test_no_dead_nsis_asset_branch(self) -> None:
         # tauri.conf.json bundles msi/appimage/deb/rpm/dmg only; an NSIS
         # branch can never match and hides real packaging mistakes.
