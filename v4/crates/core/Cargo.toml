@@ -28,6 +28,7 @@ unicode-normalization = "0.1"
 dirs = "6.0.0"
 regex = "1"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }

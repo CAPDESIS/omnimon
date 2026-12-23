@@ -45,7 +45,7 @@
 
 {#if $confirmDialogState.open}
   <div transition:fade={fadeConfig}>
-    <ModalShell titleId="confirm-msg" role="alertdialog" backdropClass="confirm-backdrop" panelClass="confirm-dialog" onclose={() => resolveConfirmDialog(false)} width={dialogWidth} maxHeight="calc(100vh - 64px)">
+    <ModalShell titleId="confirm-msg" role="alertdialog" backdropClass="confirm-backdrop" panelClass="confirm-dialog" manageFocus={false} onclose={() => resolveConfirmDialog(false)} width={dialogWidth} maxHeight="calc(100vh - 64px)">
       <div transition:scale={scaleConfig} bind:this={dialogEl}>
       <p class="confirm-message" id="confirm-msg">{$confirmDialogState.message}</p>
 

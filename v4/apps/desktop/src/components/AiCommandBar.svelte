@@ -850,6 +850,10 @@
   }
   .command-input::placeholder { color: var(--fg-muted); }
   .command-input:disabled { color: var(--fg-muted); }
+  .command-input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 
   .clear-btn {
     width: 28px;

@@ -39,6 +39,8 @@ These are the backend-supported actions that can be triggered from the in-app AI
 | `omnimon auth login <key>` | Save CrabNebula auth key | `omnimon auth login "cn_live_..."` |
 | `omnimon cloud sync --report-path <path> [--delete-report]` | Upload an encrypted report; the local file stays unless `--delete-report` | `omnimon cloud sync --report-path /tmp/omnimon_scan_report.enc` |
 | `omnimon security-scan [--cve-db <path>]` | Run a local security scan | `omnimon security-scan --cve-db ./cves.json` |
+| `omnimon export-backup <path>` | Save settings, automation rules and the plugin list to a new JSON file | `omnimon export-backup ./omnimon-backup.json` |
+| `omnimon import-backup <path>` | Restore that file; what it replaces is kept as `.bak` | `omnimon import-backup ./omnimon-backup.json` |
 | `omnimon doctor` | Check platform, drivers, and keyring health | `omnimon doctor` |
 | `omnimon tui` | Launch the terminal UI | `omnimon tui` |
 | `omnimon config rotate-key` | Rotate the scan encryption key (NIST SC-12) | `omnimon config rotate-key` |

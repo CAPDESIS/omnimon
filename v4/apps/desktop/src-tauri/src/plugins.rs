@@ -194,19 +194,34 @@ fn now_unix_ms() -> u128 {
 }
 
 fn read_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
-    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock.read().unwrap_or_else(|poisoned| {
+        tracing::error!("[plugins] lock poisoned on read; recovering");
+        poisoned.into_inner()
+    })
 }
 
 fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
-    lock.write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock.write().unwrap_or_else(|poisoned| {
+        tracing::error!("[plugins] lock poisoned on write; recovering");
+        poisoned.into_inner()
+    })
 }
 
 fn plugin_root() -> Result<PathBuf, String> {
     // Centralized resolver (#150): same directory as Tauri's app_data_dir on
     // every OS, instead of a second independent resolution.
-    let root = macmon_core::settings::omnimon_data_dir().join("plugins");
-    fs::create_dir_all(root.join("scripts")).map_err(|err| err.to_string())?;
+    let data_dir = macmon_core::settings::omnimon_data_dir();
+    let root = data_dir.join("plugins");
+    let scripts = root.join("scripts");
+    fs::create_dir_all(&scripts).map_err(|err| err.to_string())?;
+    // Private dirs (#149): tighten the app-owned tree to 0700 even when a
+    // looser directory already existed (e.g. created by the store plugin). A
+    // filesystem without permissions must not take the plugins away.
+    for dir in [&data_dir, &root, &scripts] {
+        if let Err(err) = macmon_core::secure_fs::ensure_private_dir(dir) {
+            tracing::warn!(error = %err, "plugin directory could not be made private");
+        }
+    }
     Ok(root)
 }
 
@@ -1016,7 +1031,7 @@ fn claim_engine_start(flag: &AtomicBool) -> bool {
 /// zombie_killer/automations).
 fn run_guarded_poll(poll: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).is_err() {
-        eprintln!("[plugins] panic in poll_once; skipping this cycle");
+        tracing::error!("[plugins] panic in poll_once; skipping this cycle");
     }
 }
 

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
@@ -156,7 +156,8 @@ static RULES_INITIALIZED: OnceLock<Arc<RwLock<bool>>> = OnceLock::new();
 /// Acquire a write lock on an `RwLock`, recovering from poisoned state.
 fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| {
-        eprintln!("[automations] RwLock poisoned (write), recovering: {e}");
+        tracing::warn!("[automations] RwLock poisoned (write), recovering: {e}");
+        lock.clear_poison();
         e.into_inner()
     })
 }
@@ -164,7 +165,8 @@ fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_,
 /// Acquire a read lock on an `RwLock`, recovering from poisoned state.
 fn read_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|e| {
-        eprintln!("[automations] RwLock poisoned (read), recovering: {e}");
+        tracing::warn!("[automations] RwLock poisoned (read), recovering: {e}");
+        lock.clear_poison();
         e.into_inner()
     })
 }
@@ -184,7 +186,42 @@ where
     persist(value)
 }
 
+/// The automations store lives in the app data dir; keep that directory
+/// private (0700) so other local users cannot read the rules file (#149).
+/// Best-effort: a permission failure must not block rule loading/saving.
+fn ensure_private_store_dir() {
+    if let Err(e) =
+        macmon_core::secure_fs::ensure_private_dir(&macmon_core::settings::omnimon_data_dir())
+    {
+        tracing::warn!(error = %e, "automations data dir could not be made private");
+    }
+}
+
+/// Why the store plugin would drop the contents of `path`, if it would. A
+/// missing file is a normal first run.
+fn unreadable_store(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice::<HashMap<String, serde_json::Value>>(&bytes)
+        .err()
+        .map(|e| e.to_string())
+}
+
+/// Move the store file aside. Returns whether its bytes are safe.
+fn quarantine_automations(path: &std::path::Path, reason: &str) -> bool {
+    match macmon_core::secure_fs::quarantine_corrupt(path) {
+        Ok(backup) => {
+            tracing::error!(reason, backup = %backup.display(), "automations store is corrupt; moved aside and starting with no rules");
+            true
+        }
+        Err(e) => {
+            tracing::error!(reason, error = %e, "automations store is corrupt and could not be moved aside");
+            false
+        }
+    }
+}
+
 fn save_rules(app: &AppHandle, rules: &[AutomationRule]) -> Result<(), String> {
+    ensure_private_store_dir();
     save_rules_with(rules, |value| {
         let store = app
             .store("automations.json")
@@ -196,6 +233,31 @@ fn save_rules(app: &AppHandle, rules: &[AutomationRule]) -> Result<(), String> {
     })
 }
 
+/// Serializes disk persistence of the rule list. Held only around the
+/// snapshot clone + save, never around mutations, so readers
+/// (`get_automation_rules`) are not blocked behind store I/O and the
+/// write lock is never held during disk writes (#140).
+static RULES_PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn rules_persist_lock() -> &'static Mutex<()> {
+    RULES_PERSIST_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Persist the CURRENT rule list. The snapshot is cloned under the read
+/// lock while holding the persist lock, so when adds/removes race with
+/// saves the last writer always stores the freshest state (an older
+/// snapshot can never overwrite a newer one on disk).
+fn persist_current<F>(arc: &Arc<RwLock<Vec<AutomationRule>>>, persist: F) -> Result<(), String>
+where
+    F: FnOnce(&[AutomationRule]) -> Result<(), String>,
+{
+    let _persist_guard = rules_persist_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let snapshot = read_lock_or_recover(arc).clone();
+    persist(&snapshot)
+}
+
 fn add_rule_with_persist<F>(
     arc: &Arc<RwLock<Vec<AutomationRule>>>,
     rule: AutomationRule,
@@ -204,12 +266,21 @@ fn add_rule_with_persist<F>(
 where
     F: FnOnce(&[AutomationRule]) -> Result<(), String>,
 {
-    let mut rules = write_lock_or_recover(arc);
-    check_capacity(&rules, &rule)?;
-    let rule = sanitize_rule(rule);
-    rules.push(rule);
-    if let Err(err) = persist(&rules) {
-        rules.pop();
+    let rule_id = {
+        let mut rules = write_lock_or_recover(arc);
+        check_capacity(&rules, &rule)?;
+        let rule = sanitize_rule(rule);
+        let rule_id = rule.id.clone();
+        rules.push(rule);
+        rule_id
+    };
+    if let Err(err) = persist_current(arc, persist) {
+        // Roll back only our own rule; concurrent adds keep theirs. (If a
+        // racing save already flushed a state containing this rule, disk
+        // and memory diverge until the next successful persist: the
+        // error surfaced to the caller still reports the failure.)
+        let mut rules = write_lock_or_recover(arc);
+        rules.retain(|r| r.id != rule_id);
         return Err(err);
     }
     Ok(())
@@ -223,11 +294,21 @@ fn remove_rule_with_persist<F>(
 where
     F: FnOnce(&[AutomationRule]) -> Result<(), String>,
 {
-    let mut rules = write_lock_or_recover(arc);
-    let previous = rules.clone();
-    rules.retain(|r| r.id != id);
-    if let Err(err) = persist(&rules) {
-        *rules = previous;
+    let removed = {
+        let mut rules = write_lock_or_recover(arc);
+        let removed = rules.iter().find(|r| r.id == id).cloned();
+        rules.retain(|r| r.id != id);
+        removed
+    };
+    if let Err(err) = persist_current(arc, persist) {
+        // Restore the removed rule (at the end: order is not contractual)
+        // unless a concurrent add already reinstated the same id.
+        if let Some(rule) = removed {
+            let mut rules = write_lock_or_recover(arc);
+            if !rules.iter().any(|r| r.id == rule.id) {
+                rules.push(rule);
+            }
+        }
         return Err(err);
     }
     Ok(())
@@ -249,18 +330,38 @@ pub fn get_automation_rules(app: AppHandle) -> Vec<AutomationRule> {
     let init_flag = RULES_INITIALIZED.get_or_init(|| Arc::new(RwLock::new(false)));
     let mut is_init = write_lock_or_recover(init_flag);
     if !*is_init {
+        ensure_private_store_dir();
+        let store_path = macmon_core::settings::omnimon_data_dir().join("automations.json");
+        // The store plugin ignores a file it cannot parse and the next save
+        // replaces it, so broken JSON has to be moved aside before opening it.
+        if let Some(reason) = unreadable_store(&store_path) {
+            quarantine_automations(&store_path, &reason);
+        }
         match app.store("automations.json") {
             Ok(store) => {
                 if let Some(val) = store.get("rules") {
-                    if let Ok(stored_rules) = serde_json::from_value::<Vec<AutomationRule>>(val) {
-                        let arc = get_rules();
-                        let mut rules = write_lock_or_recover(&arc);
-                        *rules = stored_rules.into_iter().map(sanitize_rule).collect();
+                    match serde_json::from_value::<Vec<AutomationRule>>(val) {
+                        Ok(stored_rules) => {
+                            let arc = get_rules();
+                            let mut rules = write_lock_or_recover(&arc);
+                            *rules = stored_rules.into_iter().map(sanitize_rule).collect();
+                        }
+                        Err(e) => {
+                            // Never silently drop rules (#149): keep the bytes
+                            // aside, then start empty.
+                            let kept = quarantine_automations(&store_path, &e.to_string());
+                            // The plugin writes every open store back on exit:
+                            // without this the bad value would return to the
+                            // file and be moved aside again on each start.
+                            if kept {
+                                store.delete("rules");
+                            }
+                        }
                     }
                 }
             }
             Err(e) => {
-                eprintln!("[automations] failed to open store for rule loading: {e}");
+                tracing::error!(error = %e, "failed to open automations store for rule loading");
             }
         }
         *is_init = true;
@@ -507,6 +608,118 @@ mod tests {
         let arc = get_rules();
         let rules = read_lock_or_recover(&arc);
         assert!(!rules.iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn unreadable_store_is_moved_aside_with_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("omnimon-automations-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("automations.json");
+        assert!(unreadable_store(&path).is_none(), "missing file");
+        std::fs::write(&path, br#"{"rules":[]}"#).unwrap();
+        assert!(unreadable_store(&path).is_none());
+        std::fs::write(&path, br#"{"rules":[{"id""#).unwrap();
+        let reason = unreadable_store(&path).expect("truncated JSON");
+        assert!(quarantine_automations(&path, &reason));
+        assert!(!path.exists());
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .find(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .expect("quarantined copy");
+        assert_eq!(std::fs::read(kept.path()).unwrap(), br#"{"rules":[{"id""#);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_does_not_block_readers() {
+        // #140: disk persistence must not hold the rules write lock. The
+        // persist waits until the read is done, so a held lock fails here.
+        let arc = Arc::new(RwLock::new(Vec::new()));
+        let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+        let (finish, finish_rx) = std::sync::mpsc::channel::<()>();
+        let worker_arc = Arc::clone(&arc);
+        let worker = std::thread::spawn(move || {
+            add_rule_with_persist(
+                &worker_arc,
+                make_rule("reader-block-rule", "proc", "cpu", 90.0),
+                |_| {
+                    entered_tx.send(()).map_err(|e| e.to_string())?;
+                    finish_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .map_err(|e| e.to_string())
+                },
+            )
+        });
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker never entered persist");
+        let visible = arc
+            .try_read()
+            .map(|rules| rules.iter().any(|r| r.id == "reader-block-rule"));
+        finish.send(()).expect("worker still waiting");
+        worker.join().expect("worker panicked").expect("add failed");
+        assert!(matches!(visible, Ok(true)), "read blocked behind persist");
+    }
+
+    #[test]
+    fn concurrent_adds_persist_latest_snapshot_without_deadlock() {
+        // #140: 16 racing adds: no deadlock, memory ends with all rules,
+        // and the last persisted snapshot contains all of them.
+        let arc = Arc::new(RwLock::new(Vec::new()));
+        let last_saved: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            let arc = Arc::clone(&arc);
+            let last_saved = Arc::clone(&last_saved);
+            handles.push(std::thread::spawn(move || {
+                let id = format!("conc-rule-{i}");
+                add_rule_with_persist(&arc, make_rule(&id, "proc", "cpu", 50.0), |rules| {
+                    std::thread::sleep(Duration::from_millis(1));
+                    *last_saved
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        rules.iter().map(|r| r.id.clone()).collect();
+                    Ok(())
+                })
+                .expect("concurrent add failed");
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker panicked");
+        }
+        {
+            let rules = read_lock_or_recover(&arc);
+            assert_eq!(rules.len(), 16, "all concurrent adds must survive");
+        }
+        let saved = last_saved
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(
+            saved.len(),
+            16,
+            "last persisted snapshot is stale: {saved:?}"
+        );
+        for i in 0..16 {
+            assert!(saved.contains(&format!("conc-rule-{i}")));
+        }
+    }
+
+    #[test]
+    fn failed_persist_rolls_back_only_own_rule() {
+        let arc = Arc::new(RwLock::new(vec![make_rule(
+            "pre-existing",
+            "proc",
+            "cpu",
+            10.0,
+        )]));
+        let result = add_rule_with_persist(&arc, make_rule("doomed", "proc", "cpu", 10.0), |_| {
+            Err("disk full".to_string())
+        });
+        assert!(result.is_err());
+        let rules = read_lock_or_recover(&arc);
+        assert!(rules.iter().any(|r| r.id == "pre-existing"));
+        assert!(!rules.iter().any(|r| r.id == "doomed"));
     }
 
     #[test]
@@ -1037,7 +1250,7 @@ fn claim_engine_start(flag: &AtomicBool) -> bool {
 /// (mismo patrón que zombie_killer) (#332).
 fn run_guarded_tick(tick: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(tick)).is_err() {
-        eprintln!("[automations] panic in engine tick; skipping this cycle");
+        tracing::error!("[automations] panic in engine tick; skipping this cycle");
     }
 }
 
@@ -1135,7 +1348,7 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                 ))
                 .show()
             {
-                eprintln!("[automations] notification show failed: {e}");
+                tracing::warn!("[automations] notification show failed: {e}");
             }
         },
         |rule, proc_name, pid, err| {
@@ -1146,11 +1359,7 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                 error = %err,
                 "[automations] failed to kill process"
             );
-            eprintln!(
-                "[automations] failed to kill {} (PID {}) for rule {}: {}",
-                proc_name, pid, rule.id, err
-            );
-            let _ = app.emit(
+            if let Err(e) = app.emit(
                 "automation-kill-failed",
                 serde_json::json!({
                     "rule_id": rule.id,
@@ -1158,7 +1367,9 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     "process": proc_name,
                     "error": err,
                 }),
-            );
+            ) {
+                tracing::debug!(error = %e, "emit automation-kill-failed failed");
+            }
             if crate::os_notification_allowed(crate::read_notification_level(app), true) {
                 let locale = read_ui_locale(app);
                 if let Err(e) = app
@@ -1168,7 +1379,7 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     .body(kill_failed_notification_body(locale, proc_name, pid, err))
                     .show()
                 {
-                    eprintln!("[automations] notification show failed: {e}");
+                    tracing::warn!("[automations] notification show failed: {e}");
                 }
             }
         },

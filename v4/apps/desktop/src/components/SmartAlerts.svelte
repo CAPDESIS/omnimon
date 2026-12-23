@@ -119,7 +119,7 @@
 
   .update-badge {
     font-size: 10px;
-    background: var(--blue, #3b82f6);
+    background: color-mix(in srgb, var(--accent) 76%, black 24%);
     color: white;
     padding: 2px 6px;
     border-radius: 10px;

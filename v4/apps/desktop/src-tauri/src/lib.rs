@@ -562,28 +562,66 @@ fn kill_error_code(err: &macmon_core::killer::KillError, pid: u32) -> String {
 /// `error_identity_mismatch` without ever invoking the killer.
 fn kill_processes_with<F>(
     targets: Vec<KillTarget>,
-    mut kill_one: F,
+    kill_one: F,
 ) -> Result<KillProcessesResult, String>
 where
-    F: FnMut(&KillTarget) -> Result<(), String>,
+    F: Fn(&KillTarget) -> Result<(), String> + Sync,
 {
     if targets.len() > MAX_KILL_BATCH {
         return Err(format!("error_batch_limit:{}", MAX_KILL_BATCH));
     }
 
+    // A process listed twice is signalled once: in parallel, both attempts
+    // would pass the identity check and report contradictory results.
+    let mut seen = std::collections::HashSet::new();
+    let targets: Vec<KillTarget> = targets
+        .into_iter()
+        .filter(|target| seen.insert((target.pid, target.start_time)))
+        .collect();
+
+    // Each kill waits on process exit (~700ms), so a sequential batch of
+    // 50 could hold the blocking pool for ~35s (#135). Run kills in
+    // bounded-parallel chunks; identities without start_time still fail
+    // without ever invoking the killer, and result order matches input.
+    const KILL_PARALLELISM: usize = 8;
+    let mut outcomes: Vec<Option<Result<(), String>>> = (0..targets.len()).map(|_| None).collect();
+    for (idx, target) in targets.iter().enumerate() {
+        if target.start_time == 0 {
+            outcomes[idx] = Some(Err(format!("error_identity_mismatch:{}", target.pid)));
+        }
+    }
+    let valid: Vec<usize> = (0..targets.len())
+        .filter(|&idx| targets[idx].start_time != 0)
+        .collect();
+
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<(), String>)>();
+    let targets_ref = &targets;
+    for chunk in valid.chunks(KILL_PARALLELISM) {
+        std::thread::scope(|scope| {
+            for &idx in chunk {
+                let tx = tx.clone();
+                let kill_one = &kill_one;
+                scope.spawn(move || {
+                    let _ = tx.send((idx, kill_one(&targets_ref[idx])));
+                });
+            }
+        });
+    }
+    drop(tx);
+    for (idx, outcome) in rx {
+        outcomes[idx] = Some(outcome);
+    }
+
     let mut killed = Vec::new();
     let mut failed = Vec::new();
-    for target in targets {
-        if target.start_time == 0 {
-            failed.push((
+    for (idx, target) in targets.into_iter().enumerate() {
+        match outcomes[idx].take() {
+            Some(Ok(())) => killed.push(target.pid),
+            Some(Err(err)) => failed.push((target.pid, err)),
+            None => failed.push((
                 target.pid,
                 format!("error_identity_mismatch:{}", target.pid),
-            ));
-            continue;
-        }
-        match kill_one(&target) {
-            Ok(()) => killed.push(target.pid),
-            Err(err) => failed.push((target.pid, err)),
+            )),
         }
     }
     Ok(KillProcessesResult { killed, failed })
@@ -677,7 +715,20 @@ fn get_api_key_with_fallback(app: &AppHandle, provider: &str) -> Result<String, 
     // the worst case is that the user must re-enter the key — the secret is
     // never left on disk after this function has observed it.
     store.delete(service);
-    if let Err(e) = store.save() {
+    // Retry the deletion persist a few times (#140): a transient store
+    // error must not be the reason a plain-text secret survives on disk.
+    // The key itself is already in memory; only the wipe is retried.
+    let mut wipe_error: Option<String> = None;
+    for _attempt in 0..3 {
+        match store.save() {
+            Ok(()) => {
+                wipe_error = None;
+                break;
+            }
+            Err(e) => wipe_error = Some(e.to_string()),
+        }
+    }
+    if let Some(e) = wipe_error {
         tracing::error!(
             "Failed to persist legacy-store deletion for {} ({}). Continuing with in-memory key; \
              the disk copy may survive and must be removed manually if this error repeats.",
@@ -1251,10 +1302,12 @@ async fn ai_chat(
         &system_prompt,
         cache_ttl_minutes.unwrap_or(5),
         move |token| {
-            let _ = app_for_stream.emit(
+            if let Err(e) = app_for_stream.emit(
                 "ai-stream-token",
                 serde_json::json!({ "stream_id": stream_id, "token": token }),
-            );
+            ) {
+                tracing::debug!(error = %e, "emit ai-stream-token failed");
+            }
         },
     )
     .await
@@ -1390,17 +1443,29 @@ fn should_toggle_on_shortcut_state(state: tauri_plugin_global_shortcut::Shortcut
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        let _ = app.emit("window-visibility", true);
+        if let Err(e) = window.show() {
+            tracing::debug!(error = %e, "window show failed");
+        }
+        if let Err(e) = window.unminimize() {
+            tracing::debug!(error = %e, "window unminimize failed");
+        }
+        if let Err(e) = window.set_focus() {
+            tracing::debug!(error = %e, "window set_focus failed");
+        }
+        if let Err(e) = app.emit("window-visibility", true) {
+            tracing::debug!(error = %e, "emit window-visibility failed");
+        }
     }
 }
 
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-        let _ = app.emit("window-visibility", false);
+        if let Err(e) = window.hide() {
+            tracing::debug!(error = %e, "window hide failed");
+        }
+        if let Err(e) = app.emit("window-visibility", false) {
+            tracing::debug!(error = %e, "emit window-visibility failed");
+        }
     }
 }
 
@@ -1417,12 +1482,16 @@ fn toggle_main_window(app: &tauri::AppHandle) {
 /// The webview store always resolves to Tauri's `app_data_dir`. Honoring
 /// `OMNIMON_DATA_DIR` only in the core would read other preferences than the
 /// ones the user saves here, privacy mode included.
-fn drop_data_dir_override() {
+///
+/// `main` calls it before opening the log file, so it reports whether there was
+/// an override instead of logging it.
+pub fn drop_data_dir_override() -> bool {
     let key = macmon_core::settings::DATA_DIR_ENV;
-    if std::env::var_os(key).is_some() {
-        tracing::warn!("{key} only applies to the CLI and the TUI; ignoring it");
+    let present = std::env::var_os(key).is_some();
+    if present {
         std::env::remove_var(key);
     }
+    present
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1451,7 +1520,7 @@ pub fn run() {
                 version: Some(env!("CARGO_PKG_VERSION").into()),
                 authors: Some(vec!["Jorge Salgado Miranda".into()]),
                 copyright: Some("© 2024-2026 Jorge Salgado Miranda".into()),
-                website: Some("https://github.com/chochy2001/omnimon".into()),
+                website: Some("https://github.com/CAPDESIS/omnimon".into()),
                 website_label: Some(tr(locale, "about.more_info").into()),
                 comments: Some(tr(locale, "about.comments").into()),
                 ..Default::default()
@@ -1526,9 +1595,11 @@ pub fn run() {
                             }
                             dedupe.insert(key, now);
                             // Emit to frontend for UI handling
-                            let _ = app_for_alerts.emit("security-alert", alert);
+                            if let Err(e) = app_for_alerts.emit("security-alert", alert) {
+                                tracing::debug!(error = %e, "emit security-alert failed");
+                            }
 
-                            // TODO: Add notification actions when user clicks
+                            // TODO(#143): Add notification actions when user clicks
                             // tauri-plugin-notification supports actions on Windows/macOS
                             // but requires frontend to handle the response via event listeners
                         }
@@ -1539,9 +1610,11 @@ pub fn run() {
                             }
                             dedupe.insert(alert.id.clone(), now);
                             // Emit to frontend for UI handling
-                            let _ = app_for_alerts.emit("network-alert", alert);
+                            if let Err(e) = app_for_alerts.emit("network-alert", alert) {
+                                tracing::debug!(error = %e, "emit network-alert failed");
+                            }
 
-                            // TODO: Add notification actions when user clicks
+                            // TODO(#143): Add notification actions when user clicks
                             // Example: Show "Terminate Process" and "Ignore" buttons
                             // The frontend should register event listeners for these actions
                         }
@@ -1557,7 +1630,9 @@ pub fn run() {
                         break;
                     }
                     if let Ok(metrics) = get_metrics(Some(1.0)) {
-                        let _ = app_for_metrics.emit("metrics-update", metrics);
+                        if let Err(e) = app_for_metrics.emit("metrics-update", metrics) {
+                            tracing::debug!(error = %e, "emit metrics-update failed");
+                        }
                     }
                 });
 
@@ -1570,7 +1645,9 @@ pub fn run() {
                         break;
                     }
                     if let Some(snapshot) = macmon_core::watcher::get_network_snapshot() {
-                        let _ = app_for_network.emit("network-update", &snapshot);
+                        if let Err(e) = app_for_network.emit("network-update", &snapshot) {
+                            tracing::debug!(error = %e, "emit network-update failed");
+                        }
                     }
                 });
             } // end ALERT_THREAD_STARTED guard
@@ -1608,11 +1685,15 @@ pub fn run() {
                     "quit" => app.exit(0),
                     "show" => {
                         show_main_window(app);
-                        let _ = app.emit("navigate-dashboard", ());
+                        if let Err(e) = app.emit("navigate-dashboard", ()) {
+                            tracing::debug!(error = %e, "emit navigate-dashboard failed");
+                        }
                     }
                     "settings" => {
                         show_main_window(app);
-                        let _ = app.emit("open-settings", ());
+                        if let Err(e) = app.emit("open-settings", ()) {
+                            tracing::debug!(error = %e, "emit open-settings failed");
+                        }
                     }
                     _ => {}
                 })
@@ -1679,7 +1760,9 @@ pub fn run() {
                             api.prevent_close();
                             hide_main_window(&app_handle);
                             if first_time(&TRAY_NOTICE_SHOWN) {
-                                let _ = app_handle.emit("hidden-to-tray", ());
+                                if let Err(e) = app_handle.emit("hidden-to-tray", ()) {
+                                    tracing::debug!(error = %e, "emit hidden-to-tray failed");
+                                }
                             }
                         }
 
@@ -1774,14 +1857,14 @@ pub fn run() {
         ])
         .build(context)
         .unwrap_or_else(|e| {
-            eprintln!("[omnimon] fatal: tauri application failed to start: {e}");
+            tracing::error!("[omnimon] fatal: tauri application failed to start: {e}");
             std::process::exit(1);
         })
         .run(|app_handle, event| {
             if run_event_requests_shutdown(&event) {
                 macmon_core::shutdown::request_shutdown();
                 if !macmon_core::shutdown::wait_for_workers(SHUTDOWN_GRACE) {
-                    eprintln!("[omnimon] background engines still busy at exit");
+                    tracing::warn!("[omnimon] background engines still busy at exit");
                 }
             }
             // macOS Dock reopen after close-to-tray (#317): the main window
@@ -2114,6 +2197,49 @@ mod tests {
             result.failed,
             vec![(42, "error_identity_mismatch:42".to_string())]
         );
+    }
+
+    #[test]
+    fn kill_processes_with_runs_kills_in_bounded_parallel() {
+        // #135: counts simultaneous kills instead of measuring elapsed time,
+        // which depends on how busy the host is.
+        let targets: Vec<KillTarget> = (0..20)
+            .map(|i| KillTarget {
+                pid: 1000 + i,
+                start_time: 1,
+            })
+            .collect();
+        let running = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        let result = kill_processes_with(targets, |_| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            running.fetch_sub(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .expect("batch kill");
+        let expected: Vec<u32> = (0..20).map(|i| 1000 + i).collect();
+        assert_eq!(result.killed, expected, "order must match input");
+        assert!(result.failed.is_empty());
+        let peak = peak.load(Ordering::SeqCst);
+        assert!((2..=8).contains(&peak), "{peak} simultaneous kills");
+    }
+
+    #[test]
+    fn kill_processes_with_signals_a_repeated_target_once() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let target = KillTarget {
+            pid: 42,
+            start_time: 1,
+        };
+        let result = kill_processes_with(vec![target.clone(), target], |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .expect("batch kill");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.killed, vec![42]);
     }
 
     #[test]

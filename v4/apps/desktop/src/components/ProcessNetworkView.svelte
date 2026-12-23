@@ -45,7 +45,7 @@
     <div class="chart-container">
       {#if segments.length > 0}
         <svg data-testid="process-donut-chart" viewBox="0 0 180 180" role="img" aria-label={t("processNetwork.chartPlaceholder")}>
-          <circle cx="90" cy="90" r="70" fill="none" stroke="var(--border-color, #eee)" stroke-width="22" />
+          <circle cx="90" cy="90" r="70" fill="none" stroke="var(--border)" stroke-width="22" />
           {#each segments as seg}
             <circle cx="90" cy="90" r="70" fill="none" stroke={seg.color} stroke-width="22"
               stroke-dasharray={seg.dash} stroke-dashoffset={seg.offset} transform="rotate(-90 90 90)"><title>{seg.name}: {(seg.share * 100).toFixed(1)}%</title></circle>
@@ -88,7 +88,7 @@
     gap: 0.5rem;
     padding: 0.5rem;
     background: var(--bg-card, var(--bg-secondary));
-    border: 1px solid var(--border-color, #eee);
+    border: 1px solid var(--border);
     border-radius: 8px;
     min-height: 200px;
   }
@@ -101,12 +101,12 @@
 
   .process-table th {
     padding: 0.5rem;
-    background: var(--bg-header, #e0e0e0);
+    background: var(--bg-alt);
   }
 
   .process-table td {
     padding: 0.5rem;
-    border-bottom: 1px solid var(--border-color, #ccc);
+    border-bottom: 1px solid var(--border);
   }
 
   .process-table tr:hover td {
@@ -115,12 +115,12 @@
 
   .empty-state {
     text-align: center;
-    color: #999;
+    color: var(--fg-muted);
     font-style: italic;
   }
 
-  .up { color: #22c55e; }
-  .down { color: #3b82f6; }
+  .up { color: var(--success); }
+  .down { color: var(--accent); }
   .chart-container svg { width: 180px; height: 180px; }
   .donut-legend { list-style: none; margin: 0; padding: 0; font-size: 0.8rem; display: flex; flex-direction: column; gap: 0.25rem; }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 0.4rem; }

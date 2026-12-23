@@ -9,7 +9,7 @@ vi.mock("../AlertPanel.svelte", () => ({
 }));
 
 describe("AppToolbar", () => {
-  function renderToolbar() {
+  function renderToolbar(onsetfont = vi.fn()) {
     return render(AppToolbar, {
       props: {
         searchValue: "chrome",
@@ -22,6 +22,7 @@ describe("AppToolbar", () => {
         aiLoading: false,
         aiProfile: "developer",
         fontSize: 14,
+        onsetfont,
         onselectall: vi.fn(),
         onselectnone: vi.fn(),
         onkillselected: vi.fn(),
@@ -40,6 +41,22 @@ describe("AppToolbar", () => {
       },
     });
   }
+
+  it("lets a two-digit font size be typed and clamps only when done (#132)", async () => {
+    const onsetfont = vi.fn();
+    renderToolbar(onsetfont);
+    const input = screen.getByLabelText<HTMLInputElement>("Font size");
+
+    await fireEvent.input(input, { target: { value: "1" } });
+    expect(input.value).toBe("1");
+    expect(onsetfont).not.toHaveBeenCalled();
+    await fireEvent.input(input, { target: { value: "16" } });
+    expect(onsetfont).toHaveBeenLastCalledWith(16);
+
+    await fireEvent.change(input, { target: { value: "99" } });
+    expect(onsetfont).toHaveBeenLastCalledWith(48);
+    expect(input.value).toBe("48");
+  });
 
   it("opens the sponsor link through the shell plugin on desktop (#164)", async () => {
     vi.mocked(isTauri).mockReturnValue(true);

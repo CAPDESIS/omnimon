@@ -266,4 +266,25 @@ describe("Automations", () => {
     }
     expect(document.querySelector<HTMLInputElement>(".builder input[type=text]")?.maxLength).toBe(256);
   });
+
+  it("cierra con Escape desde un input del formulario y restaura el foco al disparador (#344)", async () => {
+    const onclose = vi.fn();
+    const trigger = document.createElement("button");
+    trigger.textContent = "Abrir automatizaciones";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    try {
+      const { unmount } = render(Automations, { props: { onclose } });
+      await screen.findByRole("dialog");
+      await waitFor(() => expect(document.querySelector(".builder")).not.toBeNull());
+      const input = document.querySelector<HTMLInputElement>(".builder input[type=text]");
+      expect(input).not.toBeNull();
+      await fireEvent.keyDown(input as HTMLElement, { key: "Escape" });
+      expect(onclose).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
 });

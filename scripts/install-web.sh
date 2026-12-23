@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # install-web.sh - Smart Multiplatform Web Installer for OmniMon v5
-# Usage: curl -fsSL https://raw.githubusercontent.com/chochy2001/omnimon/main/scripts/install-web.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/CAPDESIS/omnimon/main/scripts/install-web.sh | bash
 set -euo pipefail
 
-REPO="chochy2001/omnimon"
+REPO="CAPDESIS/omnimon"
 DRY_RUN=0
 for arg in "$@"; do
     case "$arg" in
@@ -19,7 +19,6 @@ done
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 
 # --- Colors ---
-G='\033[0;32m'
 C='\033[0;36m'
 Y='\033[1;33m'
 RED='\033[0;31m'
@@ -42,8 +41,19 @@ info "Fetching latest v5 release info from GitHub API..."
 
 release_json=$(curl -fsSL "$API_URL" 2>/dev/null) || error "Failed to fetch release info from GitHub API"
 
+# Prefer jq (correct JSON parsing regardless of field order or escapes);
+# fall back to grep when jq is absent or broken.
+have_jq() { command -v jq >/dev/null 2>&1 && jq --version >/dev/null 2>&1; }
+
 # Extract version tag
-tag_name=$(printf '%s' "$release_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"//;s/"//')
+extract_tag_name() {
+    if have_jq; then
+        printf '%s' "$release_json" | jq -r '.tag_name // empty' 2>/dev/null | tr -d '\r'
+    else
+        printf '%s' "$release_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"//;s/"//'
+    fi
+}
+tag_name=$(extract_tag_name) || tag_name=""
 if [[ -z "$tag_name" ]]; then
     error "Could not parse release tag from GitHub API"
 fi
@@ -59,9 +69,16 @@ if [[ -d "$HOME/.local/libexec/macmon" ]] && [[ "$OS" == "Darwin" ]]; then
     echo ""
 fi
 
+# Prints the first asset URL that ends in the extended regex $1. The match is
+# anchored so "x.deb" never selects "x.deb.sig.json". No match prints nothing
+# and the caller reports it.
 get_asset_url() {
-    local ext="$1"
-    printf '%s' "$release_json" | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*'"${ext}"'"' | head -1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"//;s/"//'
+    if have_jq; then
+        # Windows builds of jq end lines with CRLF.
+        printf '%s' "$release_json" | jq -r '.assets[]?.browser_download_url' | tr -d '\r' | grep -E "(${1})\$" | head -1 || true
+    else
+        printf '%s' "$release_json" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*('"${1}"')"' | head -1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"//;s/"//' || true
+    fi
 }
 
 # Picks the macOS DMG for this machine: the Universal build runs on both
@@ -71,8 +88,8 @@ get_dmg_url() {
     url=$(get_asset_url "[^\"]*[Uu]niversal[^\"]*\.dmg")
     if [[ -z "$url" ]]; then
         case "$ARCH" in
-            arm64|aarch64) url=$(get_asset_url "[^\"]*\(aarch64\|arm64\|Apple-Silicon\)[^\"]*\.dmg") ;;
-            x86_64) url=$(get_asset_url "[^\"]*\(x64\|x86_64\|Intel\)[^\"]*\.dmg") ;;
+            arm64|aarch64) url=$(get_asset_url "[^\"]*(aarch64|arm64|Apple-Silicon)[^\"]*\.dmg") ;;
+            x86_64) url=$(get_asset_url "[^\"]*(x64|x86_64|Intel)[^\"]*\.dmg") ;;
         esac
     fi
     printf '%s' "$url"
@@ -186,7 +203,12 @@ elif [[ "$OS" == "Linux" ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${deb_path##*/}; not installing."; exit 0; fi
     
     info "Installing deb package (requires sudo)..."
-    sudo dpkg -i "$deb_path" || sudo apt-get install -f -y
+    if ! sudo dpkg -i "$deb_path"; then
+        # Missing dependencies: let apt fix them, then retry the local .deb,
+        # which `apt-get -f` alone does not guarantee to install.
+        sudo apt-get install -f -y --no-upgrade || error "apt-get could not resolve the missing dependencies. OmniMon was not installed."
+        sudo dpkg -i "$deb_path" || error "dpkg could not install ${deb_path##*/}. OmniMon was not installed."
+    fi
     info "OmniMon installed successfully."
 
 elif [[ "$OS" == *"MINGW"* ]] || [[ "$OS" == *"CYGWIN"* ]] || [[ "$OS" == *"MSYS"* ]]; then
@@ -204,7 +226,11 @@ elif [[ "$OS" == *"MINGW"* ]] || [[ "$OS" == *"CYGWIN"* ]] || [[ "$OS" == *"MSYS
     if [[ "$DRY_RUN" -eq 1 ]]; then info "Dry run: verified ${exe_path##*/}; not installing."; exit 0; fi
     
     info "Launching installer..."
-    start msiexec /i "$exe_path"
+    # Run msiexec in the foreground: the EXIT trap deletes the download, so a
+    # detached installer would lose its file. MSYS2_ARG_CONV_EXCL stops Git
+    # Bash and MSYS2 from rewriting /i into a drive path (Cygwin ignores it).
+    MSYS2_ARG_CONV_EXCL='*' msiexec /i "$(cygpath -w "$exe_path")" \
+        || error "msiexec ended with code $?. If it asked for a restart, OmniMon is installed; otherwise run the .msi from https://github.com/$REPO/releases"
 
 else
     error "Operating System '$OS' is not automatically supported by this script. Download binaries from: https://github.com/$REPO/releases"

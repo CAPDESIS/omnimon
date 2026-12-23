@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,11 +13,48 @@ describe("NavigationTabs (#349)", () => {
     });
     const tabs = screen.getAllByRole("tab");
     expect(tabs.length).toBeGreaterThanOrEqual(5);
+    // APG roving tabindex (#132): only the active tab is in the tab order.
     for (const tab of tabs) {
-      expect(tab.getAttribute("tabindex")).not.toBe("-1");
+      const expected = tab.getAttribute("aria-selected") === "true" ? "0" : "-1";
+      expect(tab.getAttribute("tabindex")).toBe(expected);
+      expect(tab.getAttribute("aria-controls")).toMatch(/^nav-panel-/);
+      expect(tab.id).toMatch(/^nav-tab-/);
     }
-    tabs[1].focus();
-    expect(document.activeElement).toBe(tabs[1]);
+    (tabs[0] as HTMLElement).focus();
+    expect(document.activeElement).toBe(tabs[0]);
+  });
+
+  it("arrow keys move and activate tabs; Home/End jump to the ends (#132)", async () => {
+    const ontabchange = vi.fn();
+    render(NavigationTabs, {
+      props: { activeTab: "processes", ontabchange },
+    });
+    const tabs = screen.getAllByRole("tab");
+    (tabs[0] as HTMLElement).focus();
+
+    await fireEvent.keyDown(tabs[0], { key: "ArrowRight" });
+    expect(ontabchange).toHaveBeenCalledWith("network");
+    expect(document.activeElement?.id).toBe("nav-tab-network");
+
+    await fireEvent.keyDown(document.activeElement as Element, { key: "End" });
+    expect(ontabchange).toHaveBeenCalledWith("settings");
+
+    await fireEvent.keyDown(document.activeElement as Element, { key: "Home" });
+    expect(ontabchange).toHaveBeenCalledWith("processes");
+
+    await fireEvent.keyDown(document.activeElement as Element, { key: "ArrowLeft" });
+    expect(ontabchange).toHaveBeenCalledWith("settings");
+  });
+
+  it("arrow navigation skips hidden tabs", async () => {
+    const ontabchange = vi.fn();
+    render(NavigationTabs, {
+      props: { activeTab: "processes", ontabchange, showNetwork: false, showBrowser: false },
+    });
+    const tabs = screen.getAllByRole("tab");
+    (tabs[0] as HTMLElement).focus();
+    await fireEvent.keyDown(tabs[0], { key: "ArrowRight" });
+    expect(ontabchange).toHaveBeenCalledWith("aichat");
   });
 
   it("defines a visible :focus-visible indicator for .tab (WCAG 2.4.7)", () => {

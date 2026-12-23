@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { toasts, dismissToast, type ToastLevel } from "../stores/toasts";
+  import { toasts, dismissToast, pauseToast, resumeToast, type ToastLevel } from "../stores/toasts";
   import { fly, fade } from "svelte/transition";
   import { t } from "../lib/i18n";
 
@@ -19,9 +19,13 @@
   {#each $toasts as toastItem (toastItem.id)}
     <div
       class="toast toast-{toastItem.level}"
-      role="alert"
+      role={toastItem.level === "error" ? "alert" : "status"}
       in:fly={{ y: 20, duration: 250 }}
       out:fade={{ duration: 180 }}
+      onmouseenter={() => pauseToast(toastItem.id)}
+      onmouseleave={() => resumeToast(toastItem.id)}
+      onfocusin={() => pauseToast(toastItem.id)}
+      onfocusout={() => resumeToast(toastItem.id)}
     >
       <span class="toast-icon">{levelIcon(toastItem.level)}</span>
       <div class="toast-content">

@@ -51,9 +51,17 @@ fn telemetry_snapshot_with_resolver<F>(limit: Option<usize>, resolver: F) -> Tel
 where
     F: FnMut(Option<&str>, Option<&str>, &str, &str) -> Option<String>,
 {
-    let mut snapshot = crate::watcher::with_cached_state(|state| {
-        build_telemetry_snapshot_from_state(state, limit, false)
+    // Clone the process entries + scalars under a SHORT read lock, then
+    // do grouping/ranking/icon work outside it (#135): the watcher tick
+    // (write lock every poll interval) no longer waits behind the
+    // snapshot computation. Icons were already populated outside.
+    let (scalars, entries) = crate::watcher::with_cached_state(|state| {
+        (
+            TelemetryScalars::from_state(state),
+            state.cached_process_info.clone(),
+        )
     });
+    let mut snapshot = build_telemetry_snapshot_from_entries(&entries, &scalars, limit, false);
     populate_snapshot_icons(&mut snapshot, resolver);
     snapshot
 }
@@ -72,6 +80,34 @@ where
     }
 }
 
+/// Scalar system totals copied out of [`crate::watcher::SystemState`] so
+/// the snapshot can be built after the watcher read lock is released.
+struct TelemetryScalars {
+    total_memory_bytes: u64,
+    free_memory_bytes: u64,
+    used_memory_bytes: u64,
+    free_percent: u32,
+    swap_used_mb: u64,
+    cpu_usage_percent: f32,
+    net_rx_bytes_per_sec: u64,
+    net_tx_bytes_per_sec: u64,
+}
+
+impl TelemetryScalars {
+    fn from_state(state: &crate::watcher::SystemState) -> Self {
+        Self {
+            total_memory_bytes: state.total_memory_bytes,
+            free_memory_bytes: state.free_memory_bytes,
+            used_memory_bytes: state.used_memory_bytes,
+            free_percent: state.free_percent,
+            swap_used_mb: state.swap_used_mb,
+            cpu_usage_percent: state.cpu_usage_percent,
+            net_rx_bytes_per_sec: state.net_rx_bytes_per_sec,
+            net_tx_bytes_per_sec: state.net_tx_bytes_per_sec,
+        }
+    }
+}
+
 /// Builds a [`TelemetrySnapshot`] from an explicit [`crate::watcher::SystemState`].
 ///
 /// Setting `include_icons` to `false` skips filesystem/OS icon cache lookups,
@@ -81,7 +117,21 @@ pub fn build_telemetry_snapshot_from_state(
     limit: Option<usize>,
     include_icons: bool,
 ) -> TelemetrySnapshot {
-    let procs = &state.cached_process_info;
+    let scalars = TelemetryScalars::from_state(state);
+    build_telemetry_snapshot_from_entries(
+        &state.cached_process_info,
+        &scalars,
+        limit,
+        include_icons,
+    )
+}
+
+fn build_telemetry_snapshot_from_entries(
+    procs: &[crate::watcher::CachedProcessInfo],
+    scalars: &TelemetryScalars,
+    limit: Option<usize>,
+    include_icons: bool,
+) -> TelemetrySnapshot {
     let (mut super_processes, group_idx_by_proc) = build_super_processes(procs);
 
     let mut ranked_indices: Vec<(usize, u64)> = procs
@@ -141,14 +191,14 @@ pub fn build_telemetry_snapshot_from_state(
     }
 
     TelemetrySnapshot {
-        total_memory_bytes: state.total_memory_bytes,
-        free_memory_bytes: state.free_memory_bytes,
-        used_memory_bytes: state.used_memory_bytes,
-        free_percent: state.free_percent,
-        swap_used_mb: state.swap_used_mb,
-        cpu_usage_percent: state.cpu_usage_percent,
-        net_rx_bytes_per_sec: state.net_rx_bytes_per_sec,
-        net_tx_bytes_per_sec: state.net_tx_bytes_per_sec,
+        total_memory_bytes: scalars.total_memory_bytes,
+        free_memory_bytes: scalars.free_memory_bytes,
+        used_memory_bytes: scalars.used_memory_bytes,
+        free_percent: scalars.free_percent,
+        swap_used_mb: scalars.swap_used_mb,
+        cpu_usage_percent: scalars.cpu_usage_percent,
+        net_rx_bytes_per_sec: scalars.net_rx_bytes_per_sec,
+        net_tx_bytes_per_sec: scalars.net_tx_bytes_per_sec,
         total_processes: procs.len() as u32,
         processes,
         super_processes,

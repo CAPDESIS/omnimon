@@ -93,7 +93,7 @@ const KEYRING_SERVICE_OLLAMA: &str = "omnimon_ollama";
 const KEYRING_USER: &str = "ai_api_key";
 
 // --- OpenRouter headers ---
-const OPENROUTER_REFERER: &str = "https://github.com/chochy2001/omnimon";
+const OPENROUTER_REFERER: &str = "https://github.com/CAPDESIS/omnimon";
 const OPENROUTER_TITLE: &str = "OmniMon";
 
 // --- Anthropic protocol version ---
@@ -224,11 +224,11 @@ fn resolve_api_url(provider: AiProvider) -> String {
     };
     match validate_key_bearing_url(&raw) {
         Ok(()) => {
-            eprintln!("[env-url] override activo: {env_key}={}", raw.trim());
+            tracing::warn!("[env-url] override activo: {env_key}");
             raw
         }
         Err(reason) => {
-            eprintln!(
+            tracing::warn!(
                 "[env-url] override rechazado: {env_key} ({reason}); uso la URL del proveedor"
             );
             provider.api_url().to_string()
@@ -565,7 +565,9 @@ async fn send_with_retry(
                 }
             }
             Err(e) => {
-                eprintln!("[ai-retry] attempt {attempt}/{MAX_RETRIES} network error: {e}");
+                // The URL of a custom endpoint may carry a token.
+                let e = e.without_url();
+                tracing::warn!("[ai-retry] attempt {attempt}/{MAX_RETRIES} network error: {e}");
                 if attempt == MAX_RETRIES {
                     return Err(Box::new(e));
                 }
@@ -601,6 +603,19 @@ pub async fn analyze_with_ai_key(
     check_prompt_injection(profile)?;
     check_prompt_injection(processes_json)?;
 
+    // Same cache as context/chat (#144): identical analysis inputs within
+    // the TTL skip the network entirely. Key covers provider/model/inputs.
+    let cache_key = calculate_hash(&(provider as u8, model, processes_json, profile));
+    if let Ok(cache) = get_ai_cache().read() {
+        if let Some(hit) = cache.get(&cache_key) {
+            if !is_cache_entry_expired(hit) {
+                if let Ok(cached) = serde_json::from_str::<Vec<ProcessSuggestion>>(&hit.value) {
+                    return Ok(cached);
+                }
+            }
+        }
+    }
+
     let client = build_client_for(provider)?;
 
     let prompt = format!(
@@ -611,46 +626,53 @@ pub async fn analyze_with_ai_key(
         profile, processes_json
     );
 
-    if provider == AiProvider::Anthropic {
-        return analyze_anthropic(&client, api_key, model, &prompt).await;
-    }
+    let suggestions = if provider == AiProvider::Anthropic {
+        analyze_anthropic(&client, api_key, model, &prompt).await?
+    } else {
+        // OpenAI-compatible endpoint (OpenRouter, Gemini)
+        let body = serde_json::json!({
+            "model": model,
+            "max_tokens": MAX_TOKENS_ANALYSIS,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are a helpful assistant that returns strictly raw JSON arrays of suggestions."
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        });
 
-    // OpenAI-compatible endpoint (OpenRouter, Gemini)
-    let body = serde_json::json!({
-        "model": model,
-        "max_tokens": MAX_TOKENS_ANALYSIS,
-        "messages": [
-            {
-                "role": "system",
-                "content": "You are a helpful assistant that returns strictly raw JSON arrays of suggestions."
-            },
-            {
-                "role": "user",
-                "content": prompt
+        let resp = send_with_retry(|| {
+            let mut req = client
+                .post(resolve_api_url(provider))
+                .header("Authorization", format!("Bearer {}", api_key));
+            if provider == AiProvider::OpenRouter {
+                req = add_openrouter_headers(req);
             }
-        ]
-    });
+            req.json(&body)
+        })
+        .await?;
 
-    let resp = send_with_retry(|| {
-        let mut req = client
-            .post(resolve_api_url(provider))
-            .header("Authorization", format!("Bearer {}", api_key));
-        if provider == AiProvider::OpenRouter {
-            req = add_openrouter_headers(req);
+        let resp_text = check_response_status(resp).await?;
+        let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
+            .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
+
+        let content = resp_json["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("Invalid response format")?;
+
+        parse_suggestions(content)?
+    };
+
+    if let Ok(serialized) = serde_json::to_string(&suggestions) {
+        if let Ok(mut cache) = get_ai_cache().write() {
+            insert_cache_entry(&mut cache, cache_key, serialized);
         }
-        req.json(&body)
-    })
-    .await?;
-
-    let resp_text = check_response_status(resp).await?;
-    let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
-        .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
-
-    let content = resp_json["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or("Invalid response format")?;
-
-    parse_suggestions(content)
+    }
+    Ok(suggestions)
 }
 
 async fn analyze_anthropic(
@@ -1797,19 +1819,6 @@ fn is_locale_tag(tag: &str) -> bool {
     }
 }
 
-/// `&s[..max]` sin partir un carácter UTF-8: si `max` cae en mitad de un
-/// carácter multibyte, retrocede hasta el límite anterior (#303).
-fn truncate_bytes(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 /// Send a chat message to the AI and optionally execute tool calls.
 pub async fn chat_with_tools(
     provider: AiProvider,
@@ -1841,7 +1850,7 @@ pub async fn chat_with_tools(
     // Log payload size for debugging
     let system_len = system_prompt.len();
     let history_len: usize = messages.iter().map(|(r, c)| r.len() + c.len()).sum();
-    eprintln!("[ai-chat] provider={provider:?} model={model} system_prompt_len={system_len} history_msgs={} history_bytes={history_len}", messages.len());
+    tracing::debug!("[ai-chat] provider={provider:?} model={model} system_prompt_len={system_len} history_msgs={} history_bytes={history_len}", messages.len());
 
     let ai_text = if provider == AiProvider::Anthropic {
         let body = serde_json::json!({
@@ -1856,13 +1865,18 @@ pub async fn chat_with_tools(
         })
         .await?;
         let status = resp.status();
-        eprintln!("[ai-chat] anthropic response status={}", status.as_u16());
+        tracing::debug!("[ai-chat] anthropic response status={}", status.as_u16());
         if !status.is_success() {
             let body_text = resp
                 .text()
                 .await
                 .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
-            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
+            // The body can quote the prompt or part of the key: it goes to the
+            // caller, never to the log file.
+            tracing::error!(
+                "[ai-chat] request rejected, error body {} bytes",
+                body_text.len()
+            );
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1871,7 +1885,7 @@ pub async fn chat_with_tools(
             .into());
         }
         let resp_text = resp.text().await?;
-        eprintln!("[ai-chat] response_len={}", resp_text.len());
+        tracing::debug!("[ai-chat] response_len={}", resp_text.len());
         let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
             .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
         resp_json["content"][0]["text"]
@@ -1899,7 +1913,7 @@ pub async fn chat_with_tools(
         })
         .await?;
         let status = resp.status();
-        eprintln!(
+        tracing::debug!(
             "[ai-chat] openai-compat response status={}",
             status.as_u16()
         );
@@ -1908,7 +1922,12 @@ pub async fn chat_with_tools(
                 .text()
                 .await
                 .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
-            eprintln!("[ai-chat] ERROR body: {}", truncate_bytes(&body_text, 500));
+            // The body can quote the prompt or part of the key: it goes to the
+            // caller, never to the log file.
+            tracing::error!(
+                "[ai-chat] request rejected, error body {} bytes",
+                body_text.len()
+            );
             return Err(format!(
                 "AI request failed (status {}): {}",
                 status.as_u16(),
@@ -1917,7 +1936,7 @@ pub async fn chat_with_tools(
             .into());
         }
         let resp_text = resp.text().await?;
-        eprintln!("[ai-chat] response_len={}", resp_text.len());
+        tracing::debug!("[ai-chat] response_len={}", resp_text.len());
         let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
             .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
         resp_json["choices"][0]["message"]["content"]
@@ -1972,7 +1991,7 @@ where
 
     let system_len = system_prompt.len();
     let history_len: usize = messages.iter().map(|(r, c)| r.len() + c.len()).sum();
-    eprintln!(
+    tracing::debug!(
         "[ai-stream] provider={provider:?} model={model} system_prompt_len={system_len} history_msgs={} history_bytes={history_len}",
         messages.len()
     );
@@ -2038,7 +2057,7 @@ where
         read_sse_stream_openai(resp, &on_token).await?
     };
 
-    eprintln!("[ai-stream] complete, total_len={}", full_text.len());
+    tracing::debug!("[ai-stream] complete, total_len={}", full_text.len());
 
     if let Ok(mut cache) = get_ai_cache().write() {
         insert_cache_entry(&mut cache, cache_key, full_text.clone());
@@ -2623,38 +2642,6 @@ mod tests {
     /// `OMNIMON_*_API_URL` env vars and the shared `AI_CACHE`) so the
     /// suite passes under `cargo test`'s default parallel execution.
     static AI_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    // --- truncate_bytes: nunca parte un carácter UTF-8 (#303) ---
-
-    #[test]
-    fn truncate_bytes_never_splits_multibyte_at_limit() {
-        // 499 ASCII + 'á' (2 bytes): el byte 500 cae en mitad del carácter.
-        let mut body = "a".repeat(499);
-        body.push('\u{e1}');
-        body.push_str(&"b".repeat(100));
-        let out = truncate_bytes(&body, 500);
-        assert_eq!(out.len(), 499);
-        assert!(out.chars().all(|c| c == 'a'));
-    }
-
-    #[test]
-    fn truncate_bytes_backs_over_four_byte_char() {
-        // 498 ASCII + '🔥' (4 bytes): límite 500 dentro del emoji.
-        let mut body = "a".repeat(498);
-        body.push('\u{1F525}');
-        body.push_str(&"b".repeat(100));
-        let out = truncate_bytes(&body, 500);
-        assert_eq!(out.len(), 498);
-    }
-
-    #[test]
-    fn truncate_bytes_keeps_short_and_exact_ascii() {
-        assert_eq!(truncate_bytes("abc", 500), "abc");
-        let exact = "a".repeat(500);
-        assert_eq!(truncate_bytes(&exact, 500), exact);
-        let over = "a".repeat(501);
-        assert_eq!(truncate_bytes(&over, 500).len(), 500);
-    }
 
     // --- SSE reassembly from raw chunks (#305) ---
 
@@ -4019,6 +4006,69 @@ mod tests {
         .expect("anthropic analyze");
         std::env::remove_var("OMNIMON_ANTHROPIC_API_URL");
         assert_eq!(suggestions[0].pid, 9);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn analyze_with_ai_key_second_identical_call_hits_cache() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_ai_cache();
+        let mut server1 = mockito::Server::new_async().await;
+        let body1 = serde_json::json!({
+            "content": [{ "text": "[{\"pid\":9,\"name\":\"node\",\"reason\":\"leak\"}]" }]
+        })
+        .to_string();
+        let _m1 = server1
+            .mock("POST", "/v1/messages")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body1)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "OMNIMON_ANTHROPIC_API_URL",
+            format!("{}/v1/messages", server1.url()),
+        );
+        let first = analyze_with_ai_key(
+            AiProvider::Anthropic,
+            "claude-haiku-4-5-20251001",
+            r#"[{"pid":9,"name":"node","memory_mb":200}]"#,
+            "developer",
+            "sk-ant-test",
+        )
+        .await
+        .expect("first analyze");
+        assert_eq!(first[0].pid, 9);
+
+        // Second identical call must come from cache: point the endpoint at
+        // a server that would answer pid 10 (or fail); the result stays pid 9.
+        let mut server2 = mockito::Server::new_async().await;
+        let body2 = serde_json::json!({
+            "content": [{ "text": "[{\"pid\":10,\"name\":\"other\",\"reason\":\"fresh\"}]" }]
+        })
+        .to_string();
+        let _m2 = server2
+            .mock("POST", "/v1/messages")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body2)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "OMNIMON_ANTHROPIC_API_URL",
+            format!("{}/v1/messages", server2.url()),
+        );
+        let second = analyze_with_ai_key(
+            AiProvider::Anthropic,
+            "claude-haiku-4-5-20251001",
+            r#"[{"pid":9,"name":"node","memory_mb":200}]"#,
+            "developer",
+            "sk-ant-test",
+        )
+        .await
+        .expect("second analyze");
+        std::env::remove_var("OMNIMON_ANTHROPIC_API_URL");
+        assert_eq!(second[0].pid, 9, "second call must hit the AI cache");
     }
 
     #[tokio::test]

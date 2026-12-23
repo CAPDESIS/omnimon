@@ -3,6 +3,7 @@ import { get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProcessEntry } from "../../lib/types";
 import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../../lib/constants";
+import { toasts, _resetToasts } from "../toasts";
 import {
   processes,
   stats,
@@ -20,6 +21,7 @@ import {
   killSelected,
   killSingle,
   toggleSelect,
+  setWindowHidden,
   selectAllVisible,
   selectNone,
   setPollingTarget,
@@ -461,6 +463,24 @@ describe("toggleSelect", () => {
   });
 });
 
+describe("toggleSelect at the batch limit", () => {
+  it("refuses process 51, tells the user, and still lets them unselect", () => {
+    _resetToasts();
+    const full = Array.from({ length: 50 }, (_, i) => 100 + i);
+    selectedPids.set(new Set(full));
+
+    expect(toggleSelect(999)).toBe(false);
+    expect([...get(selectedPids)]).toEqual(full);
+    expect(get(toasts)).toHaveLength(1);
+    expect(get(toasts)[0].message).toContain("50");
+
+    expect(toggleSelect(100)).toBe(false);
+    expect(toggleSelect(999)).toBe(true);
+    expect(get(selectedPids).size).toBe(50);
+    _resetToasts();
+  });
+});
+
 // --- selectAllVisible / selectNone ---
 describe("selectAllVisible", () => {
   it("caps selection at the 50-target batch-kill limit (#155)", () => {
@@ -753,6 +773,39 @@ describe("polling", () => {
     
     stopPolling();
     expect(unlistenMock).toHaveBeenCalled();
+  });
+
+  it("pauses the tab timer in the background but keeps evaluating alerts (#144)", async () => {
+    const alertsModule = await import("../alerts");
+    const spy = vi.spyOn(alertsModule, "evaluateAlerts").mockImplementation(() => {});
+    const unlistenMock = vi.fn();
+    vi.mocked(listen).mockResolvedValueOnce(unlistenMock as any);
+    const tabCalls = () => mockInvoke.mock.calls.filter((c) => c[0] === "get_browser_tabs").length;
+    try {
+      startPolling(1000);
+      await vi.advanceTimersByTimeAsync(0);
+      const onMetrics = vi.mocked(listen).mock.calls.find((c) => c[0] === "metrics-update")![1];
+
+      setWindowHidden(true);
+      const before = tabCalls();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tabCalls()).toBe(before);
+      expect(unlistenMock).not.toHaveBeenCalled();
+
+      spy.mockClear();
+      const payload = {
+        processes: [],
+        stats: { cpu_usage_pct: 99, ram_total_gb: 16, ram_used_pct: 0, swap_used_mb: 0, total_processes: 0, net_rx_bytes_per_sec: 0, net_tx_bytes_per_sec: 0 },
+      };
+      onMetrics({ event: "metrics-update", id: 1, payload });
+      expect(spy).toHaveBeenCalledWith(payload.stats, [], true);
+
+      setWindowHidden(false);
+      expect(tabCalls()).toBe(before + 1);
+    } finally {
+      setWindowHidden(false);
+      spy.mockRestore();
+    }
   });
 
   it("can disable browser tab polling while keeping push polling active", async () => {
