@@ -140,7 +140,19 @@ class WorkflowGraphTests(unittest.TestCase):
         self.assertNotIn("if", job)
         self.assertEqual(job["runs-on"], "${{ matrix.os }}")
         legs = job["strategy"]["matrix"]["include"]
-        self.assertEqual({leg["os"] for leg in legs}, {"macos-latest", "windows-latest"})
+        # Runner architecture can differ from the Rust compilation target.
+        self.assertEqual(len(legs), 2)
+        self.assertEqual(
+            {leg["platform"]: (leg["os"], leg.get("target")) for leg in legs},
+            {
+                "macos": ("macos-26-intel", "aarch64-apple-darwin"),
+                "windows": ("windows-latest", "x86_64-pc-windows-msvc"),
+            },
+        )
+        setup, = [s for s in job["steps"] if s.get("name") == "Set up Rust"]
+        self.assertEqual(setup["with"]["targets"], "${{ matrix.target }}")
+        clippy, = [s for s in job["steps"] if "cargo clippy" in s.get("run", "")]
+        self.assertEqual(clippy["env"]["CARGO_BUILD_TARGET"], "${{ matrix.target }}")
         self.assertIn("lint", self.needs("compile-check-other-os"))
         runs = [str(s.get("run", "")).strip() for s in job["steps"]]
         self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", runs)

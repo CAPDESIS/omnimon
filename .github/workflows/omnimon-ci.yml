@@ -1,5 +1,5 @@
 # Runner policy (CAPDESIS fleet): this repository is PUBLIC, so every job runs
-# on GitHub-hosted runners (ubuntu-latest / macos-latest / windows-latest).
+# on GitHub-hosted runners (Ubuntu, macOS and Windows).
 # No job uses the shared CAPDESIS fleet runners. A public repository's workflow
 # can reach any runner group it is granted, and those hosts carry production
 # SSH and Docker access, so a public repo must never schedule work on them.
@@ -238,9 +238,13 @@ jobs:
       matrix:
         include:
           - platform: macos
-            os: macos-latest
+            # Hosted arm64 capacity did not acquire either attempt of
+            # 51338826447. Cross-check the same Apple Silicon code on Intel.
+            os: macos-26-intel
+            target: aarch64-apple-darwin
           - platform: windows
             os: windows-latest
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -249,6 +253,7 @@ jobs:
         with:
           toolchain: "1.97.1"
           components: clippy
+          targets: ${{ matrix.target }}
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -256,6 +261,8 @@ jobs:
           workspaces: "v4"
 
       - name: Check and lint the workspace on this OS
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
         run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: ./v4
 
