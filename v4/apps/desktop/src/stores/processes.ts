@@ -484,7 +484,7 @@ export async function fetchBrowserTabs(): Promise<void> {
     browserTabs.set(tabs);
     browserTabsError.set(null);
   } catch (e) {
-    // Best-effort — don't block anything, but surface the reason to the UI.
+    // Best-effort: don't block anything, but surface the reason to the UI.
     browserTabsError.set(e instanceof Error ? e.message : String(e));
   }
 }
@@ -493,7 +493,7 @@ async function fetchNetworkConnections(): Promise<void> {
   try {
     await refreshNetworkConnections(get(processes), get(browserTabs));
   } catch {
-    // Best-effort — don't block anything
+    // Best-effort: don't block anything
   }
 }
 
@@ -625,7 +625,7 @@ export function stopPolling(): void {
   }
 }
 
-/** Reset all stores to initial state — test use only. */
+/** Reset all stores to initial state: test use only. */
 export function _resetForTest(): void {
   stopPolling();
   windowHidden = false;
