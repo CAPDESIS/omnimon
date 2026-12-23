@@ -190,4 +190,10 @@
     min-width: 36px;
     padding: 0;
   }
+
+  @media (pointer: coarse) {
+    .ui-button {
+      min-height: 44px;
+    }
+  }
 </style>

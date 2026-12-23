@@ -5,6 +5,7 @@ import type { DynamicAlert, NetworkAlert, ProcessEntry, SystemStats } from "../l
 import { toast } from "./toasts";
 import { ipcAnalyzeContext } from "../lib/ipc";
 import { t } from "../lib/i18n";
+import { logger } from "../lib/logger";
 import { formatDynamicAlertMessage, formatDynamicAlertTitle, formatLocalizedLabel, formatNetworkAlertDetails, formatNetworkAlertMessage } from "../lib/localizedUi";
 import { aiProviderConfig, notificationLevel } from "./preferences";
 import { askAiRequest, focusNetworkRequest } from "./uiActions";
@@ -416,7 +417,7 @@ export async function initSecurityAlertListener(): Promise<() => void> {
     });
 
     unlisteners.push(securityUnlisten, networkUnlisten);
-    console.debug("[DynamicAlerts] Initialized Tauri security-alert listener");
+    logger.debug("[DynamicAlerts] Initialized Tauri security-alert listener");
     return () => {
       for (const unlisten of unlisteners) {
         unlisten();

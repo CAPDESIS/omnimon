@@ -145,4 +145,11 @@
     height: 30px;
     font-size: 18px;
   }
+
+  @media (pointer: coarse) {
+    .ui-icon-button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
 </style>

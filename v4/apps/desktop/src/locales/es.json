@@ -959,6 +959,8 @@
     "connectionsDetail": "{count} conexiones"
   },
   "errors": {
+    "unexpectedTitle": "Error inesperado",
+    "unexpectedBody": "Algo salió mal. El error quedó registrado; si sigue ocurriendo, reinicia la aplicación.",
     "aiRulesPayloadTooLarge": "El payload de reglas IA es demasiado grande.",
     "networkRulesPayloadTooLarge": "El payload de reglas de alerta de red es demasiado grande.",
     "invalidNetworkRulesJson": "El payload de reglas de alerta de red no es válido.",
