@@ -66,15 +66,16 @@
 
   let processNodes = $derived.by((): ProcessNode[] => {
     if (collapsed) return [];
-    const byProc = new Map<string, { pid: number; bytesRecv: number; domains: Map<string, DomainNode> }>();
+    const byProc = new Map<string, { pid: number; bytesRecv: number; totalConns: number; domains: Map<string, DomainNode> }>();
 
     for (const conn of $networkConnections) {
       const key = conn.process_name;
       if (!byProc.has(key)) {
-        byProc.set(key, { pid: conn.pid, bytesRecv: 0, domains: new Map() });
+        byProc.set(key, { pid: conn.pid, bytesRecv: 0, totalConns: 0, domains: new Map() });
       }
       const proc = byProc.get(key)!;
       proc.bytesRecv += conn.bytes_recv;
+      proc.totalConns++;
       
       const domKey = `${conn.remote_addr}:${conn.remote_port}`;
       const existing = proc.domains.get(domKey);
@@ -98,7 +99,7 @@
         pid: data.pid,
         bytesRecv: data.bytesRecv,
         domains: [...data.domains.values()].sort((a, b) => b.count - a.count),
-        totalConns: [...data.domains.values()].reduce((s, d) => s + d.count, 0),
+        totalConns: data.totalConns,
       }))
       .sort((a, b) => b.totalConns - a.totalConns);
   });
@@ -194,6 +195,10 @@
       }
     }
     const domainList = [...allDomains];
+    // (#144) O(1) hostname -> row index instead of indexOf per edge, and
+    // the border rgb() parsed once per draw instead of per edge.
+    const domainIndex = new Map(domainList.map((h, i) => [h, i] as const));
+    const borderParts = border.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
     const domainSpacing = Math.min(24, (h - 20) / Math.max(domainList.length, 1));
 
     for (let i = 0; i < nodes.length; i++) {
@@ -214,7 +219,7 @@
       ctx.fill();
 
       for (const domain of node.domains) {
-        const domIdx = domainList.indexOf(domain.hostname);
+        const domIdx = domainIndex.get(domain.hostname) ?? -1;
         const dy = 14 + domIdx * domainSpacing;
 
         ctx.beginPath();
@@ -224,11 +229,10 @@
         ctx.bezierCurveTo(cx1, y, cx2, dy, rightMargin - 4, dy);
         // Compute solid stroke color based on count (avoid transparency)
         const factor = 0.4 + Math.min(domain.count * 0.1, 0.5);
-        const borderMatch = border.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-        if (borderMatch) {
-          const r = Math.round(parseInt(borderMatch[1]) * factor);
-          const g = Math.round(parseInt(borderMatch[2]) * factor);
-          const b = Math.round(parseInt(borderMatch[3]) * factor);
+        if (borderParts) {
+          const r = Math.round(parseInt(borderParts[1]) * factor);
+          const g = Math.round(parseInt(borderParts[2]) * factor);
+          const b = Math.round(parseInt(borderParts[3]) * factor);
           ctx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
         } else {
           ctx.strokeStyle = border;

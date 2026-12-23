@@ -469,6 +469,32 @@ const pollingTargets = {
   network: false,
 };
 
+// Pause all polling while the window is hidden (#144): the Rust watcher
+// keeps sampling, so on visible we simply restart and refetch. The
+// listener is registered once (first startPolling) and stays inert
+// whenever polling was stopped manually (stoppedByVisibility guard).
+let stoppedByVisibility = false;
+let visibilityListenerRegistered = false;
+
+function handleVisibilityChange(): void {
+  if (typeof document === "undefined") return;
+  if (document.visibilityState === "hidden") {
+    if (isPollingActive) {
+      stoppedByVisibility = true;
+      stopPolling();
+    }
+  } else if (stoppedByVisibility) {
+    stoppedByVisibility = false;
+    startPolling(pollingIntervalMs);
+  }
+}
+
+function ensureVisibilityListener(): void {
+  if (visibilityListenerRegistered || typeof document === "undefined") return;
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  visibilityListenerRegistered = true;
+}
+
 function syncBrowserTabsPolling(): void {
   if (tabIntervalId !== null) {
     clearInterval(tabIntervalId);
@@ -502,6 +528,8 @@ export function startPolling(intervalMs = 3000): void {
   pollingIntervalMs = intervalMs > 0 ? intervalMs : get(refreshInterval);
   stopPolling();
   isPollingActive = true;
+  stoppedByVisibility = false;
+  ensureVisibilityListener();
   const generation = listenGeneration;
   fetchMetrics();
   listen<Metrics>("metrics-update", (event: { payload: Metrics }) => {

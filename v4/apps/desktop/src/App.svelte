@@ -3,13 +3,11 @@
   import { get } from "svelte/store";
   import ProcessTable from "./components/ProcessTable.svelte";
   import ToastContainer from "./components/ToastContainer.svelte";
-  import SmartAlerts from "./components/SmartAlerts.svelte";
   import AppLayout from "./components/layout/AppLayout.svelte";
   import AppHeader from "./components/layout/AppHeader.svelte";
   import AppStatusBar from "./components/layout/AppStatusBar.svelte";
   import NavigationTabs from "./components/layout/NavigationTabs.svelte";
   import SystemDashboard from "./components/SystemDashboard.svelte";
-  import AIConfigPanel from "./components/layout/AIConfigPanel.svelte";
   import ProfileSettings from "./components/ProfileSettings.svelte";
 
   import { handleMarkdownLinkClick } from "./lib/externalLinks";
@@ -19,7 +17,6 @@
   import Button from "./components/Button.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import Skeleton from "./components/Skeleton.svelte";
-  import AIChat from "./components/AIChat.svelte";
   import ThemeSelector from "./components/ThemeSelector.svelte";
   import { totalFindings } from "./stores/security";
   import { initSecurityAlertListener } from "./stores/alerts";
@@ -115,7 +112,11 @@
   let securityReportViewPromise = $state<Promise<any> | null>(null);
   let helpCenterModalPromise = $state<Promise<any> | null>(null);
   let systemMetricModalPromise = $state<Promise<any> | null>(null);
-  // AIChat is now eagerly imported (no lazy loading needed for ~11KB component)
+  // AIChat loads lazily on first open (#144): its transitive markdown
+  // chunk (~91KB) stays out of the first-paint graph until then.
+  let aiChatPromise = $state<Promise<any> | null>(null);
+  let aiConfigPanelPromise = $state<Promise<any> | null>(null);
+  let smartAlertsPromise = $state<Promise<any> | null>(null);
   let networkMapPromise = $state<Promise<any> | null>(null);
   let cloudSyncPromise = $state<Promise<any> | null>(null);
   let automationsPromise = $state<Promise<any> | null>(null);
@@ -149,6 +150,18 @@
     systemMetricModalPromise ??= import("./components/SystemMetricModal.svelte");
   }
 
+
+  function loadAIConfigPanel() {
+    aiConfigPanelPromise ??= import("./components/layout/AIConfigPanel.svelte");
+  }
+
+  function loadAIChat() {
+    aiChatPromise ??= import("./components/AIChat.svelte");
+  }
+
+  function loadSmartAlerts() {
+    smartAlertsPromise ??= import("./components/SmartAlerts.svelte");
+  }
 
   function loadNetworkMap() {
     networkMapPromise ??= import("./components/NetworkMap.svelte");
@@ -254,6 +267,10 @@
   $effect(() => {
     if (activeTab === "browser") untrack(loadChromeTabManager);
     if (activeTab === "network") untrack(loadNetworkMap);
+    if (activeTab === "aichat") {
+      untrack(loadAIChat);
+      untrack(loadAIConfigPanel);
+    }
   });
   function onDividerMousedown(e: MouseEvent) {
     e.preventDefault();
@@ -469,6 +486,8 @@
   }
 
   onMount(() => {
+    // SmartAlerts (and its markdown chunk) loads after first paint (#144).
+    loadSmartAlerts();
     console.debug("[APP] onMount started");
     let disposed = false;
     const unlistenFns: Array<() => void> = [];
@@ -896,11 +915,27 @@
 
       {#if activeTab === "aichat"}
         <div class="tab-pane scrollable-pane aichat-pane" bind:this={aiChatHost}>
-          <AIConfigPanel 
-            isCollapsed={$aiConfigCollapsedStore} 
-            ontoggle={() => $aiConfigCollapsedStore = !$aiConfigCollapsedStore} 
-          />
-          <AIChat />
+          {#if aiConfigPanelPromise}
+            {#await aiConfigPanelPromise then AIConfigPanelModule}
+              <AIConfigPanelModule.default
+                isCollapsed={$aiConfigCollapsedStore}
+                ontoggle={() => $aiConfigCollapsedStore = !$aiConfigCollapsedStore}
+              />
+            {:catch}
+              <LazyLoadError onretry={() => retryLazy(() => (aiConfigPanelPromise = null), loadAIConfigPanel)} />
+            {/await}
+          {/if}
+          {#if aiChatPromise}
+            {#await aiChatPromise then AIChatModule}
+              <AIChatModule.default />
+            {:catch}
+              <LazyLoadError onretry={() => retryLazy(() => (aiChatPromise = null), loadAIChat)} />
+            {/await}
+          {:else}
+            <div class="lazy-panel-fallback">
+              <Skeleton width="100%" height="100%" borderRadius="12px" />
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -1206,7 +1241,13 @@
 {/if}
 
 <ToastContainer />
-<SmartAlerts />
+{#if smartAlertsPromise}
+  {#await smartAlertsPromise then SmartAlertsModule}
+    <SmartAlertsModule.default />
+  {:catch}
+    <LazyLoadError onretry={() => retryLazy(() => (smartAlertsPromise = null), loadSmartAlerts)} />
+  {/await}
+{/if}
 
 {#if showAutomations}
   {#if automationsPromise}

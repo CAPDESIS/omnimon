@@ -232,8 +232,10 @@ describe("App AI Command Bar", () => {
   it("renders the AI command bar with input", async () => {
     render(App);
     await fireEvent.click(screen.getByRole("tab", { name: /AI Actions/i }));
-    const input = screen.getByPlaceholderText(/Alert me if Chrome/i);
-    expect(input).toBeInTheDocument();
+    // AIConfigPanel (and its command bar) now loads lazily on tab open (#144).
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/Alert me if Chrome/i)).toBeInTheDocument();
+    });
   });
 
   it("renders the toolbar with search and controls", async () => {
