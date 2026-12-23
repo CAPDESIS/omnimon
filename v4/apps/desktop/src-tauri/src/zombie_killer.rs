@@ -226,9 +226,35 @@ pub fn kill_zombie(pid: u32, start_time: u64) -> Result<macmon_core::killer::Kil
     Ok(result)
 }
 
+/// One confirmed kill target from the frontend's kill-all dialog snapshot
+/// (#297): the dialog lists a specific set of zombies, and the command must
+/// act only on that set even if the candidate list refreshes meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KillAllTarget {
+    pub pid: u32,
+    pub start_time: u64,
+}
+
+/// Select the store entries whose `(pid, start_time)` the user confirmed.
+/// Matching the pair (not the pid alone) keeps a recycled pid with a
+/// different start time out of the confirmed set.
+fn select_confirmed_zombies<'a>(
+    zombies: &'a [ZombieCandidate],
+    targets: &[KillAllTarget],
+) -> Vec<&'a ZombieCandidate> {
+    let confirmed: HashSet<(u32, u64)> = targets.iter().map(|t| (t.pid, t.start_time)).collect();
+    zombies
+        .iter()
+        .filter(|z| confirmed.contains(&(z.pid, z.start_time)))
+        .collect()
+}
+
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-pub fn kill_all_zombies() -> Result<Vec<macmon_core::killer::KillResult>, String> {
+pub fn kill_all_zombies(
+    targets: Vec<KillAllTarget>,
+) -> Result<Vec<macmon_core::killer::KillResult>, String> {
     macmon_core::rate_limit::check_rate_limit(
         "kill_all_zombies",
         &macmon_core::rate_limit::profiles::KILL,
@@ -240,9 +266,10 @@ pub fn kill_all_zombies() -> Result<Vec<macmon_core::killer::KillResult>, String
         let nk = read_lock_or_recover(&config_arc).never_kill.clone();
         (z, nk)
     };
-    let mut results = Vec::with_capacity(zombies.len());
+    let selected = select_confirmed_zombies(&zombies, &targets);
+    let mut results = Vec::with_capacity(selected.len());
     let mut killed_keys: HashSet<ProcessKey> = HashSet::new();
-    for z in &zombies {
+    for z in selected {
         match identified_kill_for_zombie(z, &never_kill) {
             Ok(r) => {
                 killed_keys.insert((z.pid, z.start_time));
@@ -588,8 +615,8 @@ mod tests {
         assert!(missing_start.is_err());
         let result = kill_zombie(u32::MAX - 11, 1_700_000_000);
         assert!(result.is_err() || result.is_ok());
-        let all = kill_all_zombies();
-        assert!(all.is_ok());
+        let all = kill_all_zombies(Vec::new()).expect("empty confirmed set is a no-op");
+        assert!(all.is_empty(), "empty confirmed set must kill nothing");
     }
 
     #[test]
@@ -607,5 +634,55 @@ mod tests {
         };
         let err = identified_kill_for_zombie(&z, &[]).expect_err("start_time 0 must not SIGTERM");
         assert!(err.contains("start_time"), "{err}");
+    }
+
+    #[test]
+    fn select_confirmed_zombies_matches_pid_and_start_time_297() {
+        fn zombie(pid: u32, start_time: u64) -> ZombieCandidate {
+            ZombieCandidate {
+                pid,
+                name: "proc".into(),
+                exec_name: "proc".into(),
+                exe_path: None,
+                cpu_pct: 99.0,
+                memory_bytes: 1024,
+                age_secs: 3600,
+                reason: macmon_core::zombie_killer::ZombieReason::CpuSustained,
+                start_time,
+            }
+        }
+        let list = vec![zombie(100, 1000), zombie(200, 2000), zombie(100, 3000)];
+
+        // Same pid, different start_time: only the confirmed pair is selected.
+        let one = select_confirmed_zombies(
+            &list,
+            &[KillAllTarget {
+                pid: 100,
+                start_time: 3000,
+            }],
+        );
+        assert_eq!(one.len(), 1);
+        assert_eq!((one[0].pid, one[0].start_time), (100, 3000));
+
+        // Empty confirmation selects nothing (kill-all with empty dialog).
+        assert!(select_confirmed_zombies(&list, &[]).is_empty());
+
+        // Full snapshot selects exactly its members, in store order; an
+        // unconfirmed extra entry (list grew during the dialog) is excluded.
+        let full = select_confirmed_zombies(
+            &list,
+            &[
+                KillAllTarget {
+                    pid: 200,
+                    start_time: 2000,
+                },
+                KillAllTarget {
+                    pid: 100,
+                    start_time: 1000,
+                },
+            ],
+        );
+        let keys: Vec<(u32, u64)> = full.iter().map(|z| (z.pid, z.start_time)).collect();
+        assert_eq!(keys, vec![(100, 1000), (200, 2000)]);
     }
 }
