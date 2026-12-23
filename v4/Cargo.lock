@@ -962,6 +962,7 @@ dependencies = [
  "sysinfo",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "unicode-normalization",
  "windows 0.62.2",
  "zeroize",

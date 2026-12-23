@@ -25,14 +25,14 @@ fn cloud_api_base() -> String {
     };
     match crate::ai::validate_key_bearing_url(&raw) {
         Ok(()) => {
-            eprintln!(
+            tracing::warn!(
                 "[env-url] override activo: OMNIMON_CN_API_BASE={}",
                 raw.trim()
             );
             raw
         }
         Err(reason) => {
-            eprintln!(
+            tracing::warn!(
                 "[env-url] override rechazado: OMNIMON_CN_API_BASE ({reason}); uso la URL por defecto"
             );
             CN_API_BASE.to_string()

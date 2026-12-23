@@ -15,7 +15,6 @@ use core::network_analysis::{NetworkFilter, Protocol};
 use core::rules_engine;
 use core::settings::{self, ProfilePreset};
 use core::watcher;
-use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(name = "omnimon")]
@@ -387,22 +386,11 @@ fn finite_f32(v: f32) -> f32 {
     }
 }
 
-fn build_tracing_filter(rust_log: Option<&str>) -> EnvFilter {
-    match rust_log {
-        Some(spec) if !spec.trim().is_empty() => {
-            EnvFilter::try_new(spec).unwrap_or_else(|_| EnvFilter::new("warn"))
-        }
-        _ => EnvFilter::new("warn"),
-    }
-}
-
-/// Installs the global tracing subscriber for the CLI if none is registered yet.
+/// Installs the global tracing subscriber for the CLI if none is registered
+/// yet. Delegates to the shared core initializer (stderr + rotating file
+/// layer under the `RUST_LOG` filter, `warn` default) (#142).
 pub fn init_tracing() {
-    let rust_log = std::env::var("RUST_LOG").ok();
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(build_tracing_filter(rust_log.as_deref()))
-        .try_init();
+    core::logging::init_tracing("warn");
 }
 
 fn save_key_with<F>(set_fn: F, encoded: &str) -> Result<(), i32>
@@ -2363,10 +2351,7 @@ mod tests {
     }
 
     #[test]
-    fn tracing_filter_honors_rust_log_and_init_is_idempotent() {
-        assert_eq!(build_tracing_filter(Some("debug")).to_string(), "debug");
-        assert_eq!(build_tracing_filter(None).to_string(), "warn");
-        assert_eq!(build_tracing_filter(Some("  ")).to_string(), "warn");
+    fn init_tracing_is_idempotent() {
         init_tracing();
         init_tracing();
     }

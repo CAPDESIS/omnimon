@@ -9,6 +9,7 @@ pub mod browser;
 pub mod cloud;
 pub mod crypto;
 pub mod killer;
+pub mod logging;
 pub mod metrics;
 pub mod network;
 pub mod network_alerts;

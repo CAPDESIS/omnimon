@@ -1026,7 +1026,7 @@ fn claim_engine_start(flag: &AtomicBool) -> bool {
 /// zombie_killer/automations).
 fn run_guarded_poll(poll: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).is_err() {
-        eprintln!("[plugins] panic in poll_once; skipping this cycle");
+        tracing::error!("[plugins] panic in poll_once; skipping this cycle");
     }
 }
 

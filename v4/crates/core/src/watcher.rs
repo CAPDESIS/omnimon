@@ -321,7 +321,7 @@ pub fn start_watcher() {
                 Ok(rt) => rt,
                 Err(err) => {
                     // Roll the idempotency latch back so a later call can retry.
-                    eprintln!("[watcher] failed to build runtime: {err}");
+                    tracing::error!("[watcher] failed to build runtime: {err}");
                     WATCHER_STARTED.store(false, Ordering::SeqCst);
                     return;
                 }
@@ -512,14 +512,16 @@ pub fn start_watcher() {
                             *guard = snapshot;
                         }
                         Err(_) => {
-                            eprintln!("[watcher] panic in monitoring tick — skipping this cycle");
+                            tracing::error!(
+                                "[watcher] panic in monitoring tick — skipping this cycle"
+                            );
                         }
                     }
                 }
             });
         });
     if let Err(err) = spawned {
-        eprintln!("[watcher] failed to spawn thread: {err}");
+        tracing::error!("[watcher] failed to spawn thread: {err}");
         WATCHER_STARTED.store(false, Ordering::SeqCst);
     }
 }
