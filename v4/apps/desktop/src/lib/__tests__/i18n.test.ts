@@ -10,12 +10,12 @@ describe("i18n", () => {
   });
 
   it("renders English by default", () => {
-    expect(t("settings.title")).toBe("OmniMon Settings");
+    expect(t("settings.aiTitle")).toBe("AI Settings");
   });
 
   it("applies Spanish when locale changes", () => {
     locale.set("es");
-    expect(t("settings.title")).toBe("Ajustes de OmniMon");
+    expect(t("settings.aiTitle")).toBe("Ajustes de IA");
     expect(t("toolbar.aiAnalyze")).toBe("Analizar IA");
     expect(t("networkAlerts.types.new_external_connection")).toBe("Nueva conexión externa");
   });

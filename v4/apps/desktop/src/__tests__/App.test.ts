@@ -4,7 +4,7 @@ import { writable, derived, get } from "svelte/store";
 import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
-import { ipcAnalyzeContext, ipcGetWindowVisible } from "../lib/ipc";
+import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetWindowVisible } from "../lib/ipc";
 import { startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
 import { loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
@@ -398,7 +398,7 @@ describe("App AI Command Bar", () => {
     const settingsButton = document.querySelector('.toolbar-actions button[title="AI Settings"]') as HTMLButtonElement;
     await fireEvent.click(settingsButton);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
   });
 
@@ -520,6 +520,46 @@ describe("App AI Command Bar", () => {
     metricsError.set(null);
   });
 
+  it("warns on startup when no API key is stored, with a CTA to AI settings (#192)", async () => {
+    vi.mocked(ipcCheckApiKey).mockImplementationOnce(async () => false);
+    render(App);
+
+    expect(await screen.findByText(/No API key found|No se encontró una clave API/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "AI Provider Settings" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
+    });
+  });
+
+  it("opens AI settings without changing the active tab (#192)", async () => {
+    render(App);
+    await waitFor(() => {
+      expect(vi.mocked(ipcCheckApiKey)).toHaveBeenCalled();
+    });
+    // Hay clave (mock true): sin banner de arranque.
+    expect(screen.queryByText(/No API key found|No se encontró una clave API/)).not.toBeInTheDocument();
+
+    const processesTab = screen.getByRole("tab", { name: /^Processes/ });
+    expect(processesTab).toHaveAttribute("aria-selected", "true");
+
+    const settingsButton = document.querySelector('.toolbar-actions button[title="AI Settings"]') as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
+    });
+
+    // La pestana activa no cambia ni al abrir...
+    expect(processesTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Profile Settings" })).toHaveAttribute("aria-selected", "false");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "AI Settings" })).not.toBeInTheDocument();
+    });
+    // ...ni al cerrar.
+    expect(processesTab).toHaveAttribute("aria-selected", "true");
+  });
+
   it("closes active ConfirmDialog when opening settings via closeAllModals", async () => {
     const { confirmAction, confirmDialogState } = await import("../lib/confirm");
     const { get } = await import("svelte/store");
@@ -536,7 +576,7 @@ describe("App AI Command Bar", () => {
     await expect(pending).resolves.toBe(false);
     expect(get(confirmDialogState).open).toBe(false);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
   });
 });

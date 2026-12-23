@@ -68,7 +68,7 @@
     aria-selected={activeTab === "settings"}
     onclick={() => ontabchange("settings")}
   >
-    {t("settings.title")}
+    {t("profileSettings.title")}
   </button>
 </div>
 

@@ -38,6 +38,8 @@
     retryText?: string;
   }
 
+  let { onopensettings }: { onopensettings?: () => void } = $props();
+  let missingApiKey = $state(false);
   let input = $state("");
   let inputRef: HTMLTextAreaElement | undefined = $state();
   let loading = $state(false);
@@ -222,6 +224,7 @@
     }
 
     messages = [...messages, { role: "user", text: trimmed }];
+    missingApiKey = false;
     input = "";
     loading = true;
     streamingMessage = "";
@@ -306,6 +309,7 @@
       messages = [...messages, { role: "system", text: errorText, isError: true, canRetry: true, retryText: trimmed }];
 
       if (msg.includes("No API key") || msg.includes("keyring")) {
+        missingApiKey = true;
         toast.error(t("aiChat.configErrorTitle"), t("aiChat.providerSetupFirst"));
       }
     } finally {
@@ -911,6 +915,15 @@
     </div>
   {/if}
 
+  {#if missingApiKey}
+    <div class="api-key-notice" role="alert">
+      <span>{t("settings.apiKeyMissing")}</span>
+      {#if onopensettings}
+        <Button variant="secondary" size="sm" onclick={() => onopensettings?.()}>{t("settings.openAiSettings")}</Button>
+      {/if}
+    </div>
+  {/if}
+
   <div class="chat-input-row">
     {#if showPresetChips}
       <div class="preset-strip" aria-label={t("aiChat.promptPresets")}>
@@ -1289,6 +1302,20 @@
     flex-wrap: wrap;
     gap: 6px;
     justify-content: center;
+  }
+
+  .api-key-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-secondary);
+    font-size: 13px;
+  }
+
+  .api-key-notice span {
+    flex: 1;
   }
 
   .chat-input-row {
