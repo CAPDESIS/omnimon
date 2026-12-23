@@ -114,6 +114,17 @@ export function localizeBackendError(message: string): string {
   const toolNoProcessesMatchedMatch = trimmed.match(/^tool_no_processes_matched:(.+)$/i);
   const toolUnknownMatch = trimmed.match(/^tool_unknown:(.+)$/i);
 
+  // Stable kill codes (#134) come first: `error_blocked` carries a process name.
+  const killCodeMatch = trimmed.match(/^error_(invalid_pid|process_not_found|blocked|kill_failed|identity_mismatch):/);
+  switch (killCodeMatch?.[1]) {
+    case "invalid_pid": return t("errors.invalidPid");
+    case "process_not_found": return t("errors.processNotFound");
+    case "blocked": return t("errors.protectedProcess");
+    case "kill_failed": return t("errors.killFailed");
+    case "identity_mismatch": return t("errors.identityMismatch");
+  }
+  if (trimmed === "error_cloud_sync_disabled") return t("cloudSync.consentRequired");
+
   if (/rate limited/i.test(trimmed)) return t("common.rateLimited");
   if (/^error_no_api_key:/i.test(trimmed) || /No API key found/i.test(trimmed)) return t("settings.apiKeyMissing");
   if (trimmed === "error_api_key_empty" || /API key cannot be empty/i.test(trimmed)) return t("settings.apiKeyEmpty");

@@ -492,7 +492,7 @@
         ? { success: true, message: t("aiChat.killedProcess", { name, pid }) }
         : { success: false, message: t("aiChat.processNotFound", { pid }) };
     } catch (e) {
-      return { success: false, message: t("aiChat.failedKill", { pid, error: e instanceof Error ? e.message : String(e) }) };
+      return { success: false, message: t("aiChat.failedKill", { pid, error: localizeBackendError(e instanceof Error ? e.message : String(e)) }) };
     }
   }
 
@@ -514,7 +514,7 @@
         ? { success: true, message: t("aiChat.killedProcessForConnection", { pid, ip, port }) }
         : { success: false, message: t("aiChat.processNotFound", { pid }) };
     } catch (e) {
-      return { success: false, message: t("aiChat.failedKill", { pid, error: e instanceof Error ? e.message : String(e) }) };
+      return { success: false, message: t("aiChat.failedKill", { pid, error: localizeBackendError(e instanceof Error ? e.message : String(e)) }) };
     }
   }
 
@@ -537,7 +537,7 @@
       }
       return { success: false, message: t("aiChat.failedKillAny", { name }) };
     } catch (e) {
-      return { success: false, message: t("aiChat.failedKillMultiple", { error: e instanceof Error ? e.message : String(e) }) };
+      return { success: false, message: t("aiChat.failedKillMultiple", { error: localizeBackendError(e instanceof Error ? e.message : String(e)) }) };
     }
   }
 

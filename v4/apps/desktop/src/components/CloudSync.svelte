@@ -2,7 +2,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   import { t } from "../lib/i18n";
-  import { cloudSyncEnabled } from "../stores/preferences";
+  import { localizeBackendError } from "../lib/localizedUi";
+  import { cloudSyncEnabled, savePreferences } from "../stores/preferences";
 
   import Button from "./Button.svelte";
 
@@ -67,18 +68,26 @@
     }
   }
 
+  // Rust reads the consent from disk, so persist it now instead of waiting
+  // for the debounced save: quitting right away must not undo a revocation.
+  function setConsent(event: Event) {
+    $cloudSyncEnabled = (event.currentTarget as HTMLInputElement).checked;
+    void savePreferences();
+  }
+
   async function syncNow() {
-    if (syncing || loadingKey || savingKey) return;
+    if (syncing || loadingKey || savingKey || !$cloudSyncEnabled) return;
     syncing = true;
     status = "";
     syncState = "idle";
     try {
+      await savePreferences();
       const result = await invoke<CloudSyncResult>("sync_cloud");
       syncState = "success";
       status = t("cloudSync.syncSuccess", { bytes: result.uploaded_bytes });
     } catch (e) {
       syncState = "error";
-      status = t("cloudSync.error", { error: e instanceof Error ? e.message : String(e) });
+      status = t("cloudSync.error", { error: localizeBackendError(e instanceof Error ? e.message : String(e)) });
     } finally {
       syncing = false;
     }
@@ -88,9 +97,12 @@
 <div class="cloud-sync">
   <h3>{t("cloudSync.title")}</h3>
   <label class="consent">
-    <input type="checkbox" bind:checked={$cloudSyncEnabled} />
+    <input type="checkbox" checked={$cloudSyncEnabled} onchange={setConsent} />
     {t("cloudSync.consent")}
   </label>
+  {#if hasStoredKey && !$cloudSyncEnabled}
+    <p class="consent-required">{t("cloudSync.consentRequired")}</p>
+  {/if}
   <p class="fields">{t("cloudSync.fields")}</p>
   <div class="input-group">
      <label for="cloud-key">{t("cloudSync.apiKey")}</label>
@@ -133,6 +145,10 @@
     gap: 0.5rem;
     margin-bottom: 0.5rem;
     cursor: pointer;
+  }
+  .consent-required {
+    margin: 0 0 0.5rem;
+    font-size: 0.85rem;
   }
   .fields {
     margin: 0 0 1rem;

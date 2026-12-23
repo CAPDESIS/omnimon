@@ -125,17 +125,17 @@ fn read_notification_level(app: &AppHandle) -> NotificationLevel {
 }
 
 /// Consent gate for cloud sync (#241): only an explicit JSON `true` in the
-/// `cloudSyncEnabled` preference enables uploads. Absent, false, or any
-/// other type fails closed.
-fn cloud_sync_enabled_from(value: Option<&serde_json::Value>) -> bool {
-    matches!(value, Some(v) if v.as_bool() == Some(true))
+/// saved `cloudSyncEnabled` preference enables uploads. An unreadable file,
+/// an absent key or any other type fails closed.
+fn cloud_sync_enabled_from_contents(contents: Option<&str>) -> bool {
+    contents
+        .and_then(|contents| serde_json::from_str::<serde_json::Value>(contents).ok())
+        .and_then(|saved| saved.get("cloudSyncEnabled")?.as_bool())
+        .unwrap_or(false)
 }
 
 fn read_cloud_sync_enabled(app: &AppHandle) -> bool {
-    if let Ok(store) = app.store("preferences.json") {
-        return cloud_sync_enabled_from(store.get("cloudSyncEnabled").as_ref());
-    }
-    false
+    cloud_sync_enabled_from_contents(read_saved_preferences(app).as_deref())
 }
 
 fn tr(locale: UiLocale, key: &str) -> &'static str {
@@ -1046,7 +1046,7 @@ async fn sync_cloud(app: tauri::AppHandle) -> Result<macmon_core::cloud::CloudSy
     // `cloudSyncEnabled` preference (default off) no snapshot is built
     // and no network call is made.
     if !read_cloud_sync_enabled(&app) {
-        return Err("cloud sync is disabled (enable it in Cloud settings)".to_string());
+        return Err("error_cloud_sync_disabled".to_string());
     }
     macmon_core::rate_limit::check_rate_limit(
         "sync_cloud",
@@ -1857,17 +1857,14 @@ mod tests {
 
     #[test]
     fn cloud_sync_enabled_only_explicit_true() {
-        assert!(super::cloud_sync_enabled_from(Some(&serde_json::json!(
-            true
-        ))));
-        assert!(!super::cloud_sync_enabled_from(Some(&serde_json::json!(
-            false
-        ))));
-        assert!(!super::cloud_sync_enabled_from(Some(&serde_json::json!(
-            "true"
-        ))));
-        assert!(!super::cloud_sync_enabled_from(Some(&serde_json::json!(1))));
-        assert!(!super::cloud_sync_enabled_from(None));
+        let enabled = |contents| super::cloud_sync_enabled_from_contents(Some(contents));
+        assert!(enabled(r#"{"cloudSyncEnabled":true}"#));
+        assert!(!enabled(r#"{"cloudSyncEnabled":false}"#));
+        assert!(!enabled(r#"{"cloudSyncEnabled":"true"}"#));
+        assert!(!enabled(r#"{"cloudSyncEnabled":1}"#));
+        assert!(!enabled("{}"));
+        assert!(!enabled("not json"));
+        assert!(!super::cloud_sync_enabled_from_contents(None));
     }
 
     #[test]
