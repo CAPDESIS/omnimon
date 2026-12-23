@@ -1,6 +1,7 @@
 //! CrabNebula Cloud integration. Handles API key validation, tier detection,
 //! and provides a robust silent fallback so the app works without cloud features.
 
+use base64::Engine;
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -266,6 +267,22 @@ pub fn build_telemetry_sync_payload(
     })
 }
 
+/// Canonical digest over the full encrypted envelope. Each field is
+/// length-prefixed (u64 BE) so mutating algorithm, nonce, or ciphertext
+/// changes the digest and field boundaries cannot be shifted.
+fn payload_sha256(encrypted: &crate::crypto::EncryptedPayload) -> String {
+    let mut canonical = Vec::new();
+    for part in [
+        &encrypted.algorithm,
+        &encrypted.nonce_b64,
+        &encrypted.ciphertext_b64,
+    ] {
+        canonical.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        canonical.extend_from_slice(part.as_bytes());
+    }
+    crate::crypto::sha256_hex(&canonical)
+}
+
 /// Encrypt `payload` with a key HKDF-derived from the cloud API key.
 pub fn encrypt_sync_payload(
     key: &str,
@@ -275,7 +292,7 @@ pub fn encrypt_sync_payload(
     let derived =
         crate::crypto::derive_key(key.as_bytes(), crate::crypto::kdf_context::DATA_ENCRYPTION);
     let encrypted = crate::crypto::encrypt_json(derived.as_bytes(), payload)?;
-    let sha256 = crate::crypto::sha256_hex(encrypted.ciphertext_b64.as_bytes());
+    let sha256 = payload_sha256(&encrypted);
     Ok((encrypted, sha256))
 }
 
@@ -287,7 +304,10 @@ pub async fn sync_payload_to_cloud(
 ) -> Result<CloudSyncResult, String> {
     let key = validate_sync_key(key)?;
     let (encrypted, sha256) = encrypt_sync_payload(&key, payload)?;
-    let uploaded_bytes = encrypted.ciphertext_b64.len();
+    let uploaded_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&encrypted.ciphertext_b64)
+        .map_err(|e| format!("ciphertext decode: {e}"))?
+        .len();
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(SYNC_TIMEOUT_SECS))
@@ -634,6 +654,22 @@ mod tests {
             encrypt_sync_payload("cn_live_test_key_ok", &payload).expect("encrypt");
         assert_eq!(encrypted.algorithm, "AES-256-GCM");
         assert_eq!(sha256.len(), 64);
+        // Canonical digest: length-prefixed (algorithm, nonce, ciphertext),
+        // not the bare ciphertext string.
+        let mut canonical = Vec::new();
+        for part in [
+            &encrypted.algorithm,
+            &encrypted.nonce_b64,
+            &encrypted.ciphertext_b64,
+        ] {
+            canonical.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            canonical.extend_from_slice(part.as_bytes());
+        }
+        assert_eq!(sha256, crate::crypto::sha256_hex(&canonical));
+        assert_ne!(
+            sha256,
+            crate::crypto::sha256_hex(encrypted.ciphertext_b64.as_bytes())
+        );
         let derived = crate::crypto::derive_key(
             b"cn_live_test_key_ok",
             crate::crypto::kdf_context::DATA_ENCRYPTION,
@@ -641,6 +677,31 @@ mod tests {
         let decrypted: serde_json::Value =
             crate::crypto::decrypt_json(derived.as_bytes(), &encrypted).expect("decrypt");
         assert_eq!(decrypted, payload);
+    }
+
+    #[test]
+    fn payload_sha256_changes_with_algorithm_and_nonce() {
+        let base = crate::crypto::EncryptedPayload {
+            algorithm: "AES-256-GCM".to_string(),
+            nonce_b64: "bm9uY2U=".to_string(),
+            ciphertext_b64: "Y2lwaGVy".to_string(),
+        };
+        let digest = payload_sha256(&base);
+        let other_nonce = crate::crypto::EncryptedPayload {
+            nonce_b64: "b3RoZXI=".to_string(),
+            ..base.clone()
+        };
+        assert_ne!(digest, payload_sha256(&other_nonce));
+        let other_algorithm = crate::crypto::EncryptedPayload {
+            algorithm: "OTHER".to_string(),
+            ..base.clone()
+        };
+        assert_ne!(digest, payload_sha256(&other_algorithm));
+        let other_ciphertext = crate::crypto::EncryptedPayload {
+            ciphertext_b64: "b3RoZXI=".to_string(),
+            ..base
+        };
+        assert_ne!(digest, payload_sha256(&other_ciphertext));
     }
 
     #[test]
@@ -700,14 +761,14 @@ mod tests {
             .create_async()
             .await;
         std::env::set_var("OMNIMON_CN_API_BASE", server.url());
-        let result = sync_payload_to_cloud(
-            "cn_live_test_key_ok",
-            &serde_json::json!({"kind": "telemetry_snapshot"}),
-        )
-        .await;
+        let payload = serde_json::json!({"kind": "telemetry_snapshot"});
+        let result = sync_payload_to_cloud("cn_live_test_key_ok", &payload).await;
         std::env::remove_var("OMNIMON_CN_API_BASE");
         let result = result.expect("sync");
-        assert!(result.uploaded_bytes > 0);
+        // Decoded ciphertext bytes: JSON plaintext + 16-byte GCM tag,
+        // not the inflated base64 length.
+        let plaintext_len = serde_json::to_vec(&payload).expect("serialize").len();
+        assert_eq!(result.uploaded_bytes, plaintext_len + 16);
         assert_eq!(result.sha256.len(), 64);
     }
 
