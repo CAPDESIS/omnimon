@@ -1220,6 +1220,18 @@ fn run_event_requests_shutdown(event: &tauri::RunEvent) -> bool {
     matches!(event, tauri::RunEvent::Exit)
 }
 
+/// Whether a macOS Dock reopen should bring the main window back.
+///
+/// After close-to-tray the main window is hidden but the app stays in the
+/// Dock; clicking the Dock icon (or `open -a OmniMon`) yields
+/// `RunEvent::Reopen`. When no window is visible we must show the main one
+/// ourselves — macOS does not unhide it. When some window is already
+/// visible, leave the user's windows alone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_show_window_on_reopen(has_visible_windows: bool) -> bool {
+    !has_visible_windows
+}
+
 fn tray_monotonic_ms() -> u64 {
     let start = TRAY_EPOCH.get_or_init(Instant::now);
     (start.elapsed().as_millis() as u64).saturating_add(1)
@@ -1619,10 +1631,27 @@ pub fn run() {
             eprintln!("[omnimon] fatal: tauri application failed to start: {e}");
             std::process::exit(1);
         })
-        .run(|_app_handle, event| {
+        .run(|app_handle, event| {
             if run_event_requests_shutdown(&event) {
                 macmon_core::shutdown::request_shutdown();
             }
+            // macOS Dock reopen after close-to-tray (#317): the main window
+            // was hidden, not closed, and macOS does not restore it on its
+            // own when the Dock icon is clicked again.
+            #[cfg(target_os = "macos")]
+            {
+                if let tauri::RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } = event
+                {
+                    if should_show_window_on_reopen(has_visible_windows) {
+                        show_main_window(app_handle);
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
         });
 }
 
@@ -1636,6 +1665,16 @@ mod tests {
     #[test]
     fn run_event_ready_does_not_request_shutdown_334() {
         assert!(!super::run_event_requests_shutdown(&tauri::RunEvent::Ready));
+    }
+
+    #[test]
+    fn reopen_with_no_visible_windows_shows_main_window_317() {
+        assert!(super::should_show_window_on_reopen(false));
+    }
+
+    #[test]
+    fn reopen_with_visible_windows_leaves_them_alone_317() {
+        assert!(!super::should_show_window_on_reopen(true));
     }
 
     #[test]
