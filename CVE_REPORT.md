@@ -1,8 +1,9 @@
 # OmniMon CVE Report
 
-Date: 2026-12-10
+Date: 2026-12-20
 Command: `python3 scripts/cve_report.py` (wraps `cargo audit` and `bun audit`; exit 0 clean, 1 findings, 2 incomplete)
-Result: **Rust: 0 advisories. Bun: 0 advisories.** (`cargo-audit` and `bun` were both available, so the run is complete.)
+Result: **Rust: 0 advisories, 0 yanked, 3 unmaintained warnings listed below. Bun: 0 advisories.** (full run of the command above on 2026-12-20; `cargo-audit` and `bun` were both available, so the run is complete.)
+Warnings (`cargo audit -n`, 2026-12-20): `zbus_names` 4.3.5, `zvariant` 5.15.1, `zvariant_derive` 5.15.1 — all `unmaintained`, transitive via the Tauri/Zbus Linux stack. Remove the yanked pins `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 by updating the lock (done 2026-12-20: serde family 1.0.230, pin-project-lite 0.2.19).
 Lockfile SoT: `v4/Cargo.lock`, `v4/apps/desktop/bun.lock`
 
 ## Mitigations carried by the lockfiles
@@ -20,6 +21,6 @@ These advisories were reported against older versions in earlier revisions of th
 
 ## Caveats
 
-- `cargo audit` in CI (`.github/workflows/omnimon-ci.yml`) is the gate; it deliberately ignores the `unmaintained`/`unsound` class caused by Tauri's GTK3 stack.
+- `cargo audit` in CI (`.github/workflows/omnimon-ci.yml`) gates on vulnerabilities only; warnings are printed in the step log and captured in the JSON artifact. Known remaining warnings (2026-12-20): the `unmaintained` zbus stack above, transitive through Tauri's Linux bindings — not fixable from this repository without an upstream Tauri move. Yanked versions must stay at zero in `v4/Cargo.lock`; a new yanked pin needs a dated exception in the workflow comment.
 - Exact pins freeze versions: re-check `ws`, `undici` and `vite` on each audit instead of assuming they are current.
 - Regenerate this report with the command above after every dependency bump; the date at the top is the date of the last run.

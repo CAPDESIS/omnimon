@@ -343,11 +343,12 @@ jobs:
           echo "## Cargo Audit Results"
           # Fail the build on actual vulnerabilities (RUSTSEC advisories with a
           # security impact). Plain `cargo audit` exits non-zero only on
-          # vulnerabilities, not on `unmaintained`/`unsound`/`yanked` warnings:
-          # the latter are dominated by upstream GTK3 bindings that tauri/wry
-          # require on Linux and cannot be fixed from this repository. The CVE
-          # report artifact (generated above and uploaded below) captures those
-          # warnings for tracking.
+          # vulnerabilities; `unmaintained`/`unsound`/`yanked` warnings print
+          # to this log and into the CVE report artifact below. Yanked pins
+          # must be zero in Cargo.lock (a new one needs a dated exception
+          # here). Remaining known warnings (2026-12-20): unmaintained
+          # zbus_names/zvariant/zvariant_derive, transitive via Tauri's Linux
+          # stack and not fixable from this repository.
           cargo audit
         working-directory: ./v4
 
