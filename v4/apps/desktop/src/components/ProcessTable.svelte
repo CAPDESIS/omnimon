@@ -379,7 +379,7 @@
     if (event.key === " ") {
       event.preventDefault();
       // System rows are focusable (inspection via Enter) but must not be
-      // selectable from the keyboard — same rule as the disabled checkbox.
+      // selectable from the keyboard, same rule as the disabled checkbox.
       if (!proc.is_system) {
         handleRowClick(proc);
       }

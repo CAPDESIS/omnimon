@@ -132,41 +132,6 @@ pub async fn top_processes_by_memory_async(limit: usize) -> Vec<ProcessMemoryEnt
 }
 
 pub fn snapshot_process_telemetry() -> Vec<ProcessTelemetry> {
-    // Prefer the watcher's already-collected state (#144): a fresh
-    // `System::new_all()` scan duplicates the watcher's per-tick work.
-    // Falls back to a scan only before the watcher has produced data
-    // (CLI cold-start, tests), same pattern as `top_processes_by_memory`.
-    let cached = crate::watcher::with_cached_state(|state| {
-        if state.cached_process_info.is_empty() {
-            return None;
-        }
-        Some(
-            state
-                .cached_process_info
-                .iter()
-                .map(|p| ProcessTelemetry {
-                    pid: p.pid,
-                    name: p.name.clone(),
-                    exec_name: p.exec_name.clone(),
-                    group: p.group_name.clone(),
-                    bundle_id: p.bundle_id.clone(),
-                    exe_path: p.exe_path.clone(),
-                    memory_bytes: p.memory_bytes,
-                    virtual_memory_bytes: p.virtual_memory_bytes,
-                    disk_read_bytes: p.disk_read_bytes,
-                    disk_write_bytes: p.disk_write_bytes,
-                    net_rx_bytes_per_sec: p.net_rx_bytes_per_sec,
-                    net_tx_bytes_per_sec: p.net_tx_bytes_per_sec,
-                    energy_impact_score: p.energy_impact_score,
-                    cpu_usage_percent: p.cpu_pct,
-                })
-                .collect::<Vec<_>>(),
-        )
-    });
-    if let Some(entries) = cached {
-        return entries;
-    }
-
     let mut system = System::new_all();
     system.refresh_all();
 
