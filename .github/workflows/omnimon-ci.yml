@@ -114,6 +114,9 @@ jobs:
         run: |
           python3 scripts/test_release_pipeline.py -v
           python3 scripts/test_docs_contract.py -v
+          bash scripts/test-demo-mode.sh
+          python3 scripts/test_cve_report.py -v
+          python3 scripts/check-e2e-ci.py
 
       - name: Lint release scripts
         run: shellcheck scripts/sign-release.sh scripts/release-checksums.sh scripts/release-assets.sh
