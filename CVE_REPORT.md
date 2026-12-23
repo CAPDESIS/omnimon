@@ -1,9 +1,9 @@
 # OmniMon CVE Report
 
-Date: 2026-12-20
+Date: 2026-12-23
 Command: `python3 scripts/cve_report.py` (wraps `cargo audit` and `bun audit`; exit 0 clean, 1 findings, 2 incomplete)
-Result: **Rust: 0 advisories, 0 yanked, 3 unmaintained warnings listed below. Bun: 0 advisories.** (full run of the command above on 2026-12-20; `cargo-audit` and `bun` were both available, so the run is complete.)
-Warnings (`cargo audit -n`, 2026-12-20): `zbus_names` 4.3.5, `zvariant` 5.15.1, `zvariant_derive` 5.15.1, all `unmaintained`, transitive via the Tauri/Zbus Linux stack. The yanked pins `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were replaced on 2026-12-20 (serde family 1.0.230, `pin-project-lite` 0.2.19).
+Result: **Rust: 0 advisories, 0 yanked, 3 unmaintained warnings listed below. Bun: 0 advisories.** (`cargo audit` and `bun audit` run on 2026-12-23, both available, so the run is complete; `bun audit --prod --audit-level=high` is also clean, and there is no advisory for `reqwest` 0.13.5 or `rustls` 0.23.46.)
+Warnings (`cargo audit`, 2026-12-23): `zbus_names` 4.3.5, `zvariant` 5.15.1, `zvariant_derive` 5.15.1, all `unmaintained`, transitive via the Tauri/Zbus Linux stack. The yanked pins `serde`/`serde_core`/`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17 were replaced on 2026-12-20 (serde family 1.0.230, `pin-project-lite` 0.2.19).
 Lockfile SoT: `v4/Cargo.lock`, `v4/apps/desktop/bun.lock`
 
 ## Mitigations carried by the lockfiles

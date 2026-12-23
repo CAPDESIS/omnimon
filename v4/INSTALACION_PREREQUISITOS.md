@@ -8,12 +8,14 @@ Guía completa para instalar todas las herramientas necesarias en **Windows**, *
 
 | Herramienta | Versión Mínima | Importancia | Propósito |
 |-------------|----------------|-------------|-----------|
-| **Node.js** | v18+ | Recomendado | Runtime de JavaScript para el frontend |
-| **Rust** | 1.75+ stable | **CRÍTICO** | Compilador para el backend Tauri |
-| **Bun** | Latest | **CRÍTICO** | Package manager del proyecto |
+| **Node.js** | v24 (24.23.0 en CI) | Recomendado | Runtime de JavaScript para el frontend |
+| **Rust** | 1.97.1 stable (pin de CI) | **CRÍTICO** | Compilador para el backend Tauri |
+| **Bun** | 1.4.5 (pin de CI) | **CRÍTICO** | Package manager del proyecto |
 | **Visual Studio Build Tools** | 2019+ | **CRÍTICO** (solo Windows) | Herramientas de compilación C++ |
 | **Xcode Command Line Tools** | Latest | **CRÍTICO** (solo macOS) | Herramientas de compilación |
 | **libwebkit2gtk + deps** | 4.1+ | **CRÍTICO** (solo Linux) | WebView para Tauri |
+
+> Los pines de arriba son los de `.github/workflows/omnimon-ci.yml` (Node 24.23.0, Bun 1.4.5, Rust 1.97.1); el contrato `scripts/test_docs_contract.py` falla si el workflow sube una versión y esta guía no se actualiza.
 
 ---
 
@@ -260,7 +262,7 @@ bun --version
 
 **Instalar (vía NodeSource):**
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs
 ```
 
@@ -306,7 +308,7 @@ sudo apt update && sudo apt install -y build-essential curl wget file \
   librsvg2-dev patchelf libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
 
 # Node.js
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs
 
 # Rust

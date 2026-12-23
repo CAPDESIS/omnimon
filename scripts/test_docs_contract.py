@@ -297,6 +297,37 @@ class DocumentationContracts(unittest.TestCase):
             )
         self.assertNotIn("--ai openai", read("docs/audits/COMMANDS_REFERENCE.md"))
 
+    def test_cve_report_changelog_and_prereqs_track_lock_and_ci(self):
+        # Issue #162: CVE_REPORT versions must equal the lock, the 6.8.2
+        # CHANGELOG entry must cite the RUSTSEC IDs, and the install guide
+        # must not send developers to a Node major that CI no longer pins.
+        lock = read("v4/Cargo.lock")
+        lock_versions = {}
+        for name in ("time", "h2", "url", "cookie", "ed25519-dalek", "glib"):
+            match = re.search(rf'name = "{name}"\nversion = "([^"]+)"', lock)
+            self.assertIsNotNone(match, f"{name} missing from Cargo.lock")
+            lock_versions[name] = match.group(1)
+        report = read("CVE_REPORT.md")
+        for name, version in lock_versions.items():
+            with self.subTest(package=name):
+                row = re.search(rf"\|[^|\n]*`{name}`[^|\n]*\|([^|]+)\|", report)
+                self.assertIsNotNone(row, f"{name} row missing in CVE_REPORT.md")
+                resolved = [token.strip(" `,") for token in row.group(1).split(",")]
+                self.assertIn(version, resolved)
+
+        changelog = read("CHANGELOG.md")
+        section_682 = changelog.split("## 6.8.2", 1)[1].split("## ", 1)[0]
+        for advisory in ("RUSTSEC-2026-0592", "RUSTSEC-2026-0594", "RUSTSEC-2026-0620"):
+            with self.subTest(advisory=advisory):
+                self.assertIn(advisory, section_682)
+
+        ci = read(".github/workflows/omnimon-ci.yml")
+        node_pin = re.search(r'node-version:\s*"([^"]+)"', ci)
+        self.assertIsNotNone(node_pin, "omnimon-ci.yml no longer pins node-version")
+        prereqs = read("v4/INSTALACION_PREREQUISITOS.md")
+        self.assertIn(node_pin.group(1), prereqs)
+        self.assertNotIn("setup_22.x", prereqs)
+
     def test_readme_en_es_section_parity(self):
         readme = read("README.md")
         en_part, es_part = readme.split("# OmniMon (Espanol)", 1)
