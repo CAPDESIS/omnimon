@@ -233,8 +233,21 @@ pub fn replace_geoip_db_from_json(payload_json: &str) -> Result<usize, String> {
     Ok(guard.geo_db.len())
 }
 
+/// Clona las reglas recuperando el guard si el lock está envenenado
+/// (mismo idioma que el path de evaluación): un panic previo de otro
+/// hilo jamás debe vaciar las reglas en silencio (#248).
+fn read_rules_cloned(lock: &RwLock<RulesState>) -> Vec<AlertRule> {
+    lock.read()
+        .unwrap_or_else(|poisoned| {
+            tracing::error!("[rules-engine] state lock poisoned on read; recovering");
+            poisoned.into_inner()
+        })
+        .rules
+        .clone()
+}
+
 pub fn active_rules() -> Vec<AlertRule> {
-    state().read().map(|g| g.rules.clone()).unwrap_or_default()
+    read_rules_cloned(state())
 }
 
 pub fn remove_rule_by_id(id: &str) -> Result<bool, String> {
@@ -488,6 +501,45 @@ mod tests {
     /// temporal-correlation timestamps) so the suite passes under `cargo
     /// test`'s default parallel execution.
     static RULES_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn read_rules_cloned_recovers_from_poisoned_lock() {
+        // #248: con el lock envenenado, active_rules devolvía [] en
+        // silencio (alertas vacías para siempre). La recuperación debe
+        // devolver las reglas reales usando un lock local para no
+        // envenenar el estado global del resto de tests.
+        let lock = RwLock::new(RulesState {
+            rules: vec![AlertRule {
+                id: "poison-watch".to_string(),
+                name: "poison test".to_string(),
+                enabled: true,
+                kind: RuleKind::ProcessMemory,
+                process_contains: Some("node".to_string()),
+                country_code: None,
+                destination_ip: None,
+                destination_cidr: None,
+                destination_port: None,
+                protocol: Some(RuleProtocol::Any),
+                process_memory_mb_gt: Some(1024),
+                mitre_technique_id: None,
+                temporal_correlation: None,
+            }],
+            geo_db: Vec::new(),
+            last_matched: HashMap::new(),
+        });
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                let _guard = lock.write().unwrap();
+                panic!("poison the rules lock");
+            });
+            let _ = handle.join();
+        });
+        assert!(lock.read().is_err(), "precondición: lock envenenado");
+
+        let rules = read_rules_cloned(&lock);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, "poison-watch");
+    }
 
     #[test]
     fn schema_json_is_versioned() {
