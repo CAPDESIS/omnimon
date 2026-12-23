@@ -534,6 +534,23 @@ export async function ipcGetNetworkData(): Promise<NetworkData> {
   if (!Array.isArray(d.recent_connections)) {
     throw new IPCValidationError("get_network_data.recent_connections", d.recent_connections, "Expected array for recent_connections");
   }
+  for (const [index, raw] of (d.recent_connections as unknown[]).entries()) {
+    const conn = raw as Record<string, unknown> | null;
+    if (conn == null || typeof conn !== "object" || (conn.protocol !== "Tcp" && conn.protocol !== "Udp")) {
+      throw new IPCValidationError(
+        `get_network_data.recent_connections[${index}].protocol`,
+        conn?.protocol,
+        "Expected Tcp or Udp for protocol",
+      );
+    }
+    if (conn.direction !== "Inbound" && conn.direction !== "Outbound") {
+      throw new IPCValidationError(
+        `get_network_data.recent_connections[${index}].direction`,
+        conn.direction,
+        "Expected Inbound or Outbound for direction",
+      );
+    }
+  }
   assertFiniteNumber("get_network_data.net_rx_bytes_per_sec", d.net_rx_bytes_per_sec);
   assertFiniteNumber("get_network_data.net_tx_bytes_per_sec", d.net_tx_bytes_per_sec);
   assertString("get_network_data.capture_backend", d.capture_backend);

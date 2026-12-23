@@ -172,18 +172,8 @@ export interface NetworkData {
   dpi_active: boolean;
 }
 
-export interface SuperProcess {
-  binary_key: string;
-  display_name: string;
-  process_count: number;
-  pids: number[];
-  total_memory_bytes: number;
-  total_cpu_usage_percent: number;
-  connections: NetworkConnection[];
-}
-
-// --- NIST Security Snapshot Types ---
-// Mirror Rust struct NistSecuritySnapshot from crates/core/src/audit.rs
+// --- NIST Security Finding Types ---
+// Built locally by SecurityReportView; Rust audit.rs has no snapshot struct.
 
 export type NistSeverity = "critical" | "high" | "medium" | "low" | "info";
 
@@ -198,15 +188,6 @@ export interface NistFinding {
   mitre_id?: string;
   cve_id?: string;
   recommendation: string;
-}
-
-export interface NistSecuritySnapshot {
-  timestamp: number;
-  hostname: string;
-  total_processes: number;
-  findings: NistFinding[];
-  risk_score: number; // 0-100
-  summary: string;
 }
 
 // --- Dynamic Alert (from Rust rules engine) ---
