@@ -15,8 +15,44 @@ let nextId = 0;
 
 export const toasts = writable<Toast[]>([]);
 
+/** Max simultaneous toasts (#132): beyond this the oldest is dropped, errors last. */
+export const MAX_TOASTS = 4;
+
 /** Add a toast notification. Returns the toast id for manual dismissal. */
-const dismissTimers = new Map<string, ReturnType<typeof setTimeout>>();
+interface ToastTimer {
+  timer: ReturnType<typeof setTimeout>;
+  expiresAt: number;
+  /** Non-null while paused (hover/focus): ms left before auto-dismiss. */
+  remaining: number | null;
+}
+const dismissTimers = new Map<string, ToastTimer>();
+
+function armTimer(id: string, ms: number): void {
+  dismissTimers.set(id, {
+    timer: setTimeout(() => dismissToast(id), ms),
+    expiresAt: Date.now() + ms,
+    remaining: null,
+  });
+}
+
+/** Freeze auto-dismiss (pointer hover / keyboard focus, #132). */
+export function pauseToast(id: string): void {
+  const entry = dismissTimers.get(id);
+  if (!entry || entry.remaining !== null) return;
+  clearTimeout(entry.timer);
+  entry.remaining = Math.max(0, entry.expiresAt - Date.now());
+}
+
+/** Resume auto-dismiss after [`pauseToast`]. */
+export function resumeToast(id: string): void {
+  const entry = dismissTimers.get(id);
+  if (!entry || entry.remaining === null) return;
+  const ms = entry.remaining;
+  clearTimeout(entry.timer);
+  entry.remaining = null;
+  entry.timer = setTimeout(() => dismissToast(id), ms);
+  entry.expiresAt = Date.now() + ms;
+}
 
 export function addToast(
   level: ToastLevel,
@@ -26,19 +62,32 @@ export function addToast(
 ): string {
   const id = `toast-${++nextId}`;
   const toast: Toast = { id, level, title, message, duration, createdAt: Date.now() };
-  toasts.update((t) => [...t, toast]);
+  toasts.update((t) => {
+    const next = [...t, toast];
+    if (next.length <= MAX_TOASTS) return next;
+    // Cap (#132): drop the oldest beyond MAX_TOASTS and cancel their timers.
+    // Errors go last: a burst of notices must not hide one.
+    const older = next.slice(0, -1);
+    const evicted = older.find((x) => x.level !== "error") ?? older[0];
+    const entry = dismissTimers.get(evicted.id);
+    if (entry) {
+      clearTimeout(entry.timer);
+      dismissTimers.delete(evicted.id);
+    }
+    return next.filter((x) => x !== evicted);
+  });
 
   if (duration > 0) {
-    dismissTimers.set(id, setTimeout(() => dismissToast(id), duration));
+    armTimer(id, duration);
   }
   return id;
 }
 
 /** Remove a toast by id. */
 export function dismissToast(id: string): void {
-  const timer = dismissTimers.get(id);
-  if (timer !== undefined) {
-    clearTimeout(timer);
+  const entry = dismissTimers.get(id);
+  if (entry !== undefined) {
+    clearTimeout(entry.timer);
     dismissTimers.delete(id);
   }
   toasts.update((t) => t.filter((x) => x.id !== id));
@@ -53,6 +102,8 @@ export const toast = {
 };
 
 export function _resetToasts(): void {
+  dismissTimers.forEach((entry) => clearTimeout(entry.timer));
+  dismissTimers.clear();
   toasts.set([]);
   nextId = 0;
 }

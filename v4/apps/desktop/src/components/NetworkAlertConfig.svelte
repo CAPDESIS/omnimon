@@ -5,6 +5,7 @@
   import { networkAlertRules } from "../stores/preferences";
   import { closeModalsEpoch } from "../stores/uiActions";
   import type { NetworkAlertCondition, NetworkAlertDirection, NetworkAlertRule, NetworkAlertSeverity } from "../lib/types";
+  import { focusFirstFocusable, rememberActiveElement, restoreFocus, trapFocus } from "../lib/focusTrap";
 
   type ConditionKind = NetworkAlertCondition["kind"];
 
@@ -22,6 +23,20 @@
 
   let showModal = $state(false);
   let editId = $state<string | null>(null);
+
+  // Focus management (#344): focus the form on open, restore the trigger
+  // on close. The dialog is mounted conditionally, so track transitions.
+  let cardEl = $state<HTMLDivElement | undefined>();
+  let modalReturnFocus: HTMLElement | null = null;
+  $effect(() => {
+    if (showModal) {
+      modalReturnFocus = rememberActiveElement();
+      focusFirstFocusable(cardEl);
+    } else if (modalReturnFocus) {
+      restoreFocus(modalReturnFocus);
+      modalReturnFocus = null;
+    }
+  });
 
   onMount(() => {
     let initialized = false;
@@ -270,8 +285,15 @@
       if (event.target === event.currentTarget) showModal = false;
     }}
     onkeydown={(event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        event.stopPropagation();
+        trapFocus(event, cardEl);
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
+        // This form can live inside another dialog: close only the form.
+        event.stopPropagation();
         showModal = false;
       }
     }}
@@ -280,11 +302,12 @@
       class="modal-card"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="network-alert-rule-title"
       tabindex="-1"
+      bind:this={cardEl}
       onclick={(event: MouseEvent) => event.stopPropagation()}
-      onkeydown={(event: KeyboardEvent) => event.stopPropagation()}
     >
-      <h3>{editId ? t("networkAlerts.editRule") : t("networkAlerts.newRule")}</h3>
+      <h3 id="network-alert-rule-title">{editId ? t("networkAlerts.editRule") : t("networkAlerts.newRule")}</h3>
 
       <label>
         <span>{t("networkAlerts.name")}</span>
@@ -378,9 +401,9 @@
   .rule-meta { color: var(--fg-dim); font-size: 12px; }
   .rule-actions { display: flex; gap: 8px; }
   .severity { text-transform: uppercase; font-size: 10px; letter-spacing: 0.08em; padding: 4px 8px; border-radius: 999px; font-weight: 700; }
-  .severity-info { background: color-mix(in srgb, var(--accent) 28%, var(--bg)); color: var(--accent); }
-  .severity-warning { background: color-mix(in srgb, var(--yellow) 28%, var(--bg)); color: var(--yellow); }
-  .severity-critical { background: color-mix(in srgb, var(--danger) 60%, var(--bg)); color: #fff; }
+  .severity-info { background: color-mix(in srgb, var(--accent) 28%, var(--bg)); color: color-mix(in srgb, var(--accent) 50%, var(--fg)); }
+  .severity-warning { background: color-mix(in srgb, var(--yellow) 28%, var(--bg)); color: color-mix(in srgb, var(--yellow) 50%, var(--fg)); }
+  .severity-critical { background: color-mix(in srgb, var(--danger) 76%, black 24%); color: #fff; }
   .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); display: grid; place-items: center; z-index: 1000; padding: 20px; }
   .modal-card { width: min(720px, 100%); background: var(--bg); border: 1px solid var(--border); border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
   .grid { display: grid; gap: 10px; }

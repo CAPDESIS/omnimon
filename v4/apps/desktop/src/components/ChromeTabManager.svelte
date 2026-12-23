@@ -521,7 +521,7 @@
     padding: 1px 6px;
     border: 1px solid var(--danger);
     border-radius: 3px;
-    background: var(--danger);
+    background: color-mix(in srgb, var(--danger) 76%, black 24%);
     color: white;
     font-size: calc(var(--base-font-size) * 0.75);
     font-weight: 600;

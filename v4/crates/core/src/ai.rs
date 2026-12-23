@@ -603,6 +603,19 @@ pub async fn analyze_with_ai_key(
     check_prompt_injection(profile)?;
     check_prompt_injection(processes_json)?;
 
+    // Same cache as context/chat (#144): identical analysis inputs within
+    // the TTL skip the network entirely. Key covers provider/model/inputs.
+    let cache_key = calculate_hash(&(provider as u8, model, processes_json, profile));
+    if let Ok(cache) = get_ai_cache().read() {
+        if let Some(hit) = cache.get(&cache_key) {
+            if !is_cache_entry_expired(hit) {
+                if let Ok(cached) = serde_json::from_str::<Vec<ProcessSuggestion>>(&hit.value) {
+                    return Ok(cached);
+                }
+            }
+        }
+    }
+
     let client = build_client_for(provider)?;
 
     let prompt = format!(
@@ -613,46 +626,53 @@ pub async fn analyze_with_ai_key(
         profile, processes_json
     );
 
-    if provider == AiProvider::Anthropic {
-        return analyze_anthropic(&client, api_key, model, &prompt).await;
-    }
+    let suggestions = if provider == AiProvider::Anthropic {
+        analyze_anthropic(&client, api_key, model, &prompt).await?
+    } else {
+        // OpenAI-compatible endpoint (OpenRouter, Gemini)
+        let body = serde_json::json!({
+            "model": model,
+            "max_tokens": MAX_TOKENS_ANALYSIS,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are a helpful assistant that returns strictly raw JSON arrays of suggestions."
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        });
 
-    // OpenAI-compatible endpoint (OpenRouter, Gemini)
-    let body = serde_json::json!({
-        "model": model,
-        "max_tokens": MAX_TOKENS_ANALYSIS,
-        "messages": [
-            {
-                "role": "system",
-                "content": "You are a helpful assistant that returns strictly raw JSON arrays of suggestions."
-            },
-            {
-                "role": "user",
-                "content": prompt
+        let resp = send_with_retry(|| {
+            let mut req = client
+                .post(resolve_api_url(provider))
+                .header("Authorization", format!("Bearer {}", api_key));
+            if provider == AiProvider::OpenRouter {
+                req = add_openrouter_headers(req);
             }
-        ]
-    });
+            req.json(&body)
+        })
+        .await?;
 
-    let resp = send_with_retry(|| {
-        let mut req = client
-            .post(resolve_api_url(provider))
-            .header("Authorization", format!("Bearer {}", api_key));
-        if provider == AiProvider::OpenRouter {
-            req = add_openrouter_headers(req);
+        let resp_text = check_response_status(resp).await?;
+        let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
+            .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
+
+        let content = resp_json["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("Invalid response format")?;
+
+        parse_suggestions(content)?
+    };
+
+    if let Ok(serialized) = serde_json::to_string(&suggestions) {
+        if let Ok(mut cache) = get_ai_cache().write() {
+            insert_cache_entry(&mut cache, cache_key, serialized);
         }
-        req.json(&body)
-    })
-    .await?;
-
-    let resp_text = check_response_status(resp).await?;
-    let resp_json: serde_json::Value = serde_json::from_str(&resp_text)
-        .map_err(|e| format!("Invalid JSON from AI provider: {e}"))?;
-
-    let content = resp_json["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or("Invalid response format")?;
-
-    parse_suggestions(content)
+    }
+    Ok(suggestions)
 }
 
 async fn analyze_anthropic(
@@ -4031,6 +4051,69 @@ mod tests {
         .expect("anthropic analyze");
         std::env::remove_var("OMNIMON_ANTHROPIC_API_URL");
         assert_eq!(suggestions[0].pid, 9);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn analyze_with_ai_key_second_identical_call_hits_cache() {
+        let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_ai_cache();
+        let mut server1 = mockito::Server::new_async().await;
+        let body1 = serde_json::json!({
+            "content": [{ "text": "[{\"pid\":9,\"name\":\"node\",\"reason\":\"leak\"}]" }]
+        })
+        .to_string();
+        let _m1 = server1
+            .mock("POST", "/v1/messages")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body1)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "OMNIMON_ANTHROPIC_API_URL",
+            format!("{}/v1/messages", server1.url()),
+        );
+        let first = analyze_with_ai_key(
+            AiProvider::Anthropic,
+            "claude-haiku-4-5-20251001",
+            r#"[{"pid":9,"name":"node","memory_mb":200}]"#,
+            "developer",
+            "sk-ant-test",
+        )
+        .await
+        .expect("first analyze");
+        assert_eq!(first[0].pid, 9);
+
+        // Second identical call must come from cache: point the endpoint at
+        // a server that would answer pid 10 (or fail); the result stays pid 9.
+        let mut server2 = mockito::Server::new_async().await;
+        let body2 = serde_json::json!({
+            "content": [{ "text": "[{\"pid\":10,\"name\":\"other\",\"reason\":\"fresh\"}]" }]
+        })
+        .to_string();
+        let _m2 = server2
+            .mock("POST", "/v1/messages")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body2)
+            .create_async()
+            .await;
+        std::env::set_var(
+            "OMNIMON_ANTHROPIC_API_URL",
+            format!("{}/v1/messages", server2.url()),
+        );
+        let second = analyze_with_ai_key(
+            AiProvider::Anthropic,
+            "claude-haiku-4-5-20251001",
+            r#"[{"pid":9,"name":"node","memory_mb":200}]"#,
+            "developer",
+            "sk-ant-test",
+        )
+        .await
+        .expect("second analyze");
+        std::env::remove_var("OMNIMON_ANTHROPIC_API_URL");
+        assert_eq!(second[0].pid, 9, "second call must hit the AI cache");
     }
 
     #[tokio::test]

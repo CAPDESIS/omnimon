@@ -185,7 +185,7 @@
     min-width: 14px;
     height: 14px;
     border-radius: 7px;
-    background: var(--danger);
+    background: color-mix(in srgb, var(--danger) 76%, black 24%);
     color: white;
     font-size: 9px;
     font-weight: 700;
@@ -308,7 +308,7 @@
     padding: 3px 6px;
     font-weight: 700;
   }
-  .network-alert-severity-info { background: color-mix(in srgb, var(--accent) 28%, var(--bg)); color: var(--accent); }
-  .network-alert-severity-warning { background: color-mix(in srgb, var(--yellow) 28%, var(--bg)); color: var(--yellow); }
-  .network-alert-severity-critical { background: color-mix(in srgb, var(--danger) 60%, var(--bg)); color: #fff; }
+  .network-alert-severity-info { background: color-mix(in srgb, var(--accent) 28%, var(--bg)); color: color-mix(in srgb, var(--accent) 50%, var(--fg)); }
+  .network-alert-severity-warning { background: color-mix(in srgb, var(--yellow) 28%, var(--bg)); color: color-mix(in srgb, var(--yellow) 50%, var(--fg)); }
+  .network-alert-severity-critical { background: color-mix(in srgb, var(--danger) 76%, black 24%); color: #fff; }
 </style>

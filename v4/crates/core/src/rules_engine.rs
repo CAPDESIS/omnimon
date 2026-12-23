@@ -335,6 +335,20 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
         .iter()
         .map(|r| (r.pid(), r))
         .collect::<HashMap<u32, &P>>();
+
+    // Parse each ProcessCidr destination once per call (#144): previously
+    // every (event x rule) pair re-parsed the CIDR string. The vector stays
+    // index-aligned with `rules`.
+    let parsed_cidrs: Vec<Option<ParsedCidr>> = rules
+        .iter()
+        .map(|rule| {
+            if matches!(rule.kind, RuleKind::ProcessCidr) {
+                rule.destination_cidr.as_deref().and_then(ParsedCidr::parse)
+            } else {
+                None
+            }
+        })
+        .collect();
     let needs_country = rules
         .iter()
         .any(|r| r.enabled && matches!(r.kind, RuleKind::ProcessCountry));
@@ -362,7 +376,7 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
             None
         };
 
-        for rule in rules.iter().filter(|r| r.enabled) {
+        for (rule_idx, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
             if !matches_process(rule, process_name) {
                 continue;
             }
@@ -386,10 +400,8 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
                     .as_ref()
                     .map(|ip| ip == &event.dst_ip)
                     .unwrap_or(false),
-                RuleKind::ProcessCidr => rule
-                    .destination_cidr
+                RuleKind::ProcessCidr => parsed_cidrs[rule_idx]
                     .as_ref()
-                    .and_then(|c| ParsedCidr::parse(c))
                     .map(|cidr| cidr.contains_ip_str(&event.dst_ip))
                     .unwrap_or(false),
                 RuleKind::ProcessPort => rule.destination_port == Some(event.dst_port),

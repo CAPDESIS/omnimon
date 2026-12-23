@@ -373,7 +373,7 @@
 
   :global(.quick-scan-btn) {
     border: 1px solid var(--accent);
-    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 62%, white 18%));
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 86%, black 14%), color-mix(in srgb, var(--accent) 76%, black 24%));
     color: white;
     border-radius: 8px;
     padding: 8px 12px;

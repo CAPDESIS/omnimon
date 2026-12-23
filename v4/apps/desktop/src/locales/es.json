@@ -318,6 +318,7 @@
     "metricsUnavailable": "Métricas no disponibles: {error}",
     "selectionCappedTitle": "Selección limitada",
     "selectionCappedMessage": "{count} de {total} procesos seleccionados. Acota la búsqueda para llegar al resto.",
+    "selectionFullMessage": "Se pueden terminar hasta {max} procesos a la vez. Desmarca uno para añadir otro.",
     "partialKillTitle": "No se pudieron terminar algunos procesos",
     "killErrorTitle": "Falló la terminación",
     "killMissingIdentity": "No se puede terminar: falta la hora de inicio, y un PID reciclado podría recibir la señal."

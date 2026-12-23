@@ -299,7 +299,19 @@
               </thead>
               <tbody>
                 {#each topProcesses as proc (proc.pid)}
-                  <tr class="process-row" class:clickable={!!oninspect} onclick={() => oninspect?.(proc)} title={oninspect ? t("systemMetrics.inspectProcess", { name: proc.name }) : undefined}>
+                  <tr
+                    class="process-row"
+                    class:clickable={!!oninspect}
+                    tabindex={oninspect ? 0 : undefined}
+                    onclick={() => oninspect?.(proc)}
+                    onkeydown={(event: KeyboardEvent) => {
+                      if ((event.key === "Enter" || event.key === " ") && oninspect) {
+                        event.preventDefault();
+                        oninspect(proc);
+                      }
+                    }}
+                    title={oninspect ? t("systemMetrics.inspectProcess", { name: proc.name }) : undefined}
+                  >
                     <td class="td-name" title={proc.exec_name}>{proc.name}</td>
                     <td class="td-mono">{proc.pid}</td>
                     <td class="td-mono">{proc.cpu_pct.toFixed(1)}</td>
