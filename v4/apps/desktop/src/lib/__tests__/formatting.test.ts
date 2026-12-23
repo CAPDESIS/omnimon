@@ -36,6 +36,13 @@ describe("formatPercent (#166)", () => {
     expect(formatPercent(12.34, 1)).toBe("12.3%");
     locale.set("es");
     expect(formatPercent(12.34, 1)).toBe("12,3%");
+    expect(formatBytes(1536)).toBe("1,5 KB");
+    expect(formatRate(1536)).toBe("1,5 KB/s");
+  });
+
+  it("never adds a thousands separator", () => {
+    expect(formatPercent(1234.5)).toBe("1234.5%");
+    expect(formatBytes(1023 * 1024)).toBe("1023.0 KB");
   });
 });
 

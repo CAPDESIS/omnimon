@@ -46,4 +46,38 @@ describe("TvChart", () => {
     });
     expect(errorSpy).toHaveBeenCalled();
   });
+
+  function mockWorkingChart() {
+    const seriesApi = { setData: vi.fn(), update: vi.fn(), applyOptions: vi.fn() };
+    const addSeries = vi.fn((_type: unknown, _options: Record<string, any>) => seriesApi);
+    mockCreateChart.mockReturnValue({
+      addSeries,
+      applyOptions: vi.fn(),
+      remove: vi.fn(),
+      timeScale: () => ({ fitContent: vi.fn() }),
+    });
+    return { seriesApi, addSeries };
+  }
+
+  it("formats every rate tick with the same precision (#166)", async () => {
+    const { addSeries } = mockWorkingChart();
+    render(TvChart, {
+      props: { series: [{ data: [{ time: 1, value: 10 }], color: "#3b82f6" }], priceFormat: "bytes" },
+    });
+
+    await waitFor(() => expect(addSeries).toHaveBeenCalled());
+    const { priceFormat } = addSeries.mock.calls[0][1];
+    expect(priceFormat.tickmarksFormatter([1536, 1536, 1536])).toEqual(["1.5 KB/s", "1.5 KB/s", "1.5 KB/s"]);
+  });
+
+  it("redraws the latest sample when it is replaced within the same second (#166)", async () => {
+    const { seriesApi, addSeries } = mockWorkingChart();
+    const { rerender } = render(TvChart, {
+      props: { series: [{ data: [{ time: 1, value: 10 }], color: "#3b82f6" }] },
+    });
+    await waitFor(() => expect(addSeries).toHaveBeenCalled());
+
+    await rerender({ series: [{ data: [{ time: 1, value: 42 }], color: "#3b82f6" }] });
+    expect(seriesApi.update).toHaveBeenLastCalledWith({ time: 1, value: 42 });
+  });
 });

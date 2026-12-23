@@ -80,7 +80,6 @@
     }
   }
 
-
   function toggleSort(key: SortKey) {
     if (sortKey === key) {
       sortAsc = !sortAsc;

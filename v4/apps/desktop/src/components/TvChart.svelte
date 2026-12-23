@@ -88,8 +88,9 @@
       return {
         type: "custom" as const,
         minMove: 1,
-        formatter: formatRate,
-        tickmarksFormatter: (vals: number[]) => vals.map(formatRate),
+        // Wrapped: map() would pass the index as formatRate's precision.
+        formatter: (v: number) => formatRate(v),
+        tickmarksFormatter: (vals: number[]) => vals.map((v) => formatRate(v)),
       };
     }
     if (priceFormat === "megabytes") {
@@ -263,8 +264,10 @@
             }
           }
         }
+      } else if (lastPt.time === prevTime) {
+        // Polls faster than 1s replace the sample of the current second (#166).
+        seriesApis[i].update({ time: lastPt.time as Time, value: lastPt.value });
       }
-      // else: lastPt.time === prevTime — no new data, skip entirely
 
       lastSyncedTime[i] = lastPt.time;
       lastSyncedLen[i] = data.length;

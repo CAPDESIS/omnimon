@@ -164,15 +164,15 @@
     }
 
     quickScanResults = { suspicious, networkIssues, highMem, highCpu };
-    quickScanAt = formatClock(new Date());
-    generatedAt = formatClock(new Date());
+    quickScanAt = formatClock(new Date(), { seconds: true });
+    generatedAt = formatClock(new Date(), { seconds: true });
     quickScanning = false;
   }
 
   $effect(() => {
     findings;
     if (!generatedAt) {
-      generatedAt = formatClock(new Date());
+      generatedAt = formatClock(new Date(), { seconds: true });
     }
   });
 

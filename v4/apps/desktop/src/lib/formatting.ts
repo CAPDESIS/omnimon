@@ -1,6 +1,6 @@
 import { get } from "svelte/store";
 
-import { resolvedLocale } from "./i18n";
+import { resolvedLocale, trackLocale } from "./i18n";
 
 /**
  * Central formatting helpers (#166). One implementation for byte sizes,
@@ -24,7 +24,7 @@ export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   const idx = unitIndex(bytes);
   const scaled = bytes / 1024 ** idx;
-  return idx === 0 ? `${Math.round(scaled)} B` : `${scaled.toFixed(1)} ${BYTE_UNITS[idx]}`;
+  return idx === 0 ? `${Math.round(scaled)} B` : `${formatNumber(scaled)} ${BYTE_UNITS[idx]}`;
 }
 
 /** Formats a bytes-per-second rate: B/s .. TB/s. */
@@ -32,7 +32,7 @@ export function formatRate(bytesPerSec: number, fractionDigits = 1): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec < 0) return "0 B/s";
   const idx = unitIndex(bytesPerSec);
   const scaled = bytesPerSec / 1024 ** idx;
-  return idx === 0 ? `${scaled.toFixed(0)} B/s` : `${scaled.toFixed(fractionDigits)} ${BYTE_UNITS[idx]}/s`;
+  return idx === 0 ? `${scaled.toFixed(0)} B/s` : `${formatNumber(scaled, fractionDigits)} ${BYTE_UNITS[idx]}/s`;
 }
 
 /** Compat alias for pre-existing imports; the original stopped at MB/s. */
@@ -40,12 +40,28 @@ export function formatNetworkRate(bytesPerSec: number): string {
   return formatRate(bytesPerSec, 1);
 }
 
-/** Locale-aware number (decimal comma in es) with fixed fraction digits. */
+// Building an Intl.NumberFormat is expensive and process tables format
+// hundreds of cells per tick, so keep one per locale and precision.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
+/**
+ * Locale-aware number (decimal comma in es) with fixed fraction digits and no
+ * thousands separator. Like t(), it re-runs templates on a locale switch.
+ */
 export function formatNumber(value: number, fractionDigits = 1): string {
-  return new Intl.NumberFormat(get(resolvedLocale), {
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-  }).format(value);
+  trackLocale();
+  const lang = get(resolvedLocale);
+  const key = `${lang}:${fractionDigits}`;
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(lang, {
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+      useGrouping: false,
+    });
+    numberFormats.set(key, format);
+  }
+  return format.format(value);
 }
 
 /** Locale-aware percent text, e.g. "12,3%" in es. */
@@ -55,6 +71,7 @@ export function formatPercent(value: number, fractionDigits = 1): string {
 
 /** Clock time in the UI locale instead of the OS locale. */
 export function formatClock(date: Date, options: { seconds?: boolean } = {}): string {
+  trackLocale();
   return new Intl.DateTimeFormat(get(resolvedLocale), {
     hour: "2-digit",
     minute: "2-digit",

@@ -61,7 +61,6 @@
     }
   }
 
-
   function formatAge(secs: number): string {
     const days = Math.floor(secs / SECONDS_IN_DAY);
     const hours = Math.floor((secs % SECONDS_IN_DAY) / 3600);
