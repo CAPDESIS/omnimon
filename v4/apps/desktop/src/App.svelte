@@ -389,6 +389,26 @@
     restoreFocus(settingsReturnFocusEl);
   }
 
+  // ColumnKey -> table.* locale key: the settings column list must show
+    // localized names, not raw store identifiers (#369).
+    const columnLabelKey: Record<string, string> = {
+      name: "table.name",
+      detail: "table.detail",
+      group: "table.group",
+      ram: "table.ram",
+      cpu: "table.cpu",
+      energy: "table.energy",
+      network: "table.network",
+      uptime: "table.time",
+      pid: "table.pid",
+      state: "table.st",
+    };
+
+    function columnLabel(key: string): string {
+      const localeKey = columnLabelKey[key];
+      return localeKey ? t(localeKey) : key;
+    }
+
   function handleSettingsKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
       closeSettings();
@@ -954,7 +974,7 @@
                 checked={$columns[key]}
                 onchange={() => columns.update((c) => ({ ...c, [key]: !c[key as keyof typeof c] }))}
               />
-              <span class="col-order-name">{key.charAt(0).toUpperCase() + key.slice(1)}</span>
+              <span class="col-order-name">{columnLabel(key)}</span>
               <div class="col-order-btns">
                 <Button
                   class="col-move-btn"
@@ -964,7 +984,7 @@
                   disabled={i === 0}
                   onclick={() => moveColumnUp(key)}
                   title={t("settings.moveUp")}
-                  aria-label={t("settings.moveColumnUp", { column: key })}
+                  aria-label={t("settings.moveColumnUp", { column: columnLabel(key) })}
                 >&#9650;</Button>
                 <Button
                   class="col-move-btn"
@@ -974,7 +994,7 @@
                   disabled={i === $columnOrder.length - 1}
                   onclick={() => moveColumnDown(key)}
                   title={t("settings.moveDown")}
-                  aria-label={t("settings.moveColumnDown", { column: key })}
+                  aria-label={t("settings.moveColumnDown", { column: columnLabel(key) })}
                 >&#9660;</Button>
               </div>
             </div>
