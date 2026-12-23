@@ -41,6 +41,29 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_distribution_doc_matches_pipeline_reality(self):
+        dist = read("docs/v6_global_distribution.md")
+        workflow = read(".github/workflows/omnimon-ci.yml")
+        self.assertNotIn("APPLE_CERTIFICATE", workflow)
+        self.assertNotIn("notarytool", workflow)
+        self.assertIn("TAURI_SIGNING_PRIVATE_KEY", workflow)
+        conf = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        targets = conf["bundle"]["targets"]
+        self.assertIn("msi", targets)
+        self.assertNotIn("msix", targets)
+        self.assertTrue(read("distribution/homebrew/omnimon.rb").startswith("#"))
+        self.assertIn('cask "omnimon" do', read("distribution/homebrew/omnimon.rb"))
+        for stale in (
+            "Notarización automática",
+            "APPLE_CERTIFICATE",
+            "Soporte `msix` habilitado",
+            "brew install omnimon",
+        ):
+            self.assertNotIn(stale, dist)
+        self.assertIn("pendiente", dist)
+        self.assertIn("brew install --cask omnimon", dist)
+        self.assertIn("ROADMAP.md", dist)
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)
