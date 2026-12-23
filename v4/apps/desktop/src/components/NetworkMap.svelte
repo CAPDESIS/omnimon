@@ -671,6 +671,35 @@
     if (tab === "traffic") chartLoadFailed = false;
   }
 
+  // WAI-ARIA Tabs keyboard pattern (#365): with roving tabindex the
+  // inactive tabs are unreachable by Tab alone, so arrows/Home/End must
+  // move focus AND activate the target tab.
+  function onTabBarKeydown(event: KeyboardEvent) {
+    const tabs: ("map" | "table" | "traffic")[] = proMode ? ["map", "table", "traffic"] : ["map"];
+    const current = tabs.indexOf(activeTab);
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowRight":
+        nextIndex = (current + 1) % tabs.length;
+        break;
+      case "ArrowLeft":
+        nextIndex = (current - 1 + tabs.length) % tabs.length;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = tabs.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const next = tabs[nextIndex];
+    setActiveTab(next);
+    document.getElementById(`network-tab-${next}`)?.focus();
+  }
+
   function sortHeaderLabel(key: typeof tableSortKey): string {
     const direction = tableSortKey === key ? (tableSortAsc ? "ascending" : "descending") : "sortable";
     return `${key} ${direction}`;
@@ -697,7 +726,7 @@
         </div>
 
         <!-- Tab bar -->
-        <div class="tab-bar" role="tablist">
+        <div class="tab-bar" role="tablist" onkeydown={onTabBarKeydown}>
           <button
             class="tab-btn"
             class:active={activeTab === "map"}
@@ -1111,6 +1140,11 @@
   .tab-btn.active {
     color: var(--accent);
     border-bottom-color: var(--accent);
+  }
+  .tab-btn:focus-visible {
+    color: var(--fg);
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .tab-content {

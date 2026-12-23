@@ -264,6 +264,43 @@ describe("NetworkMap", () => {
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
   });
 
+  it("moves focus and activates tabs with Arrow/Home/End keys (#365)", async () => {
+    mockNetworkConnections.set([
+      makeConn({ process_name: "Chrome", remote_addr: "google.com", remote_port: 443 }),
+    ]);
+    render(NetworkMap);
+
+    const mapTab = document.getElementById("network-tab-map")!;
+    const tableTab = document.getElementById("network-tab-table")!;
+    const trafficTab = document.getElementById("network-tab-traffic")!;
+    expect(mapTab).not.toBeNull();
+    expect(tableTab).not.toBeNull();
+    expect(trafficTab).not.toBeNull();
+
+    mapTab.focus();
+    expect(document.activeElement).toBe(mapTab);
+
+    await fireEvent.keyDown(mapTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tableTab);
+    expect(tableTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(tableTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(trafficTab);
+    expect(trafficTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(trafficTab, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(tableTab);
+    expect(tableTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(tableTab, { key: "Home" });
+    expect(document.activeElement).toBe(mapTab);
+    expect(mapTab.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.keyDown(mapTab, { key: "End" });
+    expect(document.activeElement).toBe(trafficTab);
+    expect(trafficTab.getAttribute("aria-selected")).toBe("true");
+  });
+
 });
 
 describe("NetworkMap traffic chart sync (#308)", () => {
