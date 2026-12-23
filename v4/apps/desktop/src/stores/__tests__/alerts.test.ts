@@ -561,6 +561,24 @@ describe("Smart Health Alerts", () => {
     expect(get(smartAlerts)).toHaveLength(1);
   });
 
+  it("un homonimo frio en el mismo snapshot no borra la racha del caliente (#321)", async () => {
+    const stats = makeStats();
+    const hot = makeProc({ pid: 1, name: "Chrome", cpu_pct: 90 });
+    const cold = makeProc({ pid: 2, name: "Chrome", cpu_pct: 5 });
+
+    // El frio va detras del caliente: con clave por nombre borraba el
+    // contador recien incrementado en cada evaluacion.
+    evaluateAlerts(stats, [hot, cold]);
+    await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [hot, cold]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(0);
+
+    evaluateAlerts(stats, [hot, cold]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)).toHaveLength(1);
+  });
+
   it("un proceso que sale y vuelve no hereda su racha (#321)", async () => {
     const stats = makeStats();
     const proc = makeProc({ pid: 9, name: "ShortLived", cpu_pct: 90 });
