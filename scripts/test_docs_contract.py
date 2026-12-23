@@ -41,6 +41,16 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("minisign", security.lower())
         self.assertIn("Ed25519", doc)
 
+    def test_homebrew_readme_matches_cask_only_distribution(self):
+        readme = read("distribution/homebrew/README.md")
+        self.assertIn('cask "omnimon" do', read("distribution/homebrew/omnimon.rb"))
+        self.assertFalse(
+            (ROOT / "distribution" / "homebrew" / "Formula" / "omnimon.rb").exists()
+        )
+        self.assertNotIn("Formula/omnimon.rb", readme)
+        self.assertNotIn("brew install omnimon", readme)
+        self.assertIn("brew install --cask omnimon", readme)
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)
