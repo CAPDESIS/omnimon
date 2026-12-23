@@ -2,7 +2,8 @@
 //!
 //! # Zero-Allocation Hot Path
 //!
-//! The watcher tick runs every [`WATCHER_TICK_SECS`] seconds. To minimize heap churn on a 24/7
+//! The watcher tick runs at the configured poll interval (see
+//! `watcher_tick_duration`, floored at 1000 ms). To minimize heap churn on a 24/7
 //! daemon, all temporary data structures (`HashMap`, `Vec`) used inside the
 //! tick are pre-allocated in [`WatcherBuffers`] and reused across iterations
 //! via `clear()` + refill, preserving their backing capacity.
@@ -25,11 +26,25 @@ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 const NETWORK_HISTORY_CAPACITY: usize = 60;
 
 /// Network analysis capture interval (every N watcher ticks).
-/// 3 ticks of [`WATCHER_TICK_SECS`] = 9 seconds between network captures.
+/// 3 watcher ticks (3 x poll interval; 9 s at the historical fixed tick).
 const NET_ANALYSIS_TICK_INTERVAL: u32 = 3;
 
 /// Watcher tick period in seconds (single source for the loop and the docs).
 pub const WATCHER_TICK_SECS: u64 = 3;
+
+/// Floor for the watcher tick derived from the user poll setting (#240):
+/// full process scans more often than this would burn CPU on a 24/7 daemon.
+const MIN_WATCHER_TICK_MS: u64 = 1000;
+
+/// Effective watcher tick period for a configured poll interval (#240).
+/// The settings value is already clamped to [500, 10000] on load; the
+/// watcher additionally floors it at [`MIN_WATCHER_TICK_MS`] so a legacy
+/// 500 ms preset cannot turn the daemon into a busy loop.
+fn watcher_tick_duration(poll_interval_ms: u64) -> Duration {
+    Duration::from_millis(
+        poll_interval_ms.clamp(MIN_WATCHER_TICK_MS, crate::settings::MAX_POLL_INTERVAL_MS),
+    )
+}
 
 fn network_history_handle() -> Arc<RwLock<crate::network_analysis::SnapshotHistory>> {
     Arc::clone(NETWORK_HISTORY.get_or_init(|| {
@@ -323,9 +338,21 @@ pub fn start_watcher() {
                     *guard = initial;
                 }
 
-                let mut interval = tokio::time::interval(Duration::from_secs(WATCHER_TICK_SECS));
+                let mut current_poll_ms = crate::settings::read_settings()
+                    .poll_interval_ms
+                    .unwrap_or(crate::settings::DEFAULT_POLL_INTERVAL_MS);
+                let mut interval = tokio::time::interval(watcher_tick_duration(current_poll_ms));
                 loop {
                     interval.tick().await;
+                    let configured_poll_ms = crate::settings::read_settings()
+                        .poll_interval_ms
+                        .unwrap_or(crate::settings::DEFAULT_POLL_INTERVAL_MS);
+                    if configured_poll_ms != current_poll_ms {
+                        current_poll_ms = configured_poll_ms;
+                        let period = watcher_tick_duration(configured_poll_ms);
+                        interval =
+                            tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                    }
 
                     // Wrap tick body in catch_unwind so a transient panic
                     // (e.g. in network sampling or rules evaluation) doesn't
@@ -557,6 +584,25 @@ pub fn get_filtered_connections(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn watcher_tick_duration_follows_poll_setting_with_floor_and_ceiling() {
+        assert_eq!(
+            watcher_tick_duration(4000),
+            Duration::from_millis(4000),
+            "battery preset must slow the watcher tick"
+        );
+        assert_eq!(watcher_tick_duration(2000), Duration::from_millis(2000));
+        assert_eq!(
+            watcher_tick_duration(500),
+            Duration::from_millis(MIN_WATCHER_TICK_MS),
+            "legacy 500 ms values floor at the watcher minimum"
+        );
+        assert_eq!(
+            watcher_tick_duration(60_000),
+            Duration::from_millis(crate::settings::MAX_POLL_INTERVAL_MS)
+        );
+    }
     use super::*;
     use sysinfo::System;
 

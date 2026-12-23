@@ -41,6 +41,7 @@ import {
   MAX_IDLE_THRESHOLD,
   MIN_FONT_SIZE,
   MAX_FONT_SIZE,
+  refreshInterval,
 } from "../preferences";
 import { load } from "@tauri-apps/plugin-store";
 import { getCustomThemeOverrides } from "../../lib/theme";
@@ -661,6 +662,21 @@ describe("profile preset helpers", () => {
     expect(get(activeProfilePreset)).toBe("developer");
     expect(get(idleThreshold)).toBe(DEFAULT_PROFILE_PRESETS[1].idleThreshold);
     expect(get(pollIntervalMs)).toBe(DEFAULT_PROFILE_PRESETS[1].pollIntervalMs);
+  });
+
+  it("poll interval values match the Rust preset table (#240)", () => {
+    const byId = new Map(DEFAULT_PROFILE_PRESETS.map((preset) => [preset.id, preset.pollIntervalMs]));
+    expect(byId.get("general")).toBe(2000);
+    expect(byId.get("developer")).toBe(1500);
+    expect(byId.get("gaming")).toBe(1000);
+    expect(byId.get("battery")).toBe(4000);
+  });
+
+  it("applyProfilePresetById also moves refreshInterval to the preset poll (#240)", () => {
+    expect(applyProfilePresetById("battery")).toBe(true);
+    expect(get(refreshInterval)).toBe(4000);
+    expect(applyProfilePresetById("gaming")).toBe(true);
+    expect(get(refreshInterval)).toBe(1000);
   });
 
   it("applyProfilePresetById devuelve false para preset inexistente", () => {
