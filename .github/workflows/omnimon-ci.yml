@@ -544,6 +544,14 @@ jobs:
           ED25519_SIGNING_KEY: ${{ secrets.ED25519_SIGNING_KEY }}
         run: bash scripts/sign-release.sh --check-key
 
+      # A re-run on a published tag would build a second draft next to it.
+      - name: Refuse a tag that is already published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash scripts/release-assets.sh assert-unpublished "$TAG"
+
   release:
     name: Release Builder (${{ matrix.platform }})
     needs: [lint, test, signing-key-preflight]
@@ -659,6 +667,7 @@ jobs:
         run: |
           set -euo pipefail
           sleep 30
+          bash scripts/release-assets.sh assert-draft "$TAG"
           # Collect all assets grouped by extension/type. Keep only the newest per type.
           ASSETS="$(bash scripts/release-assets.sh list "$TAG")"
           declare -A SEEN
@@ -805,10 +814,16 @@ jobs:
           date = os.environ["DATE"]
           # Fail closed on generation (#151): a typo must stop the release
           # here, not ship as platform/arch "unknown" in the signed manifest.
-          if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version):
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
               raise SystemExit(f"VERSION is not semver: {version!r}")
           PLATFORMS = {"linux", "macos", "windows"}
           ARCHES = {"universal", "aarch64", "x86_64"}
+          # rename-assets publishes these without an arch in the name; the
+          # release matrix builds them on x86_64 runners only.
+          X86_64_NAMES = {
+              f"OmniMon-{version}-{suffix}"
+              for suffix in ("Linux.AppImage", "Linux.deb", "Linux.rpm", "Windows.msi")
+          }
           artifacts = []
           seen = set()
 
@@ -837,9 +852,11 @@ jobs:
               arch = "unknown"
               if "universal" in lower:
                   arch = "universal"
-              elif "aarch64" in lower or "arm64" in lower:
+              elif "aarch64" in lower or "arm64" in lower or "apple-silicon" in lower:
                   arch = "aarch64"
               elif "x86_64" in lower or "amd64" in lower:
+                  arch = "x86_64"
+              elif artifact_name in X86_64_NAMES:
                   arch = "x86_64"
 
               if platform not in PLATFORMS:

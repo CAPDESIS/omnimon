@@ -232,7 +232,7 @@ sha256sum -c SHA256SUMS.txt
 
 ## Rollback
 
-El verificador prueba la firma Ed25519 y el SHA-256 de cada artefacto, pero no aplica política de versión: `tauri.conf.json` no define `allowDowngrade`, así que el updater aceptaría un binario firmado anterior si el endpoint lo sirve. El rollback es, por tanto, un procedimiento manual documentado, no una propiedad automática de la firma:
+El verificador prueba la firma Ed25519 y el SHA-256 de cada artefacto, pero no aplica política de versión: un binario anterior con firma válida sigue verificando. El updater de Tauri no sirve para volver atrás: aún no está habilitado (ver #196) y, por defecto, solo ofrece versiones mayores que la instalada. El rollback es, por tanto, un procedimiento manual:
 
 1. Antes de publicar una versión nueva, conserva el último binario y `releases.json` **verificados** de la release anterior.
 2. Si una release publicada resulta defectuosa:
@@ -243,10 +243,11 @@ El verificador prueba la firma Ed25519 y el SHA-256 de cada artefacto, pero no a
    omnimon release verify rollback/vN-1/<binario> \
      --sig rollback/vN-1/<binario>.sig.json \
      --pubkey "CLAVE_PUBLICA_BASE64"
-   sha256sum -c rollback/vN-1/SHA256SUMS.txt
+   (cd rollback/vN-1 && sha256sum -c SHA256SUMS.txt)
    ```
 3. Sirve vN-1 (o restaura su endpoint) solo tras la verificación; nunca sustituyas un artefacto sin su `.sig.json` y manifiesto verificados.
-4. Evaluar `allowDowngrade` solo con firma válida queda como decisión separada: hoy no está activado y el código de verificación no distingue downgrade de re-firma legítima (#151).
+4. No borres ni reescribas la release defectuosa: el pipeline rechaza un tag ya publicado. Publica la corrección como versión nueva.
+5. Permitir downgrades desde el updater queda como decisión separada: exigiría un `version_comparator` propio, y el código de verificación no distingue downgrade de re-firma legítima (#151).
 
 ## Controles NIST Implementados
 

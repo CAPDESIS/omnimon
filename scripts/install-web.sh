@@ -109,9 +109,16 @@ verify_artifact() {
             sub(/^\*/, "", rest)
             if (rest == n) print substr(line, 1, sp - 1)
         }' "$sums_file")
-    count=$(printf '%s\n' "$expected" | grep -c .)
+    # grep -c exits 1 on zero matches; without `|| true`, set -e would end the
+    # script here before the message below.
+    count=$(printf '%s\n' "$expected" | grep -c . || true)
     if [[ "$count" -ne 1 ]]; then
         error "Expected exactly one SHA256 entry for ${asset_name} in SHA256SUMS.txt (found ${count}). Refusing to install."
+    fi
+
+    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+        error "Malformed SHA256 entry for ${asset_name} in SHA256SUMS.txt. Refusing to install."
     fi
 
     info "Verifying SHA256 checksum of ${asset_name}..."
@@ -122,7 +129,6 @@ verify_artifact() {
     else
         error "Neither sha256sum nor shasum is available. Refusing to install an unverified artifact."
     fi
-    expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
     actual=$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')
     if [[ "$actual" != "$expected" ]]; then
         error "SHA256 mismatch for ${asset_name} (expected ${expected}, got ${actual}). Aborting install."

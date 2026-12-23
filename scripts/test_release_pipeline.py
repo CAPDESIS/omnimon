@@ -18,6 +18,7 @@ Run: python3 scripts/test_release_pipeline.py -v
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -112,6 +113,12 @@ class WorkflowGraphTests(unittest.TestCase):
         self.assertIn(RELEASE_IF, self.jobs["signing-key-preflight"]["if"])
         steps = self.jobs["signing-key-preflight"]["steps"]
         self.assertTrue(any("--check-key" in str(s.get("run", "")) for s in steps))
+
+    def test_published_tag_is_refused_before_any_build(self) -> None:
+        runs = [str(s.get("run", "")) for s in self.jobs["signing-key-preflight"]["steps"]]
+        self.assertTrue(any("assert-unpublished" in run for run in runs), runs)
+        first = next(s for s in self.jobs["rename-assets"]["steps"] if "run" in s)
+        self.assertIn("assert-draft", first["run"])
 
     def test_release_waits_for_the_test_job(self) -> None:
         self.assertIn("test", self.needs("release"))
@@ -403,6 +410,34 @@ class SigningScriptTests(unittest.TestCase):
         backup = runner_temp / (self.artifact.name + ".sig.json.bak")
         self.assertTrue(backup.is_file(), "superseded signature backup missing")
 
+    def test_resign_backup_survives_without_runner_temp(self) -> None:
+        env = {**self.env, "ED25519_SIGNING_KEY": self.seed, "TMPDIR": str(self.tmp)}
+        env.pop("RUNNER_TEMP", None)
+        first = run_sign([str(self.artifact), "6.8.0"], env, self.tmp)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        previous = Path(str(self.artifact) + ".sig.json").read_text()
+        self.artifact.write_bytes(b"changed release bytes\n")
+        second = run_sign([str(self.artifact), "6.8.0"], env, self.tmp)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        match = re.search(r"backed up to ([^)]+)\)", second.stdout)
+        self.assertIsNotNone(match, second.stdout)
+        self.assertEqual(Path(match.group(1)).read_text(), previous)
+
+    def test_resign_stops_when_the_backup_cannot_be_written(self) -> None:
+        env = {**self.env, "ED25519_SIGNING_KEY": self.seed}
+        first = run_sign([str(self.artifact), "6.8.0"], env, self.tmp)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        sig = Path(str(self.artifact) + ".sig.json")
+        previous = sig.read_text()
+        self.artifact.write_bytes(b"changed release bytes\n")
+        blocked = self.tmp / "not-a-dir"
+        blocked.write_text("file")
+        second = run_sign(
+            [str(self.artifact), "6.8.0"], {**env, "RUNNER_TEMP": str(blocked)}, self.tmp
+        )
+        self.assertNotEqual(second.returncode, 0)
+        self.assertEqual(sig.read_text(), previous)
+
     def test_manifest_is_signed_over_the_verifier_payload(self) -> None:
         sign = run_sign(
             [str(self.artifact), "6.8.0"],
@@ -544,6 +579,161 @@ class AssetCompletenessTests(unittest.TestCase):
         self.assertIn("OmniMon-6.8.0-Windows.msi has no .sig.json", result.stderr)
 
 
+class PublishedReleaseSafetyTests(unittest.TestCase):
+    """Runs release-assets.sh against a fake `gh` that logs every write (#151)."""
+
+    FAKE_GH = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+state = json.load(open(os.environ["FAKE_GH_STATE"]))
+method = "GET"
+for flag in ("-X", "--method"):
+    if flag in args:
+        method = args[args.index(flag) + 1]
+path = next(a for a in args if "repos/" in a)
+if method != "GET":
+    with open(os.environ["FAKE_GH_LOG"], "a") as f:
+        f.write(method + " " + path + "\\n")
+    sys.exit(0)
+tail = path.split("/releases", 1)[1].strip("/")
+body = state if not tail else next(r for r in state if str(r["id"]) == tail)
+sys.exit(subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(body), text=True).returncode)
+"""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="omnimon-gh-"))
+        gh = self.tmp / "gh"
+        gh.write_text(self.FAKE_GH)
+        gh.chmod(0o755)
+        self.log = self.tmp / "writes.log"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def release(self, rid: int, draft: bool, names: list[str] | None = None) -> dict:
+        if names is None:
+            full = AssetCompletenessTests.FULL
+            names = full + [n + ".sig.json" for n in full] + ["SHA256SUMS.txt", "releases.json"]
+        assets = [
+            {"id": rid * 100 + i, "name": n, "created_at": "2026-12-23T00:00:00Z"}
+            for i, n in enumerate(names)
+        ]
+        return {"id": rid, "draft": draft, "tag_name": "v6.8.0", "assets": assets}
+
+    def run_assets(self, state: list[dict], *args: str) -> tuple[subprocess.CompletedProcess, str]:
+        (self.tmp / "state.json").write_text(json.dumps(state))
+        self.log.write_text("")
+        env = {
+            **os.environ,
+            "PATH": f"{self.tmp}{os.pathsep}{os.environ['PATH']}",
+            "REPO": "o/r",
+            "FAKE_GH_STATE": str(self.tmp / "state.json"),
+            "FAKE_GH_LOG": str(self.log),
+        }
+        result = subprocess.run(["bash", str(ASSETS), *args], capture_output=True, text=True, env=env)
+        return result, self.log.read_text()
+
+    def test_complete_draft_is_published(self) -> None:
+        result, writes = self.run_assets([self.release(1, True)], "publish", "v6.8.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(writes, "PATCH repos/o/r/releases/1\n")
+
+    def test_draft_without_a_signature_is_not_published(self) -> None:
+        names = [a["name"] for a in self.release(1, True)["assets"]]
+        names.remove("OmniMon-6.8.0-Linux.deb.sig.json")
+        result, writes = self.run_assets([self.release(1, True, names)], "publish", "v6.8.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(writes, "")
+
+    def test_published_release_is_never_written(self) -> None:
+        payload = self.tmp / "SHA256SUMS.txt"
+        payload.write_text("x")
+        for args in (("publish", "v6.8.0"), ("upload", "v6.8.0", str(payload)), ("assert-draft", "v6.8.0")):
+            with self.subTest(command=args[0]):
+                result, writes = self.run_assets([self.release(1, False)], *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("not a draft", result.stderr)
+                self.assertEqual(writes, "")
+
+    def test_draft_upload_replaces_the_same_name(self) -> None:
+        payload = self.tmp / "SHA256SUMS.txt"
+        payload.write_text("x")
+        result, writes = self.run_assets([self.release(1, True)], "upload", "v6.8.0", str(payload))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line.split()[0] for line in writes.splitlines()], ["DELETE", "POST"])
+
+    def test_assert_unpublished_stops_a_rerun_of_a_published_tag(self) -> None:
+        for state, ok in (([], True), ([self.release(1, True)], True),
+                          ([self.release(1, False)], False),
+                          ([self.release(1, False), self.release(2, True)], False)):
+            with self.subTest(state=[r["draft"] for r in state]):
+                result, _ = self.run_assets(state, "assert-unpublished", "v6.8.0")
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+
+    def test_duplicate_runbook_never_suggests_deleting_by_tag(self) -> None:
+        # `gh release delete <tag>` can resolve to the published release, and
+        # --cleanup-tag also drops the tag.
+        for state in ([self.release(1, False), self.release(2, True)],
+                      [self.release(1, True), self.release(2, True)]):
+            result, writes = self.run_assets(state, "publish", "v6.8.0")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("gh release delete", result.stderr)
+            self.assertNotIn("--cleanup-tag", result.stderr)
+            self.assertIn("id 2 draft=true", result.stderr)
+            self.assertEqual(writes, "")
+
+
+class InstallerChecksumTests(unittest.TestCase):
+    """Runs verify_artifact from install-web.sh on a local checksum file (#152)."""
+
+    NAME = "OmniMon Test.dmg"
+
+    def verify(self, sums: str) -> subprocess.CompletedProcess:
+        text = (ROOT / "scripts" / "install-web.sh").read_text()
+        body = re.search(r"^verify_artifact\(\) \{\n.*?^\}\n", text, re.S | re.M)
+        self.assertIsNotNone(body)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, self.NAME).write_bytes(b"dmg")
+            Path(tmp, "published").write_text(sums)
+            script = (
+                "set -euo pipefail\n"
+                'info() { echo "$1"; }\n'
+                'error() { echo "Error: $1" >&2; exit 1; }\n'
+                "get_asset_url() { echo http://unused; }\n"
+                'curl() { cp "$TMPDIR_INSTALL/published" "$3"; }\n'
+                + body.group(0)
+                + 'verify_artifact "$TMPDIR_INSTALL/$1"\n'
+            )
+            return subprocess.run(
+                ["bash", "-c", script, "bash", self.NAME],
+                capture_output=True, text=True, env={**os.environ, "TMPDIR_INSTALL": tmp},
+            )
+
+    def test_only_the_exact_hash_is_accepted(self) -> None:
+        good = hashlib.sha256(b"dmg").hexdigest()
+        for sums in (f"{good}  {self.NAME}\n", f"{good.upper()} *{self.NAME}\n"):
+            result = self.verify(sums)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Checksum OK", result.stdout)
+
+    def test_bad_entries_are_refused_with_a_message(self) -> None:
+        good = hashlib.sha256(b"dmg").hexdigest()
+        cases = {
+            "mismatch": f"{'0' * 64}  {self.NAME}\n",
+            "empty hash": f"  {self.NAME}\n",
+            "short hash": f"{good[:10]}  {self.NAME}\n",
+            "no entry": f"{good}  other.dmg\n",
+            "empty file": "",
+            "two entries": f"{good}  {self.NAME}\n" * 2,
+        }
+        for label, sums in cases.items():
+            with self.subTest(case=label):
+                result = self.verify(sums)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Checksum OK", result.stdout)
+                self.assertIn("Error:", result.stderr)
+
+
 @unittest.skipIf(yaml is None, "PyYAML is required to extract the manifest generator")
 class ManifestGenerationTests(unittest.TestCase):
     """Executes the inline manifest generator from omnimon-ci.yml (#151).
@@ -590,6 +780,39 @@ class ManifestGenerationTests(unittest.TestCase):
         manifest = json.loads((self.tmp / "releases.json").read_text())
         self.assertEqual(manifest["artifacts"][0]["platform"], "macos")
         self.assertEqual(manifest["artifacts"][0]["arch"], "universal")
+
+    def test_every_published_asset_name_is_classified(self) -> None:
+        # The names rename-assets really publishes carry no arch for Linux and
+        # Windows. Rejecting them would block every release.
+        expected = {
+            "OmniMon-6.8.0-macOS-Universal.dmg": ("macos", "universal"),
+            "OmniMon-6.8.0-macOS-Apple-Silicon.dmg": ("macos", "aarch64"),
+            "OmniMon-6.8.0-Linux.AppImage": ("linux", "x86_64"),
+            "OmniMon-6.8.0-Linux.deb": ("linux", "x86_64"),
+            "OmniMon-6.8.0-Linux.rpm": ("linux", "x86_64"),
+            "OmniMon-6.8.0-Windows.msi": ("windows", "x86_64"),
+        }
+        renamed = set(re.findall(r'NEW_NAME="OmniMon-\$\{TAG#v\}(-[^"]+)"', WORKFLOW.read_text()))
+        self.assertEqual({"OmniMon-6.8.0" + suffix for suffix in renamed}, set(expected))
+        for name in expected:
+            self.write_artifact_with_sig(name)
+        result = self.run_generator()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.tmp / "releases.json").read_text())
+        self.assertEqual(
+            {a["filename"]: (a["platform"], a["arch"]) for a in manifest["artifacts"]}, expected
+        )
+
+    def test_unknown_arch_fails_closed(self) -> None:
+        self.write_artifact_with_sig("OmniMon-6.8.0-Linux-riscv64.deb")
+        result = self.run_generator()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot classify arch", result.stderr)
+
+    def test_semver_prerelease_with_build_metadata_is_accepted(self) -> None:
+        self.write_artifact_with_sig("OmniMon-7.0.0-rc.1+b5-macOS-Universal.dmg")
+        result = self.run_generator(version="7.0.0-rc.1+b5")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unclassifiable_platform_fails_closed(self) -> None:
         self.write_artifact_with_sig("Mystery-6.8.0.bin")
