@@ -447,7 +447,11 @@ fn first_matching_file(dir: &Path, extensions: &[&str]) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
-        let ext = path.extension().and_then(|ext| ext.to_str())?;
+        // Sin extensión o con extensión no UTF-8: saltar la entrada, no
+        // abortar la búsqueda (#311).
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+            continue;
+        };
         if extensions
             .iter()
             .any(|candidate| ext.eq_ignore_ascii_case(candidate))
@@ -461,6 +465,34 @@ fn first_matching_file(dir: &Path, extensions: &[&str]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn first_matching_file_skips_extensionless_entries() {
+        // #311: una entrada sin extensión (o con extensión no UTF-8) en
+        // Contents/Resources no debe abortar la búsqueda del icono.
+        // Se repite con nombres distintos porque el orden de read_dir no
+        // está garantizado: con el `?` original, el round falla en cuanto
+        // una entrada mala se itera antes que el .icns.
+        // El .icns se crea el último y su nombre ordena tras toda la
+        // basura: cualquier orden de iteración razonable (creación,
+        // alfabético o por hash) pone antes una entrada sin extensión.
+        for round in 0..12 {
+            let dir =
+                std::env::temp_dir().join(format!("omnimon-fmf-{round}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for i in 0..60 {
+                let junk = format!("junk-{round}-{i}");
+                std::fs::write(dir.join(junk), b"x").unwrap();
+            }
+            std::fs::write(dir.join("README"), b"x").unwrap();
+            let icns = dir.join("zzz-icon.icns");
+            std::fs::write(&icns, b"x").unwrap();
+            let found = first_matching_file(&dir, &["icns", "png"]);
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(found, Some(icns), "round {round}");
+        }
+    }
 
     #[test]
     fn resolve_icon_cache_hit_after_miss() {
