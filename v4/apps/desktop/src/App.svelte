@@ -85,7 +85,9 @@
     layoutModeStore,
     dashboardLayout,
   } from "./stores/preferences";
-  import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache } from "./lib/ipc";
+  import { ipcValidateApiKey, ipcCheckApiKey, ipcClearAiCache,
+    ipcGetWindowVisible,
+} from "./lib/ipc";
   import { resolveConfirmDialog } from "./lib/confirm";
   import { listen } from "@tauri-apps/api/event";
   import { t, locale, initI18n, resolvedLocale } from "./lib/i18n";
@@ -502,6 +504,19 @@
         }
       }),
     );
+
+    // Reconcile the initial visibility: the listener above only fires on
+    // change, so a window that starts hidden would keep polling until the
+    // first visibility event arrives.
+    void ipcGetWindowVisible()
+      .then((visible) => {
+        if (!visible) {
+          stopPolling();
+        }
+      })
+      .catch(() => {
+        // Keep the current polling state if the query fails.
+      });
 
     registerUnlistener(
       listen("navigate-dashboard", () => {

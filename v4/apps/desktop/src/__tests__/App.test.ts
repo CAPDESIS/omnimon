@@ -4,8 +4,8 @@ import { writable, derived } from "svelte/store";
 import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
-import { ipcAnalyzeContext } from "../lib/ipc";
-import { startPolling } from "../stores/processes";
+import { ipcAnalyzeContext, ipcGetWindowVisible } from "../lib/ipc";
+import { startPolling, stopPolling } from "../stores/processes";
 import { loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 
@@ -17,6 +17,7 @@ vi.mock("../lib/ipc", async (importOriginal) => {
     ipcValidateApiKey: vi.fn(async () => true),
     ipcCheckApiKey: vi.fn(async () => true),
     ipcClearAiCache: vi.fn(async () => undefined),
+    ipcGetWindowVisible: vi.fn(async () => true),
   };
 });
 
@@ -377,6 +378,17 @@ describe("App AI Command Bar", () => {
     await Promise.resolve();
 
     expect(startPolling).not.toHaveBeenCalled();
+  });
+
+  it("stops polling on mount when the window starts hidden", async () => {
+    vi.mocked(stopPolling).mockClear();
+    vi.mocked(ipcGetWindowVisible).mockResolvedValueOnce(false);
+
+    render(App);
+
+    await waitFor(() => {
+      expect(stopPolling).toHaveBeenCalled();
+    });
   });
 
   it("closes active ConfirmDialog when opening settings via closeAllModals", async () => {
