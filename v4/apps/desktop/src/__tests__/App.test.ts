@@ -6,7 +6,7 @@ import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetWindowVisible } from "../lib/ipc";
 import { startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
-import { loadPreferences } from "../stores/preferences";
+import { aiProviderConfig, loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -360,7 +360,7 @@ describe("App AI Command Bar", () => {
     ) as HTMLButtonElement;
     await fireEvent.click(settingsButton);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
 
     for (const id of ["idle-threshold", "ai-cache-ttl"]) {
@@ -387,7 +387,7 @@ describe("App AI Command Bar", () => {
     ) as HTMLButtonElement;
     await fireEvent.click(settingsButton);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
     expect(screen.getByRole("checkbox", { name: "Energy" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Network" })).toBeInTheDocument();
@@ -514,7 +514,8 @@ describe("App AI Command Bar", () => {
 
     render(App);
 
-    expect((await screen.findAllByText(/Metrics unavailable: backend down/)).length).toBeGreaterThan(0);
+    // One message only: the panel replaces the banner, it does not repeat it.
+    expect(await screen.findAllByText(/Metrics unavailable: backend down/)).toHaveLength(1);
     expect(screen.queryByText("No processes to show")).not.toBeInTheDocument();
     processes.set(saved);
     metricsError.set(null);
@@ -529,6 +530,22 @@ describe("App AI Command Bar", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
+  });
+
+  it("drops the missing-key banner when switching to a provider without key (#192)", async () => {
+    const saved = get(aiProviderConfig);
+    vi.mocked(ipcCheckApiKey).mockImplementationOnce(async () => false);
+    render(App);
+    expect(await screen.findByText(/No API key found/)).toBeInTheDocument();
+
+    try {
+      aiProviderConfig.set({ ...saved, provider: "ollama" });
+      await waitFor(() => {
+        expect(screen.queryByText(/No API key found/)).not.toBeInTheDocument();
+      });
+    } finally {
+      aiProviderConfig.set(saved);
+    }
   });
 
   it("opens AI settings without changing the active tab (#192)", async () => {

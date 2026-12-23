@@ -333,20 +333,31 @@
   let autostartLoading = $state(true);
   let autostartError = $state<string | null>(null);
 
-  // Fail-closed startup check (#192): without a stored key the AI surfaces
+  // Fail-closed key check (#192): without a stored key the AI surfaces
   // only fail later with dead-end errors, so say so up front with a CTA.
-  async function refreshApiKeyMissing() {
-    if (!providerRequiresApiKey($aiProviderConfig.provider)) {
+  async function refreshApiKeyMissing(provider: AiProviderKind) {
+    if (!providerRequiresApiKey(provider)) {
       apiKeyMissing = false;
       return;
     }
+    let missing = true;
     try {
-      apiKeyMissing = !(await ipcCheckApiKey($aiProviderConfig.provider));
+      missing = !(await ipcCheckApiKey(provider));
     } catch (err) {
       console.warn("[APP] API key check failed:", err);
-      apiKeyMissing = true;
     }
+    // The provider may have changed while the keyring was being read.
+    if (provider === $aiProviderConfig.provider) apiKeyMissing = missing;
   }
+
+  // Runs once preferences are loaded and again whenever the provider changes:
+  // each provider has its own key, and a local one needs none.
+  let preferencesReady = $state(false);
+  let aiProvider = $derived($aiProviderConfig.provider);
+  $effect(() => {
+    const provider = aiProvider;
+    if (preferencesReady) void refreshApiKeyMissing(provider);
+  });
 
   async function handleSaveSettings() {
     if (settingsSavingLock || settingsSaving) return;
@@ -533,7 +544,7 @@
       console.debug("[APP] Preferences loaded, initializing i18n and polling.");
       initI18n($localePreference);
       if (windowVisible !== false) startPolling($refreshInterval);
-      void refreshApiKeyMissing();
+      preferencesReady = true;
     });
     loadAutostartState();
     const unsubPrefs = initPreferenceSubscriptions();
@@ -826,7 +837,7 @@
     />
 
     {#if apiKeyMissing}
-      <div class="api-key-banner" role="alert">
+      <div class="api-key-banner" role="status">
         <span>{t("settings.apiKeyMissing")}</span>
         <Button variant="secondary" size="sm" onclick={() => { closeAllModals(); showSettings = true; }}>{t("settings.openAiSettings")}</Button>
       </div>
@@ -856,7 +867,7 @@
     />
     
     <div class="main-content-area">
-      {#if $metricsError}
+      {#if $metricsError && !(activeTab === "processes" && $processes.length === 0)}
         <div class="metrics-error-banner" role="alert">
           <span>{t("processes.metricsUnavailable", { error: $metricsError })}</span>
           <Button variant="ghost" onclick={() => void fetchMetrics()}>{t("common.retry")}</Button>
@@ -1584,8 +1595,9 @@
     gap: 12px;
     margin: 0 12px 8px;
     padding: 8px 12px;
+    border: 1px solid var(--danger);
     border-radius: 8px;
-    color: var(--danger);
+    color: var(--text-primary);
     background: color-mix(in srgb, var(--danger) 12%, var(--bg-secondary));
     font-size: calc(var(--base-font-size) * 0.9);
   }

@@ -566,6 +566,7 @@ export function _resetForTest(): void {
   stats.set(null);
   browserTabs.set([]);
   browserTabsError.set(null);
+  metricsError.set(null);
   loading.set(true);
   search.set("");
   selectedPids.set(new Set());
