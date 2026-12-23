@@ -339,21 +339,24 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
 
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
-    // One retry on timeout (#165 H3): closing twice is a no-op, so a
-    // transient timeout gets a second chance before reporting failure.
-    let close_result = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
-    let close_result = match close_result {
+    // One retry on timeout (#165 H3): target ids are never reused, so
+    // closing twice cannot close another tab.
+    let first = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
+    let (close_result, retried) = match first {
         Err(e) if e.is_timeout() => {
             std::thread::sleep(Duration::from_millis(200));
-            runtime.block_on(cdp_close_attempt(client, base_url, tab_id))
+            let second = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
+            (second, true)
         }
-        other => other,
+        other => (other, false),
     };
 
     match close_result {
-        Ok(closed) => Ok(closed),
-        Err(e) if e.is_timeout() => Err("error_cdp_timeout".to_string()),
-        Err(_) => Ok(false),
+        Ok(true) => Ok(true),
+        // The timed-out request may have closed the tab, in which case the
+        // retry gets a 404: the outcome is unknown, not "could not close".
+        _ if retried => Err("error_cdp_timeout".to_string()),
+        Ok(false) | Err(_) => Ok(false),
     }
 }
 
@@ -918,6 +921,29 @@ mod tests {
         let base = start_silent_server();
         let err = cdp_close_tab(&base, "tab-any").expect_err("persistent timeout must error");
         assert_eq!(err, "error_cdp_timeout");
+    }
+
+    #[test]
+    fn cdp_close_tab_does_not_report_false_after_an_unanswered_first_attempt() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("local addr"));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            // First request: read it and never answer.
+            let (mut silent, _) = listener.accept().expect("first attempt");
+            let _ = silent.read(&mut buf);
+            // Retry: the tab is already gone.
+            let (mut retry, _) = listener.accept().expect("retry");
+            let _ = retry.read(&mut buf);
+            let _ = retry.write_all(
+                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        });
+        assert_eq!(
+            cdp_close_tab(&base, "tab-any"),
+            Err("error_cdp_timeout".to_string())
+        );
     }
 
     #[test]

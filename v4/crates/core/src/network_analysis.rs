@@ -421,16 +421,8 @@ impl DnsCache {
             }
         }
 
-        // Schedule background resolution. Acquire the concurrency slot
-        // BEFORE spawning (#165 H6): a saturated limiter must not spawn a
-        // thread per distinct IP only for it to exit immediately.
-        if !try_acquire_dns_slot() {
-            return None;
-        }
-        let ip_owned = *ip;
-        std::thread::spawn(move || {
-            resolve_and_cache_counted(ip_owned);
-        });
+        // Schedule background resolution
+        spawn_dns_lookup(*ip);
 
         None
     }
@@ -485,15 +477,26 @@ fn try_acquire_dns_slot() -> bool {
     }
 }
 
-fn resolve_and_cache(ip: IpAddr) {
+/// Resolves `ip` on a background thread. The concurrency slot is acquired
+/// BEFORE spawning (#165 H6): a saturated limiter must not spawn a thread per
+/// distinct IP only for it to exit immediately. Returns false when no lookup
+/// was started.
+fn spawn_dns_lookup(ip: IpAddr) -> bool {
     if !try_acquire_dns_slot() {
-        return;
+        return false;
     }
-    resolve_and_cache_counted(ip);
+    let spawned = std::thread::Builder::new()
+        .name("dns-resolve".into())
+        .spawn(move || resolve_and_cache(ip));
+    if spawned.is_err() {
+        DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+        return false;
+    }
+    true
 }
 
 /// Runs the lookup assuming a slot is already held; always releases it.
-fn resolve_and_cache_counted(ip: IpAddr) {
+fn resolve_and_cache(ip: IpAddr) {
     let hostname = resolve_hostname_blocking(&ip);
     dns_cache().insert(ip, hostname);
     DNS_ACTIVE_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
@@ -639,11 +642,10 @@ pub fn enqueue_dns_resolution(connections: &[NetworkConnection]) {
                     continue;
                 }
             }
-            let _ = std::thread::Builder::new()
-                .name("dns-resolve".into())
-                .spawn(move || {
-                    resolve_and_cache(ip);
-                });
+            // Saturated: the remaining addresses are retried next tick.
+            if !spawn_dns_lookup(ip) {
+                break;
+            }
         }
     }
 
@@ -2757,13 +2759,18 @@ short line
     }
 
     #[test]
-    fn resolve_and_cache_respects_concurrency_limit() {
+    fn spawn_dns_lookup_respects_concurrency_limit() {
         let _guard = dns_test_guard();
         let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 44));
         clear_dns_cache();
         DNS_ACTIVE_LOOKUPS.store(DNS_MAX_CONCURRENT, Ordering::SeqCst);
 
-        resolve_and_cache(ip);
+        // Refused up front: no thread exists that could populate the cache.
+        assert!(!spawn_dns_lookup(ip));
+        assert_eq!(
+            DNS_ACTIVE_LOOKUPS.load(Ordering::SeqCst),
+            DNS_MAX_CONCURRENT
+        );
 
         let contains = dns_cache()
             .entries
