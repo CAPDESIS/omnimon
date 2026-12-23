@@ -29,7 +29,10 @@ async function loggedInvoke<T>(cmd: string, args?: Record<string, unknown>): Pro
   }
 }
 
-const VALID_BROWSERS = new Set<string>(["Chrome", "Safari", "Brave", "Edge", "Arc", "Firefox"]);
+// Firefox is deliberately absent (#136): it has no CDP/AppleScript tab
+// control, so offering it made every tab command fail. Process detection
+// (detectBrowser) still reports Firefox for connection display.
+const VALID_BROWSERS = new Set<string>(["Chrome", "Safari", "Brave", "Edge", "Arc"]);
 
 /** Error thrown when a Tauri IPC response fails runtime type validation. */
 export class IPCValidationError extends Error {

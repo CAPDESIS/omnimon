@@ -26,6 +26,17 @@ pub fn sanitize_tab_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a tab id came from the Windows native enumerators
+/// (`windows_tabs::list_tabs_native`) rather than from CDP. Native ids
+/// are minted there with the `uia-`, `wt-`, or `win-` prefixes; CDP
+/// target ids never carry them. Replaces the old `id.contains('-')`
+/// heuristic (#136), which classified by an incidental character
+/// instead of the producer. Lives here (not in `windows_tabs`, which is
+/// `#![cfg(windows)]`) so the predicate and its tests run everywhere.
+pub fn is_native_tab_id(id: &str) -> bool {
+    id.starts_with("uia-") || id.starts_with("wt-") || id.starts_with("win-")
+}
+
 /// Validate a tab URL: reject >4096 chars, control chars, disallowed schemes.
 pub fn sanitize_tab_url(url: &str) -> Result<(), String> {
     if url.len() > 4096 {
@@ -132,7 +143,11 @@ impl std::str::FromStr for BrowserKind {
             "Brave" => Ok(BrowserKind::Brave),
             "Edge" => Ok(BrowserKind::Edge),
             "Arc" => Ok(BrowserKind::Arc),
-            "Firefox" => Ok(BrowserKind::Firefox),
+            // Firefox has no CDP and no AppleScript tab enumeration: it
+            // is a known kind (process detection still reports it), but
+            // accepting it here made every tab command silently return
+            // empty/errors (#136). Reject explicitly instead.
+            "Firefox" => Err("error_firefox_not_supported".to_string()),
             _ => Err(format!("error_unknown_browser:{}", s)),
         }
     }
@@ -343,10 +358,9 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
         return Ok(false);
     }
 
-    if tab_id.contains('/') || tab_id.contains('\\') || tab_id.contains('?') || tab_id.contains('#')
-    {
-        return Err("error_invalid_tab_id".to_string());
-    }
+    // Same rules as every other tab path (#136): the ad-hoc character set
+    // here missed "..", control chars, and the length cap.
+    sanitize_tab_id(tab_id).map_err(|_| "error_invalid_tab_id".to_string())?;
 
     validate_cdp_url(base_url)?;
 
@@ -607,24 +621,21 @@ end run
         Ok(out.trim() == "closed")
     }
 
-    /// Generic Chromium focus tab (activate window + switch to tab).
-    fn focus_chromium_tab(&self, browser: BrowserKind, tab: &BrowserTab) -> Result<bool, String> {
-        sanitize_tab_id(&tab.id)?;
-        sanitize_tab_url(&tab.url)?;
-        let app_name = browser
-            .applescript_app_name()
-            .ok_or_else(|| format!("{} does not support AppleScript", browser.display_name()))?;
-        let script = format!(
+    /// AppleScript that focuses a Chromium tab BY ID ONLY (#136). The old
+    /// `(id is targetID) or (URL is targetURL)` fallback could focus a
+    /// different tab that merely shares the URL — a silent wrong-tab
+    /// action. A stale id now reports "not_found" honestly.
+    fn chromium_focus_script(app_name: &str) -> String {
+        format!(
             r#"
 on run argv
     set targetID to item 1 of argv
-    set targetURL to item 2 of argv
     tell application "{app}"
         repeat with w in windows
             set tabIdx to 0
             repeat with t in tabs of w
                 set tabIdx to tabIdx + 1
-                if ((id of t as text) is targetID) or ((URL of t as text) is targetURL) then
+                if (id of t as text) is targetID then
                     set active tab index of w to tabIdx
                     set index of w to 1
                     activate
@@ -637,8 +648,18 @@ on run argv
 end run
 "#,
             app = app_name
-        );
-        let out = Self::run_osascript(&script, &[&tab.id, &tab.url])?;
+        )
+    }
+
+    /// Generic Chromium focus tab (activate window + switch to tab).
+    fn focus_chromium_tab(&self, browser: BrowserKind, tab: &BrowserTab) -> Result<bool, String> {
+        sanitize_tab_id(&tab.id)?;
+        sanitize_tab_url(&tab.url)?;
+        let app_name = browser
+            .applescript_app_name()
+            .ok_or_else(|| format!("{} does not support AppleScript", browser.display_name()))?;
+        let script = Self::chromium_focus_script(app_name);
+        let out = Self::run_osascript(&script, &[&tab.id])?;
         Ok(out.trim() == "focused")
     }
 
@@ -751,8 +772,8 @@ impl TabProvider for NativeTabProvider {
     }
 
     fn close_tab(&self, browser: BrowserKind, tab: &BrowserTab) -> Result<bool, String> {
-        // CDP-based tabs have simple alphanumeric IDs; native tabs start with "uia-", "wt-", "win-"
-        if browser.supports_cdp() && !tab.id.contains('-') {
+        // CDP tabs vs native tabs, by the producer's id prefix (#136).
+        if browser.supports_cdp() && !is_native_tab_id(&tab.id) {
             let port = browser.cdp_port();
             let base = format!("http://localhost:{}", port);
             return cdp_close_tab(&base, &tab.id);
@@ -763,7 +784,7 @@ impl TabProvider for NativeTabProvider {
 
     fn focus_tab(&self, browser: BrowserKind, tab: &BrowserTab) -> Result<bool, String> {
         // Try CDP-based activation first for CDP tabs
-        if browser.supports_cdp() && !tab.id.contains('-') {
+        if browser.supports_cdp() && !is_native_tab_id(&tab.id) {
             let port = browser.cdp_port();
             let base = format!("http://localhost:{}", port);
             if let Ok(true) = cdp_activate_tab(&base, &tab.id) {
@@ -816,10 +837,7 @@ pub fn cdp_activate_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     if tab_id.trim().is_empty() {
         return Ok(false);
     }
-    if tab_id.contains('/') || tab_id.contains('\\') || tab_id.contains('?') || tab_id.contains('#')
-    {
-        return Err("error_invalid_tab_id".to_string());
-    }
+    sanitize_tab_id(tab_id).map_err(|_| "error_invalid_tab_id".to_string())?;
     validate_cdp_url(base_url)?;
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
@@ -1002,6 +1020,22 @@ mod tests {
         assert_eq!(tabs[0].id, "1");
         assert_eq!(tabs[0].title, "Tab One");
         assert_eq!(tabs[0].url, "https://example.com");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chromium_focus_script_matches_by_id_only() {
+        // #136: focus must never fall back to URL matching (wrong-tab risk).
+        let script = NativeTabProvider::chromium_focus_script("Google Chrome");
+        assert!(
+            script.contains("targetID"),
+            "script must take the id: {script}"
+        );
+        assert!(
+            !script.contains("targetURL") && !script.contains("URL of t"),
+            "focus script must not match by URL: {script}"
+        );
+        assert!(script.contains("not_found"));
     }
 
     // --- AppleScript sanitize + shared CDP runtime/client (#306) ---
@@ -1315,10 +1349,27 @@ mod tests {
     }
 
     #[test]
+    fn is_native_tab_id_matches_only_minted_prefixes() {
+        // Prefixes minted by windows_tabs::list_tabs_native.
+        assert!(is_native_tab_id("uia-1-2-3"));
+        assert!(is_native_tab_id("wt-1-2-3"));
+        assert!(is_native_tab_id("win-1-2-3"));
+        // CDP target ids (hex-ish, no dashes) are not native.
+        assert!(!is_native_tab_id("AB12CD34EF56"));
+        assert!(!is_native_tab_id(""));
+        // Lookalikes that merely contain the letters/dash must not match.
+        assert!(!is_native_tab_id("window-1"));
+        assert!(!is_native_tab_id("my-uia-thing"));
+    }
+
+    #[test]
     fn browser_kind_from_str_firefox() {
+        // Firefox is known (process detection) but unsupported for tab
+        // control: FromStr must reject it explicitly (#136), matching
+        // all() which excludes it and the close/focus error paths.
         let firefox = BrowserKind::from_str("Firefox");
-        assert!(firefox.is_ok());
-        assert_eq!(firefox.unwrap(), BrowserKind::Firefox);
+        assert_eq!(firefox, Err("error_firefox_not_supported".to_string()));
+        assert!(!BrowserKind::all().contains(&BrowserKind::Firefox));
 
         let safari = BrowserKind::from_str("Safari");
         assert!(safari.is_ok());
