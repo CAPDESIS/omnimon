@@ -77,7 +77,7 @@ bun run tauri dev
 ```bash
 sudo setcap cap_bpf,cap_perfmon,cap_net_raw+ep target/debug/omnimon-desktop
 ```
-Ten en cuenta que el objeto BPF (`tcp_udp_sendmsg.bpf.o`) aun no se incluye con la app: sin un objeto valido en la ruta configurada (`OMNIMON_EBPF_OBJECT`), la captura eBPF no estara disponible aunque existan las capabilities y se usara el fallback de conexiones.
+Ten en cuenta que el objeto BPF (`tcp_udp_sendmsg.bpf.o`) aun no se incluye con la app: sin un objeto valido `.bpf.o` dentro de `/opt/omnimon` (ruta configurable con `OMNIMON_EBPF_OBJECT`), la captura eBPF no estara disponible aunque existan las capabilities y se usara el fallback de conexiones.
 
 ---
 

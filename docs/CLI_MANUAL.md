@@ -178,7 +178,7 @@ omnimon doctor
 **Checks:**
 - Operating system and architecture
 - CLI version
-- Network capture driver (libpcap/eBPF; WinDivert is not included in Windows builds — capture unsupported there)
+- Network capture driver (libpcap/eBPF; WinDivert is not included in Windows builds, so capture is unsupported there)
 - Native OS keyring accessibility
 
 ### 12. `tui`

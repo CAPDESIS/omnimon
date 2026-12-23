@@ -647,18 +647,36 @@ fn parse_cli_startup_wait_ms(raw: Option<String>) -> u64 {
     }
 }
 
-/// Waits for the watcher to publish its first state, polling every 100ms
-/// until the budget expires (#165 H5). Exits as soon as the cache has been
-/// populated instead of always sleeping the full fixed delay; with no
-/// state published the total wait is still bounded by the budget.
+/// Minimum distance between the first published state and a usable one.
+/// CPU percentages and network rates are deltas, so they need two samples.
+const CLI_STARTUP_MIN_SAMPLE_SPAN_MS: u128 = 500;
+
+/// True once the cache holds a full watcher tick that is far enough from the
+/// first published state. The watcher publishes a bare state as soon as it
+/// starts (no heartbeat, unknown capture backend, zero rates); returning on
+/// that one would make `status` and `network` print zeros.
+fn startup_sample_ready(first_published_ms: u128, state: &watcher::SystemState) -> bool {
+    first_published_ms > 0
+        && state.security_heartbeat.is_some()
+        && state.updated_at_unix_ms >= first_published_ms + CLI_STARTUP_MIN_SAMPLE_SPAN_MS
+}
+
+/// Waits for the watcher to publish a usable sample, polling every 100ms
+/// until the budget expires (#165 H5) instead of always sleeping the full
+/// fixed delay. The total wait is still bounded by the budget.
 fn cli_startup_wait() {
     let budget_ms = parse_cli_startup_wait_ms(std::env::var("OMNIMON_CLI_STARTUP_WAIT_MS").ok());
     if budget_ms == 0 {
         return;
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+    let mut first_published_ms = 0;
     loop {
-        if core::watcher::get_cached_state().updated_at_unix_ms > 0 {
+        let state = watcher::get_cached_state();
+        if first_published_ms == 0 {
+            first_published_ms = state.updated_at_unix_ms;
+        }
+        if startup_sample_ready(first_published_ms, &state) {
             return;
         }
         if std::time::Instant::now() >= deadline {
@@ -976,8 +994,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 let provider = NativeTabProvider;
                 let mut all_tabs = Vec::new();
                 for browser in BrowserKind::all() {
-                    if let Ok(tabs) = provider.list_tabs(*browser) {
-                        all_tabs.extend(tabs);
+                    match provider.list_tabs(*browser) {
+                        Ok(tabs) => all_tabs.extend(tabs),
+                        // A browser that did not answer is not a browser
+                        // without tabs (#165 H3).
+                        Err(e) if e == "error_cdp_timeout" => eprintln!(
+                            "Warning: {} did not answer in time; its tabs are not listed.",
+                            browser.display_name()
+                        ),
+                        Err(_) => {}
                     }
                 }
                 println!("Open Browser Tabs:");
@@ -1977,7 +2002,7 @@ fn linux_ebpf_status_line(object_path: &str, object_exists: bool) -> String {
         )
     } else {
         format!(
-            "⚠️ eBPF object ({object_path}) not found — eBPF capture unavailable (object not bundled with the app; falling back to /proc/net). Loading eBPF also requires CAP_BPF/CAP_PERFMON."
+            "⚠️ eBPF object ({object_path}) not found or not allowed: eBPF capture unavailable (object not bundled with the app; falling back to /proc/net). Loading eBPF also requires CAP_BPF/CAP_PERFMON."
         )
     }
 }
@@ -2216,6 +2241,27 @@ mod tests {
         // becoming a different budget via parse failure (#165 H5).
         assert_eq!(parse_cli_startup_wait_ms(Some("abc".to_string())), 2500);
         assert_eq!(parse_cli_startup_wait_ms(Some("-5".to_string())), 2500);
+    }
+
+    #[test]
+    fn startup_sample_ready_rejects_the_bare_first_state() {
+        let bare = watcher::SystemState {
+            updated_at_unix_ms: 1_000,
+            ..Default::default()
+        };
+        assert!(!startup_sample_ready(0, &watcher::SystemState::default()));
+        assert!(!startup_sample_ready(1_000, &bare));
+
+        let tick = |updated_at_unix_ms| watcher::SystemState {
+            updated_at_unix_ms,
+            security_heartbeat: Some(core::audit::build_security_heartbeat(
+                0, 0, false, 0, 0, true, "test",
+            )),
+            ..Default::default()
+        };
+        // The first tick follows the bare state immediately: no usable deltas.
+        assert!(!startup_sample_ready(1_000, &tick(1_010)));
+        assert!(startup_sample_ready(1_000, &tick(3_000)));
     }
 
     #[test]
