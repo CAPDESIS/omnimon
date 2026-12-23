@@ -3708,6 +3708,7 @@ dependencies = [
  "keyring",
  "mimalloc",
  "mlua",
+ "notify-rust",
  "regex",
  "serde",
  "serde_json",
