@@ -205,8 +205,18 @@ fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_,
 fn plugin_root() -> Result<PathBuf, String> {
     // Centralized resolver (#150): same directory as Tauri's app_data_dir on
     // every OS, instead of a second independent resolution.
-    let root = macmon_core::settings::omnimon_data_dir().join("plugins");
-    fs::create_dir_all(root.join("scripts")).map_err(|err| err.to_string())?;
+    let data_dir = macmon_core::settings::omnimon_data_dir();
+    let root = data_dir.join("plugins");
+    let scripts = root.join("scripts");
+    fs::create_dir_all(&scripts).map_err(|err| err.to_string())?;
+    // Private dirs (#149): tighten the app-owned tree to 0700 even when a
+    // looser directory already existed (e.g. created by the store plugin). A
+    // filesystem without permissions must not take the plugins away.
+    for dir in [&data_dir, &root, &scripts] {
+        if let Err(err) = macmon_core::secure_fs::ensure_private_dir(dir) {
+            tracing::warn!(error = %err, "plugin directory could not be made private");
+        }
+    }
     Ok(root)
 }
 

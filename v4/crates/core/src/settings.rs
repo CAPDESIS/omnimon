@@ -579,3 +579,49 @@ mod data_dir_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod concurrent_write_tests {
+    use super::*;
+
+    /// #149 acceptance: 8 threads x 50 atomic writes to one settings file;
+    /// every concurrent read must observe complete, parseable JSON (never a
+    /// torn file) and the final file must be `0600` on Unix.
+    #[test]
+    fn concurrent_settings_writes_always_parse() {
+        let dir =
+            std::env::temp_dir().join(format!("omnimon-settings-conc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            let p = path.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..50u64 {
+                    let s = Settings {
+                        poll_interval_ms: Some(1000 + t * 1000 + i),
+                        ..Settings::default()
+                    };
+                    write_settings_to(&p, &s).expect("write_settings_to");
+                    let bytes = std::fs::read(&p).expect("read during writes");
+                    let parsed: Settings =
+                        serde_json::from_slice(&bytes).expect("concurrent write left torn JSON");
+                    assert!(parsed.poll_interval_ms.is_some());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
