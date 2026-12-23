@@ -6,7 +6,7 @@ import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetApiKeyStatus, ipcGetWindowVisible } from "../lib/ipc";
 import { startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
-import { aiProviderConfig, loadPreferences } from "../stores/preferences";
+import { aiProviderConfig, initPreferenceSubscriptions, loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -316,6 +316,25 @@ describe("App AI Command Bar", () => {
     }
   });
 
+  it("opens the TradingView license link through the shell plugin on desktop (#164)", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(invoke).mockClear();
+    try {
+      render(HelpCenterModal, { props: { onclose: vi.fn() } });
+      const link = screen.getByRole("link", { name: /TradingView/i });
+      // Sin href en desktop: el webview no debe intentar navegar el anchor.
+      expect(link.getAttribute("href")).toBeNull();
+      await fireEvent.click(link);
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith("plugin:shell|open", {
+          path: "https://www.tradingview.com/",
+        });
+      });
+    } finally {
+      vi.mocked(isTauri).mockReturnValue(false);
+    }
+  });
+
   it("permits only http/https/mailto destinations through the shell plugin", () => {
     const scope = new RegExp(`^${tauriConfig.plugins.shell.open}$`);
     for (const url of [
@@ -445,6 +464,30 @@ describe("App AI Command Bar", () => {
     await fireEvent.click(networkTab);
     await waitFor(() => {
       expect(screen.getAllByText(/unlock Network Map, deep diagnostics/i).length).toBeGreaterThan(0);
+    });
+  });
+
+  it("subscribes to preferences only after they load (#155)", async () => {
+    vi.mocked(initPreferenceSubscriptions).mockClear();
+    let resolvePrefs: (() => void) | undefined;
+    vi.mocked(loadPreferences).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrefs = resolve;
+        }),
+    );
+
+    render(App);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Stores fire immediately on subscribe: subscribing before the load
+    // would debounced-save defaults over the persisted store.
+    expect(initPreferenceSubscriptions).not.toHaveBeenCalled();
+
+    resolvePrefs!();
+    await waitFor(() => {
+      expect(initPreferenceSubscriptions).toHaveBeenCalledTimes(1);
     });
   });
 

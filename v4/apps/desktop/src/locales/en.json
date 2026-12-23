@@ -316,6 +316,8 @@
     "metricsFetchFailedTitle": "Metrics fetch failed",
     "metricsFetchFailedMessage": "Repeated errors ({count}x): {error}",
     "metricsUnavailable": "Metrics unavailable: {error}",
+    "selectionCappedTitle": "Selection limited",
+    "selectionCappedMessage": "{count} of {total} processes selected. Narrow the search to reach the rest.",
     "partialKillTitle": "Some processes could not be killed",
     "killErrorTitle": "Kill failed",
     "killMissingIdentity": "Cannot kill: process start time is unknown, so a recycled PID would be at risk."
@@ -331,7 +333,7 @@
     "placeholder": "Ask AI to act: 'Kill Chrome', 'Close YouTube tabs', 'What uses most RAM?'",
     "emptyState": "Ask me anything about your system:",
     "thinking": "Thinking",
-    "timeoutError": "AI request timed out after 45 seconds. Try a shorter message or check your API key.",
+    "timeoutError": "AI request timed out after 120 seconds. Try a shorter message or check your API key.",
     "userLabel": "You",
     "assistantLabel": "AI",
     "systemLabel": "System",
@@ -933,6 +935,7 @@
     "syncSuccess": "Sync completed ({bytes} bytes uploaded).",
     "saved": "Key saved successfully!",
     "error": "Error: {error}",
+    "keyMissing": "No cloud key saved. Enter your CrabNebula API key and save it first.",
     "consent": "Allow cloud sync (off by default)",
     "fields": "When you sync, OmniMon uploads a telemetry snapshot to CrabNebula: app version, CPU, memory and swap totals, network rates and total process count. For up to 50 processes it also sends the PID, name, memory, CPU %, network rates and whether it is a system process. Process paths and icons are never sent. The data is encrypted with a key derived from your API key. CrabNebula receives that same API key, so it can decrypt the data: encryption does not hide it from CrabNebula.",
     "consentRequired": "Cloud sync now needs your permission. Your key is still saved, but nothing is uploaded until you check this box."
@@ -960,12 +963,15 @@
     "connectionsDetail": "{count} connections"
   },
   "errors": {
+    "unexpectedTitle": "Unexpected error",
+    "unexpectedBody": "Something went wrong. The error was logged; if it keeps happening, restart the app.",
     "aiRulesPayloadTooLarge": "The AI rules payload is too large.",
     "networkRulesPayloadTooLarge": "The network alert rules payload is too large.",
     "invalidNetworkRulesJson": "The network alert rules payload is invalid.",
     "networkSnapshotUnavailable": "No network snapshot is available yet.",
     "killBatchLimit": "The batch kill limit was exceeded.",
     "processNotFound": "The process was not found.",
+    "processMissingStartTime": "Process {pid} has no recorded start time, so it cannot be analyzed.",
     "invalidPid": "Invalid PID.",
     "protectedProcess": "Protected processes cannot be terminated.",
     "killFailed": "The process could not be terminated. It may need administrator permissions.",

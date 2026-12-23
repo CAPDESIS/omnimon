@@ -24,6 +24,18 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 }
 
+/** Hosts the app's own buttons may open. Links in AI markdown do not use this list. */
+const APP_LINK_HOSTS = new Set(["github.com", "www.tradingview.com"]);
+
+/** Opens one of the app's fixed destinations; rejects any other host or scheme. */
+export async function openAppUrl(url: string): Promise<void> {
+  const { protocol, host } = new URL(url);
+  if (protocol !== "https:" || !APP_LINK_HOSTS.has(host)) {
+    throw new Error(`Blocked external host: ${host}`);
+  }
+  await openExternalUrl(url);
+}
+
 /**
  * Click handler (attach in the capture phase on `document`): anchors rendered
  * from AI markdown must never navigate the webview; safe URLs open in the

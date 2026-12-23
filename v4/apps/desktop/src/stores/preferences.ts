@@ -1,5 +1,6 @@
 import { writable, get } from "svelte/store";
 import { t, type LocaleCode } from "../lib/i18n";
+import { logger } from "../lib/logger";
 import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../lib/constants";
 import type { CustomThemeOverrides } from "../lib/theme";
 import type { NetworkAlertRule, ProfilePreset } from "../lib/types";
@@ -503,7 +504,7 @@ async function getStore() {
     const { load } = await import("@tauri-apps/plugin-store");
     storeInstance = await load("preferences.json", { autoSave: false, defaults: {} });
     storeLoadFailureReported = false;
-    console.debug("[PREFERENCES] Loaded Tauri store instance.");
+    logger.debug("[PREFERENCES] Loaded Tauri store instance.");
     return storeInstance;
   } catch (err) {
     console.warn("[PREFERENCES] Failed to load Tauri store instance:", err);
@@ -519,7 +520,7 @@ async function getStore() {
 export async function loadPreferences(): Promise<void> {
   const store = await getStore();
   if (!store) {
-    console.debug("[PREFERENCES] Store unavailable. Using default preferences.");
+    logger.debug("[PREFERENCES] Store unavailable. Using default preferences.");
     return;
   }
 
@@ -787,7 +788,7 @@ function debouncedSave() {
 
 /** Subscribes to all preference stores and auto-saves on changes (debounced). Returns an unsubscribe function. */
 export function initPreferenceSubscriptions(): () => void {
-  console.debug("[PREFERENCES] Initializing preference subscriptions for auto-save.");
+  logger.debug("[PREFERENCES] Initializing preference subscriptions for auto-save.");
   const unsubs = [
     fontSize.subscribe(() => debouncedSave()),
     columns.subscribe(() => debouncedSave()),

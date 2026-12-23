@@ -39,7 +39,7 @@ graph TD
 
 ```mermaid
 sequenceDiagram
-    participant W as Watcher (2s loop)
+    participant W as Watcher (poll-interval loop, default 2s)
     participant C as Core Cache
     participant IPC as Tauri IPC
     participant S as Svelte Stores
@@ -57,7 +57,7 @@ sequenceDiagram
     S->>UI: Reactive re-render
 ```
 
-### Watcher Loop (every 2 seconds)
+### Watcher Loop (every poll interval; default 2s)
 
 The background watcher thread (`core::watcher`) is the heartbeat of OmniMon:
 
@@ -65,7 +65,7 @@ The background watcher thread (`core::watcher`) is the heartbeat of OmniMon:
 2. **Evaluate security observations** — Map network events to MITRE ATT&CK techniques
 3. **Collect system state** — Memory, CPU, swap via `sysinfo` + native FFI
 4. **Aggregate processes** — Group by binary identity (bundle ID, exec name)
-5. **Network analysis** (every 6 seconds) — Full connection snapshot via lsof/proc/netstat
+5. **Network analysis** (every 3 ticks): full connection snapshot via lsof/proc/netstat
 6. **Evaluate AI rules** — Match against dynamic rule set
 7. **Evaluate network alert rules** — Check bandwidth, ports, spikes
 8. **Build security heartbeat** — NIST-compliant status

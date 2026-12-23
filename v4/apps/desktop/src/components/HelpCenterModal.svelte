@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { invoke, isTauri } from "@tauri-apps/api/core";
+  import { isTauri } from "@tauri-apps/api/core";
   import { fade, scale } from "svelte/transition";
   import { fadeConfig, scaleConfig } from "../lib/transitions";
   import { onMount } from "svelte";
   import { t } from "../lib/i18n";
+  import { openAppUrl } from "../lib/externalLinks";
   import { focusFirstFocusable, trapFocus } from "../lib/focusTrap";
   import { APP_VERSION } from "../lib/constants";
   import Button from "./Button.svelte";
@@ -18,11 +19,12 @@
   const isDesktop = isTauri();
   const repositoryUrl = "https://github.com/CAPDESIS/omnimon";
   const reportUrl = `${repositoryUrl}/issues/new?template=bug_report.yml`;
+  const tradingViewUrl = "https://www.tradingview.com/";
 
   async function openExternalLink(url: string) {
     failedLink = null;
     try {
-      await invoke("plugin:shell|open", { path: url });
+      await openAppUrl(url);
     } catch {
       failedLink = url;
     }
@@ -167,7 +169,28 @@
         <p>{t("helpCenter.licensesBody")}</p>
         <div class="license-list">
           <div class="license-item">
-            <a class="license-name" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">{t("helpCenter.licenseTv")}</a>
+            <a
+              class="license-name"
+              href={isDesktop ? undefined : tradingViewUrl}
+              target={isDesktop ? undefined : "_blank"}
+              rel={isDesktop ? undefined : "noopener noreferrer"}
+              role={isDesktop ? "link" : undefined}
+              tabindex={isDesktop ? 0 : undefined}
+              onclick={isDesktop
+                ? (e: MouseEvent) => {
+                    e.preventDefault();
+                    void openExternalLink(tradingViewUrl);
+                  }
+                : undefined}
+              onkeydown={isDesktop
+                ? (e: KeyboardEvent) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void openExternalLink(tradingViewUrl);
+                    }
+                  }
+                : undefined}
+            >{t("helpCenter.licenseTv")}</a>
             <span class="license-desc">{t("helpCenter.licenseTvDesc")}</span>
           </div>
           <div class="license-item">

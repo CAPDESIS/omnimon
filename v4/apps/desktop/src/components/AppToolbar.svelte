@@ -1,9 +1,26 @@
 <script lang="ts">
+  import { isTauri } from "@tauri-apps/api/core";
   import { Settings } from "lucide-svelte";
   import { t, modKey } from "../lib/i18n";
+  import { openAppUrl } from "../lib/externalLinks";
+  import { toast } from "../stores/toasts";
   import AlertPanel from "./AlertPanel.svelte";
   import Button from "./Button.svelte";
   import InfoPopover from "./InfoPopover.svelte";
+
+  const sponsorUrl = "https://github.com/sponsors/chochy2001";
+  const isDesktop = isTauri();
+
+  // In the Tauri webview a target=_blank anchor may open nothing; route
+  // external links through the shell plugin there (#164). Web keeps the
+  // plain anchor. Failures surface as a toast instead of a dead click.
+  async function openSponsorLink() {
+    try {
+      await openAppUrl(sponsorUrl);
+    } catch {
+      toast.error(t("toast.linkOpenFailedTitle"), sponsorUrl);
+    }
+  }
 
   interface Props {
     searchValue: string;
@@ -80,6 +97,7 @@
       <input
         class="search"
         type="text"
+        maxlength={256}
         placeholder={t("toolbar.searchPlaceholder", { mod: modKey() })}
         aria-label={t("toolbar.searchLabel")}
         value={searchValue}
@@ -93,9 +111,10 @@
     <Button
       class="btn-sponsor"
       variant="ghost"
-      href="https://github.com/sponsors/chochy2001"
-      target="_blank"
-      rel="noopener noreferrer"
+      href={isDesktop ? undefined : sponsorUrl}
+      target={isDesktop ? undefined : "_blank"}
+      rel={isDesktop ? undefined : "noopener noreferrer"}
+      onclick={isDesktop ? () => void openSponsorLink() : undefined}
       title={t("settings.sponsorTitle")}
     >
       <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">

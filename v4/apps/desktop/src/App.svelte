@@ -91,6 +91,7 @@
   import { resolveConfirmDialog } from "./lib/confirm";
   import { listen } from "@tauri-apps/api/event";
   import { t, locale, initI18n, resolvedLocale } from "./lib/i18n";
+  import { logger } from "./lib/logger";
   import { focusNetworkRequest, inspectProcessRequest, askAiRequest, closeModalsEpoch } from "./stores/uiActions";
   import type { LocaleCode } from "./lib/i18n";
   import { focusFirstFocusable, trapFocus, rememberActiveElement, restoreFocus } from "./lib/focusTrap";
@@ -506,7 +507,7 @@
   }
 
   onMount(() => {
-    console.debug("[APP] onMount started");
+    logger.debug("[APP] onMount started");
     let disposed = false;
     const unlistenFns: Array<() => void> = [];
     const registerUnlistener = (promise: Promise<() => void>) => {
@@ -525,7 +526,7 @@
 
     document.addEventListener("click", handleMarkdownLinkClick, true);
     platform = detectPlatform();
-    console.debug(`[APP] Platform detected: ${platform}`);
+    logger.debug(`[APP] Platform detected: ${platform}`);
     document.documentElement.setAttribute("data-platform", platform);
 
     // Polling only runs while the window is visible. `null` until the first
@@ -546,27 +547,35 @@
     };
     window.addEventListener("focus", onWindowFocus);
 
-    loadPreferences().then(() => {
-      if (disposed) return;
-      console.debug("[APP] Preferences loaded, initializing i18n and polling.");
-      initI18n($localePreference);
-      if (windowVisible !== false) startPolling($refreshInterval);
-      preferencesReady = true;
-    });
-    loadAutostartState();
-    const unsubPrefs = initPreferenceSubscriptions();
+    // Preference subscriptions must only start AFTER loadPreferences()
+    // resolves (#155): Svelte stores fire immediately on subscribe, so
+    // subscribing earlier debounced-saves the in-memory defaults over
+    // the persisted store before the load lands.
+    let unsubPrefs: (() => void) | undefined;
+    // The locale never writes to the store by itself, so it can follow the
+    // preference from the start and the first paint uses the system language.
     const unsubLocale = localePreference.subscribe((val) => {
       locale.set(val);
     });
-    // Restart polling when refreshInterval changes dynamically
-    let lastInterval = $refreshInterval;
-    const unsubInterval = refreshInterval.subscribe((val) => {
-      if (val !== lastInterval) {
-        lastInterval = val;
-        stopPolling();
-        if (windowVisible !== false) startPolling(val);
-      }
+    let unsubInterval: (() => void) | undefined;
+    loadPreferences().then(() => {
+      if (disposed) return;
+      logger.debug("[APP] Preferences loaded, initializing i18n and polling.");
+      initI18n($localePreference);
+      if (windowVisible !== false) startPolling($refreshInterval);
+      preferencesReady = true;
+      unsubPrefs = initPreferenceSubscriptions();
+      // Restart polling when refreshInterval changes dynamically
+      let lastInterval = $refreshInterval;
+      unsubInterval = refreshInterval.subscribe((val) => {
+        if (val !== lastInterval) {
+          lastInterval = val;
+          stopPolling();
+          if (windowVisible !== false) startPolling(val);
+        }
+      });
     });
+    loadAutostartState();
 
     registerUnlistener(initSecurityAlertListener());
     registerUnlistener(
@@ -610,9 +619,9 @@
 
     // AI Chat loads on-click (no observer needed since host is inside {#if collapsed})
 
-    console.debug("[APP] onMount finished");
+    logger.debug("[APP] onMount finished");
     return () => {
-      console.debug("[APP] onMount cleanup (disposed)");
+      logger.debug("[APP] onMount cleanup (disposed)");
       disposed = true;
       document.removeEventListener("click", handleMarkdownLinkClick, true);
       window.removeEventListener("focus", onWindowFocus);
@@ -622,9 +631,9 @@
       window.removeEventListener("mouseup", onDividerMouseup);
       window.removeEventListener("mousemove", onAiChatDividerMousemove);
       window.removeEventListener("mouseup", onAiChatDividerMouseup);
-      unsubPrefs();
+      unsubPrefs?.();
       unsubLocale();
-      unsubInterval();
+      unsubInterval?.();
       for (const unlisten of unlistenFns) {
         unlisten();
       }

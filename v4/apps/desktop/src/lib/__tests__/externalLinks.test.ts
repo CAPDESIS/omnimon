@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke, isTauri: mockIsTaur
 
 import { get } from "svelte/store";
 
-import { handleMarkdownLinkClick } from "../externalLinks";
+import { handleMarkdownLinkClick, openAppUrl } from "../externalLinks";
 import { t } from "../i18n";
 import { renderMarkdown } from "../markdown";
 import { toasts, _resetToasts } from "../../stores/toasts";
@@ -80,4 +80,23 @@ describe("markdown link interception", () => {
     click(a);
     expect(mockInvoke).not.toHaveBeenCalled();
   });
+});
+
+describe("openAppUrl", () => {
+  it("opens the listed hosts", async () => {
+    mockIsTauri.mockReturnValue(true);
+    mockInvoke.mockReset().mockResolvedValue(undefined);
+    await openAppUrl("https://github.com/CAPDESIS/omnimon");
+    expect(mockInvoke).toHaveBeenCalledWith("plugin:shell|open", { path: "https://github.com/CAPDESIS/omnimon" });
+  });
+
+  it.each(["https://github.com.evil.test/", "http://github.com/", "https://example.com/"])(
+    "rejects %s",
+    async (url) => {
+      mockIsTauri.mockReturnValue(true);
+      mockInvoke.mockReset();
+      await expect(openAppUrl(url)).rejects.toThrow("Blocked external host");
+      expect(mockInvoke).not.toHaveBeenCalled();
+    },
+  );
 });

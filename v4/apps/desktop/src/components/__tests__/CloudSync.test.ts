@@ -155,7 +155,7 @@ describe("CloudSync", () => {
     await screen.findByLabelText("API Key:");
     await fireEvent.click(screen.getByText("Sync now"));
 
-    expect(await screen.findByText("Error: no cloud key configured")).toBeInTheDocument();
+    expect(await screen.findByText("Error: No cloud key saved. Enter your CrabNebula API key and save it first.")).toBeInTheDocument();
   });
 
   it("maneja estado offline", async () => {
