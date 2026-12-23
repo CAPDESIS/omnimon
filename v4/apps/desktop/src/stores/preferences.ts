@@ -224,6 +224,11 @@ export const DEFAULT_REFRESH_INTERVAL_MS = DEFAULT_POLL_INTERVAL_MS;
  */
 export const refreshInterval = pollIntervalMs;
 
+/** Bounds applied on load; Settings enforces the same ones on input, so
+ * nothing the user could type is dropped at the next start (#160). */
+export const MAX_DISPLAY_NAME_LENGTH = 64;
+export const MAX_FAVORITE_PROCESSES = 200;
+export const MAX_FAVORITE_NAME_LENGTH = 128;
 export const favoriteProcesses = writable<string[]>([]);
 export const notificationLevel = writable<"off" | "critical" | "all">("all");
 
@@ -668,7 +673,7 @@ export async function loadPreferences(): Promise<void> {
 
     const savedDisplayName = await store.get("displayName");
     if (typeof savedDisplayName === "string") {
-      displayName.set(savedDisplayName.trim() === "User" ? "" : savedDisplayName.slice(0, 64));
+      displayName.set(savedDisplayName.trim() === "User" ? "" : savedDisplayName.slice(0, MAX_DISPLAY_NAME_LENGTH));
     }
 
     const savedProfilePreset = await store.get("profilePreset");
@@ -680,14 +685,13 @@ export async function loadPreferences(): Promise<void> {
     const savedLayoutMode = await store.get("layoutMode");
     if (savedLayoutMode === "tabs" || savedLayoutMode === "split") layoutModeStore.set(savedLayoutMode);
 
-
     const savedFavoriteProcesses = await store.get("favoriteProcesses");
     if (Array.isArray(savedFavoriteProcesses)) {
       favoriteProcesses.set(
         savedFavoriteProcesses
           .filter(s => typeof s === "string")
-          .slice(0, 200)
-          .map(s => (s as string).slice(0, 128)),
+          .slice(0, MAX_FAVORITE_PROCESSES)
+          .map(s => (s as string).slice(0, MAX_FAVORITE_NAME_LENGTH)),
       );
     }
 

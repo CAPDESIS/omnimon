@@ -683,6 +683,9 @@ describe("other IPC helpers", () => {
       notify_ai: false,
     };
     await expect(ipcSetNetworkAlertRules([oversized])).rejects.toThrow(IPCValidationError);
+    // 70K characters, 140KB once encoded as UTF-8.
+    const multibyte = { ...oversized, name: "\u00e9".repeat(70 * 1024) };
+    await expect(ipcSetNetworkAlertRules([multibyte])).rejects.toThrow(IPCValidationError);
     expect(mockInvoke).not.toHaveBeenCalledWith("set_network_alert_rules", expect.anything());
   });
 

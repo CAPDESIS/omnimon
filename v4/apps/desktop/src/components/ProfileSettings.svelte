@@ -10,6 +10,9 @@
     notificationLevel,
     aiPrivacyMode,
     aiDailyLimit,
+    MAX_DISPLAY_NAME_LENGTH,
+    MAX_FAVORITE_NAME_LENGTH,
+    MAX_FAVORITE_PROCESSES,
   } from "../stores/preferences";
   import { t } from "../lib/i18n";
   import { confirmAction } from "../lib/confirm";
@@ -79,6 +82,7 @@
 
   function addFavorite() {
     const trimmed = newFavorite.trim();
+    if ($favoriteProcesses.length >= MAX_FAVORITE_PROCESSES) return;
     if (trimmed && !$favoriteProcesses.includes(trimmed)) {
       $favoriteProcesses = [...$favoriteProcesses, trimmed];
       newFavorite = "";
@@ -146,6 +150,7 @@
       <input
         id="displayName"
         type="text"
+        maxlength={MAX_DISPLAY_NAME_LENGTH}
         bind:value={$displayName}
         placeholder={t("profileSettings.defaultDisplayName")}
       />
@@ -188,11 +193,12 @@
       <input
         id="favoriteSearch"
         type="text"
+        maxlength={MAX_FAVORITE_NAME_LENGTH}
         bind:value={newFavorite}
         placeholder={t("profileSettings.searchFavorite")}
         onkeydown={(e: KeyboardEvent) => e.key === 'Enter' && addFavorite()}
       />
-      <Button onclick={addFavorite} aria-label={t("profileSettings.addFavorite")}>{t("profileSettings.addFavorite")}</Button>
+      <Button onclick={addFavorite} disabled={$favoriteProcesses.length >= MAX_FAVORITE_PROCESSES} aria-label={t("profileSettings.addFavorite")}>{t("profileSettings.addFavorite")}</Button>
     </div>
     {#if $favoriteProcesses.length > 0}
       <ul class="favorite-list">
