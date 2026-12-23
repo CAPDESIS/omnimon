@@ -1,4 +1,6 @@
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/svelte";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import AiCommandBar from "../AiCommandBar.svelte";
 import { writable, get } from "svelte/store";
 import { columns, columnOrder } from "../../stores/preferences";
@@ -288,6 +290,19 @@ describe("AiCommandBar", () => {
   it("has aria-label for accessibility", () => {
     render(AiCommandBar);
     expect(screen.getByRole("region", { name: "AI Configuration" })).toBeInTheDocument();
+  });
+
+  it("defines a visible :focus-visible indicator for .command-input (#344)", () => {
+    // happy-dom does not cascade component <style> into getComputedStyle,
+    // so the indicator is asserted on the shipped stylesheet: removing
+    // the :focus-visible rule fails this test (anti-mutation, per issue).
+    const source = readFileSync(
+      path.resolve(__dirname, "..", "AiCommandBar.svelte"),
+      "utf8",
+    );
+    const focusRule = source.match(/\.command-input:focus-visible\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(focusRule).toContain("outline");
+    expect(focusRule).not.toContain("outline: none");
   });
 
   it("fills the input when clicking a preset", async () => {

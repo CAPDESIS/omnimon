@@ -12,6 +12,7 @@
   import Button from "./Button.svelte";
   import EmptyState from "./EmptyState.svelte";
   import { Loader2, Puzzle } from "lucide-svelte";
+  import { focusFirstFocusable, rememberActiveElement, restoreFocus, trapFocus } from "../lib/focusTrap";
 
   interface Props {
     onclose: () => void;
@@ -170,6 +171,27 @@ end`;
       window.clearInterval(interval);
     };
   });
+
+  // Focus management (#344): move focus into the dialog on open, trap Tab,
+  // close on Escape, and restore focus to the trigger on close.
+  let dialogEl = $state<HTMLDivElement | undefined>();
+
+  onMount(() => {
+    const previouslyFocused = rememberActiveElement();
+    focusFirstFocusable(dialogEl);
+    return () => restoreFocus(previouslyFocused);
+  });
+
+  function handleBackdropKeydown(event: KeyboardEvent) {
+    if (event.key === "Tab") {
+      trapFocus(event, dialogEl);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onclose();
+    }
+  }
 </script>
 
 <div
@@ -178,8 +200,9 @@ end`;
   onclick={(event: MouseEvent) => {
     if (event.target === event.currentTarget) onclose();
   }}
+  onkeydown={handleBackdropKeydown}
 >
-  <div class="plugins-dialog" role="dialog" aria-modal="true" aria-labelledby="plugins-title">
+  <div class="plugins-dialog" role="dialog" aria-modal="true" aria-labelledby="plugins-title" bind:this={dialogEl} tabindex="-1">
     <header class="plugins-header">
       <div>
         <p class="plugins-eyebrow">{t("plugins.eyebrow")}</p>

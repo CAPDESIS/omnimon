@@ -79,4 +79,19 @@ describe("NetworkAlertConfig", () => {
     await fireEvent.click(screen.getByText("Eliminar"));
     expect(get(mockNetworkAlertRules)).toHaveLength(0);
   });
+
+  it("Escape closes the modal from a form input and restores focus to the trigger (#344)", async () => {
+    const { default: NetworkAlertConfig } = await import("../NetworkAlertConfig.svelte");
+    render(NetworkAlertConfig);
+
+    const trigger = screen.getByText("Agregar regla");
+    (trigger as HTMLElement).focus();
+    await fireEvent.click(trigger);
+
+    const input = screen.getByPlaceholderText("Mi alerta de red");
+    await fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(screen.queryByPlaceholderText("Mi alerta de red")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+  });
 });

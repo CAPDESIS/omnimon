@@ -141,4 +141,21 @@ describe("ModalShell single-close behavior", () => {
       window.removeEventListener("keydown", windowKeydown);
     }
   });
+
+  it("moves focus into the modal on mount and restores it to the trigger on unmount (#344)", () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Abrir modal";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    try {
+      const { unmount } = render(ModalShell, {
+        props: { titleId: "m-title", children: modalWithButtonsSnippet() },
+      });
+      expect(document.activeElement).toBe(screen.getByTestId("first"));
+      unmount();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
 });

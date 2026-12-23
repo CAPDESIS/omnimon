@@ -59,6 +59,16 @@
     }
   }
 
+  function ariaSortFor(col: string): "ascending" | "descending" | "none" {
+    if (sortColumn !== col) return "none";
+    return sortDirection === 1 ? "ascending" : "descending";
+  }
+
+  function toggleRowExpand(conn: (typeof sortedConnections)[number]) {
+    const key = connectionKey(conn);
+    expandedRow = expandedRow === key ? null : key;
+  }
+
   const sortedConnections = $derived.by(() => {
     const connections = getFilteredConnections();
     return [...connections].sort((a, b) => {
@@ -111,22 +121,27 @@
   <table class="connections-table">
     <thead>
       <tr>
-        <th onclick={() => toggleSort("process_name")}>{t("networkConnections.columns.process")}</th>
-        <th onclick={() => toggleSort("protocol")}>{t("networkConnections.columns.protocol")}</th>
-        <th onclick={() => toggleSort("local_address")}>{t("networkConnections.columns.local")}</th>
-        <th onclick={() => toggleSort("remote_address")}>{t("networkConnections.columns.remote")}</th>
-        <th onclick={() => toggleSort("remote_hostname")}>{t("networkConnections.columns.hostname")}</th>
-        <th onclick={() => toggleSort("bytes_per_sec_up")}>{t("networkConnections.columns.uploadSpeed")}</th>
-        <th onclick={() => toggleSort("bytes_per_sec_down")}>{t("networkConnections.columns.downloadSpeed")}</th>
-        <th onclick={() => toggleSort("state")}>{t("networkConnections.columns.state")}</th>
+        <th scope="col" aria-sort={ariaSortFor("process_name")}><button type="button" class="sort-button" onclick={() => toggleSort("process_name")}>{t("networkConnections.columns.process")}</button></th>
+        <th scope="col" aria-sort={ariaSortFor("protocol")}><button type="button" class="sort-button" onclick={() => toggleSort("protocol")}>{t("networkConnections.columns.protocol")}</button></th>
+        <th scope="col" aria-sort={ariaSortFor("local_address")}><button type="button" class="sort-button" onclick={() => toggleSort("local_address")}>{t("networkConnections.columns.local")}</button></th>
+        <th scope="col" aria-sort={ariaSortFor("remote_address")}><button type="button" class="sort-button" onclick={() => toggleSort("remote_address")}>{t("networkConnections.columns.remote")}</button></th>
+        <th scope="col" aria-sort={ariaSortFor("remote_hostname")}><button type="button" class="sort-button" onclick={() => toggleSort("remote_hostname")}>{t("networkConnections.columns.hostname")}</button></th>
+        <th scope="col" aria-sort={ariaSortFor("bytes_per_sec_up")}><button type="button" class="sort-button" onclick={() => toggleSort("bytes_per_sec_up")}>{t("networkConnections.columns.uploadSpeed")}</button></th>
+        <th scope="col" aria-sort={ariaSortFor("bytes_per_sec_down")}><button type="button" class="sort-button" onclick={() => toggleSort("bytes_per_sec_down")}>{t("networkConnections.columns.downloadSpeed")}</button></th>
+        <th scope="col" aria-sort={ariaSortFor("state")}><button type="button" class="sort-button" onclick={() => toggleSort("state")}>{t("networkConnections.columns.state")}</button></th>
       </tr>
     </thead>
     <tbody>
       {#each sortedConnections as conn}
         <tr
-          onclick={() => {
-            const key = connectionKey(conn);
-            expandedRow = expandedRow === key ? null : key;
+          tabindex="0"
+          aria-expanded={expandedRow === connectionKey(conn)}
+          onclick={() => toggleRowExpand(conn)}
+          onkeydown={(event: KeyboardEvent) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              toggleRowExpand(conn);
+            }
           }}
         >
           <td>{conn.process_name || t("networkConnections.unknownProcess")} ({conn.process_id})</td>
@@ -181,6 +196,16 @@
     cursor: pointer;
     padding: 0.5rem;
     background: var(--bg-header, #e0e0e0);
+  }
+
+  .connections-table th .sort-button {
+    background: none;
+    border: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    padding: 0;
+    text-align: inherit;
   }
 
   .connections-table td {
