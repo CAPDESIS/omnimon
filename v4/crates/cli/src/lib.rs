@@ -1917,6 +1917,20 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
     Ok(())
 }
 
+/// Doctor line for the Windows network-capture probe (#200).
+///
+/// Windows builds of desktop/CLI/TUI compile `macmon_core` **without** the
+/// `network-capture` feature (see the `cfg(not(target_os = "windows"))`
+/// dependency tables), and no WinDivert DLL/driver is bundled, so packet
+/// capture is unsupported there regardless of any stray local install.
+fn windows_capture_status_line(windivert_present: bool) -> String {
+    if windivert_present {
+        "⚠️ WinDivert present, but packet capture is not supported in Windows builds (network-capture disabled; WinDivert not bundled).".to_string()
+    } else {
+        "⚠️ Packet capture not supported in Windows builds (network-capture disabled; WinDivert not bundled).".to_string()
+    }
+}
+
 fn run_doctor_with<F>(keyring_probe: F) -> Result<(), i32>
 where
     F: FnOnce() -> Result<(), String>,
@@ -1952,13 +1966,7 @@ where
         "windows" => {
             let windivert_present = std::path::Path::new("WinDivert.dll").exists()
                 || std::path::Path::new("C:\\Windows\\System32\\drivers\\WinDivert64.sys").exists();
-            if windivert_present {
-                println!("✅ WinDivert driver/DLL detected.");
-            } else {
-                println!(
-                    "⚠️ WinDivert driver/DLL not found in current directory or System32\\drivers."
-                );
-            }
+            println!("{}", windows_capture_status_line(windivert_present));
         }
         "linux" => {
             let btf_exists = std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
@@ -2290,6 +2298,18 @@ mod tests {
         hermetic_keychain();
         let cli = Cli::parse_from(["omnimon", "doctor"]);
         assert!(run_cli(cli).is_ok());
+    }
+
+    #[test]
+    fn windows_doctor_never_claims_capture_supported() {
+        // #200: Windows builds compile core without `network-capture`, so
+        // capture stays Unsupported even when a stray WinDivert install
+        // exists. The doctor line must say so in both cases.
+        for present in [true, false] {
+            let line = windows_capture_status_line(present);
+            assert!(line.contains("not supported"), "{line}");
+            assert!(!line.contains("✅"), "{line}");
+        }
     }
 
     #[test]
