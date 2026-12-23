@@ -1990,6 +1990,86 @@ where
     Ok((full_text, tool_call))
 }
 
+/// Decoder UTF-8 incremental para streams SSE (#305): los chunks TCP
+/// pueden partir un carácter multibyte entre dos lecturas; decodificar
+/// chunk a chunk con pérdida lo convertía en U+FFFD. Aquí solo se emite
+/// el prefijo UTF-8 completo y la cola incompleta se conserva para el
+/// siguiente chunk. Byte realmente inválido (error_len presente) ⇒
+/// lossy inmediato, sin quedarse atascado.
+struct Utf8ChunkDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8ChunkDecoder {
+    fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> String {
+        self.pending.extend_from_slice(chunk);
+        match std::str::from_utf8(&self.pending) {
+            Ok(valid) => {
+                let out = valid.to_string();
+                self.pending.clear();
+                out
+            }
+            Err(err) if err.error_len().is_some() => {
+                let out = String::from_utf8_lossy(&self.pending).into_owned();
+                self.pending.clear();
+                out
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                let out = String::from_utf8_lossy(&self.pending[..valid_up_to]).into_owned();
+                self.pending.drain(..valid_up_to);
+                out
+            }
+        }
+    }
+
+    /// Cola al cerrar el stream: lo que quede sale con pérdida (un
+    /// carácter truncado al EOF solo puede ser U+FFFD).
+    fn finish(&mut self) -> String {
+        let out = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        out
+    }
+}
+
+/// Drena líneas completas (`\n`) de `buffer` hacia `on_line`; si el
+/// handler devuelve true se para (señal `[DONE]`). Con `flush` la última
+/// línea sin terminar también se entrega al EOF en vez de descartarla
+/// (#305). Devuelve true si el handler pidió parar.
+fn drain_sse_lines(
+    buffer: &mut String,
+    flush: bool,
+    on_line: &mut dyn FnMut(&str) -> bool,
+) -> bool {
+    loop {
+        match buffer.find('\n') {
+            Some(pos) => {
+                let line = buffer[..pos].trim_end().to_string();
+                buffer.drain(..=pos);
+                if !line.is_empty() && on_line(&line) {
+                    return true;
+                }
+            }
+            None => {
+                if flush && !buffer.is_empty() {
+                    let line = buffer.trim_end().to_string();
+                    buffer.clear();
+                    if !line.is_empty() && on_line(&line) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+    }
+}
+
 /// Reads an OpenAI-compatible SSE stream and emits tokens via the callback.
 /// Returns the full assembled text.
 async fn read_sse_stream_openai<F>(
@@ -2001,39 +2081,41 @@ where
 {
     let mut full_text = String::new();
     let mut buffer = String::new();
+    let mut decoder = Utf8ChunkDecoder::new();
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim_end().to_string();
-            buffer = buffer[pos + 1..].to_string();
-
-            if line.is_empty() {
-                continue;
+    let mut handle_line = |line: &str| -> bool {
+        if let Some(data) = line.strip_prefix("data: ") {
+            if data == "[DONE]" {
+                return true;
             }
-
-            if let Some(data) = line.strip_prefix("data: ") {
-                if data == "[DONE]" {
-                    return Ok(full_text);
-                }
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
-                    if let Some(content) = parsed
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|c| c.get("delta"))
-                        .and_then(|d| d.get("content"))
-                        .and_then(|c| c.as_str())
-                    {
-                        full_text.push_str(content);
-                        on_token(content);
-                    }
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                if let Some(content) = parsed
+                    .get("choices")
+                    .and_then(|c| c.get(0))
+                    .and_then(|c| c.get("delta"))
+                    .and_then(|d| d.get("content"))
+                    .and_then(|c| c.as_str())
+                {
+                    full_text.push_str(content);
+                    on_token(content);
                 }
             }
         }
+        false
+    };
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        buffer.push_str(&decoder.push(&chunk));
+        if drain_sse_lines(&mut buffer, false, &mut handle_line) {
+            return Ok(full_text);
+        }
     }
+    // EOF: entregar la cola decodificada y la última línea sin '\n'
+    // en vez de descartar el frame final (#305).
+    buffer.push_str(&decoder.finish());
+    drain_sse_lines(&mut buffer, true, &mut handle_line);
     Ok(full_text)
 }
 
@@ -2048,37 +2130,35 @@ where
 {
     let mut full_text = String::new();
     let mut buffer = String::new();
+    let mut decoder = Utf8ChunkDecoder::new();
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim_end().to_string();
-            buffer = buffer[pos + 1..].to_string();
-
-            if line.is_empty() {
-                continue;
-            }
-
-            if let Some(data) = line.strip_prefix("data: ") {
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
-                    let event_type = parsed.get("type").and_then(|t| t.as_str());
-                    if event_type == Some("content_block_delta") {
-                        if let Some(text) = parsed
-                            .get("delta")
-                            .and_then(|d| d.get("text"))
-                            .and_then(|t| t.as_str())
-                        {
-                            full_text.push_str(text);
-                            on_token(text);
-                        }
+    let mut handle_line = |line: &str| -> bool {
+        if let Some(data) = line.strip_prefix("data: ") {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                let event_type = parsed.get("type").and_then(|t| t.as_str());
+                if event_type == Some("content_block_delta") {
+                    if let Some(text) = parsed
+                        .get("delta")
+                        .and_then(|d| d.get("text"))
+                        .and_then(|t| t.as_str())
+                    {
+                        full_text.push_str(text);
+                        on_token(text);
                     }
                 }
             }
         }
+        false
+    };
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        buffer.push_str(&decoder.push(&chunk));
+        drain_sse_lines(&mut buffer, false, &mut handle_line);
     }
+    buffer.push_str(&decoder.finish());
+    drain_sse_lines(&mut buffer, true, &mut handle_line);
     Ok(full_text)
 }
 
@@ -2510,6 +2590,71 @@ mod tests {
         assert_eq!(truncate_bytes(&exact, 500), exact);
         let over = "a".repeat(501);
         assert_eq!(truncate_bytes(&over, 500).len(), 500);
+    }
+
+    // --- Utf8ChunkDecoder + drain_sse_lines (#305) ---
+
+    #[test]
+    fn utf8_decoder_reassembles_multibyte_split_across_chunks() {
+        let mut decoder = Utf8ChunkDecoder::new();
+        // 'á' (C3 A1) y '🦀' (F0 9F A6 80) partidos entre chunks.
+        assert_eq!(decoder.push(b"hola \xc3"), "hola ");
+        assert_eq!(decoder.push(b"\xa1 \xf0\x9f"), "á ");
+        assert_eq!(decoder.push(b"\xa6\x80 fin"), "🦀 fin");
+        assert_eq!(decoder.finish(), "");
+    }
+
+    #[test]
+    fn utf8_decoder_lossy_on_invalid_bytes_without_sticking() {
+        let mut decoder = Utf8ChunkDecoder::new();
+        let out = decoder.push(b"a\xffb");
+        assert!(out.contains('\u{FFFD}'), "salida: {out:?}");
+        // No queda nada retenido: el siguiente chunk sale limpio.
+        assert_eq!(decoder.push(b"ok"), "ok");
+    }
+
+    #[test]
+    fn utf8_decoder_finish_flushes_truncated_tail() {
+        let mut decoder = Utf8ChunkDecoder::new();
+        assert_eq!(decoder.push(b"\xc3"), "");
+        assert_eq!(decoder.finish(), "\u{FFFD}");
+    }
+
+    #[test]
+    fn drain_sse_lines_flush_delivers_unterminated_last_line() {
+        let mut buffer = "data: one\ndata: two".to_string();
+        let mut seen: Vec<String> = Vec::new();
+        let stopped = drain_sse_lines(&mut buffer, true, &mut |line| {
+            seen.push(line.to_string());
+            false
+        });
+        assert!(!stopped);
+        assert_eq!(seen, ["data: one", "data: two"]);
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn drain_sse_lines_without_flush_keeps_partial_line() {
+        let mut buffer = "data: one\ndata: tw".to_string();
+        let mut seen: Vec<String> = Vec::new();
+        drain_sse_lines(&mut buffer, false, &mut |line| {
+            seen.push(line.to_string());
+            false
+        });
+        assert_eq!(seen, ["data: one"]);
+        assert_eq!(buffer, "data: tw");
+    }
+
+    #[test]
+    fn drain_sse_lines_stops_when_handler_asks() {
+        let mut buffer = "data: [DONE]\ndata: never".to_string();
+        let mut seen: Vec<String> = Vec::new();
+        let stopped = drain_sse_lines(&mut buffer, true, &mut |line| {
+            seen.push(line.to_string());
+            line.ends_with("[DONE]")
+        });
+        assert!(stopped);
+        assert_eq!(seen, ["data: [DONE]"]);
     }
 
     // --- Env URL override validation (#341) ---
