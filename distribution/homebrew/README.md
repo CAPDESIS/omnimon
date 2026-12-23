@@ -6,7 +6,6 @@ Guide for distributing OmniMon to macOS users (Apple Silicon and x86_64) via **H
 
 The Homebrew tap repo is [`chochy2001/homebrew-omnimon`](https://github.com/chochy2001/homebrew-omnimon). It contains:
 
-- `Formula/omnimon.rb` — CLI formula (legacy v3 bash CLI)
 - `Casks/omnimon.rb` — Desktop app Cask (v4 Tauri app)
 
 ## Releasing a New Version
@@ -24,7 +23,6 @@ When publishing a new release:
 ```bash
 brew tap chochy2001/omnimon
 brew install --cask omnimon   # Desktop app
-brew install omnimon           # CLI
 ```
 
 Homebrew auto-updates Casks on `brew upgrade`.
