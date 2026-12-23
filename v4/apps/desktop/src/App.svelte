@@ -389,6 +389,26 @@
     restoreFocus(settingsReturnFocusEl);
   }
 
+  // ColumnKey -> table.* locale key for accessible names in the
+  // settings column list (#366; same map as the visible labels).
+  const columnLabelKey: Record<string, string> = {
+    name: "table.name",
+    detail: "table.detail",
+    group: "table.group",
+    ram: "table.ram",
+    cpu: "table.cpu",
+    energy: "table.energy",
+    network: "table.network",
+    uptime: "table.time",
+    pid: "table.pid",
+    state: "table.st",
+  };
+
+  function columnLabel(key: string): string {
+    const localeKey = columnLabelKey[key];
+    return localeKey ? t(localeKey) : key;
+  }
+
   function handleSettingsKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
       closeSettings();
@@ -951,6 +971,7 @@
             <div class="col-order-row">
               <input
                 type="checkbox"
+                aria-label={columnLabel(key)}
                 checked={$columns[key]}
                 onchange={() => columns.update((c) => ({ ...c, [key]: !c[key as keyof typeof c] }))}
               />

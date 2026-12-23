@@ -286,7 +286,7 @@
     <div class="header">
       <h2 class="title" id="modal-title">{process.name}</h2>
       <span class="pid">{t("process.pidLabel", { pid: process.pid })}</span>
-      <Button class="close-btn" variant="ghost" size="icon" onclick={onclose} aria-label={t("common.close")} title={t("common.close")} tabindex="-1">×</Button>
+      <Button class="close-btn" variant="ghost" size="icon" onclick={onclose} aria-label={t("common.close")} title={t("common.close")}>×</Button>
     </div>
     <div class="body">
       <div class="mode-banner" transition:fade={{ duration: 180 }}>

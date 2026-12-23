@@ -338,6 +338,19 @@ describe("App AI Command Bar", () => {
     });
   });
 
+  it("gives settings column checkboxes accessible names (#366)", async () => {
+    render(App);
+    const settingsButton = document.querySelector(
+      '.toolbar-actions button[title="AI Settings"]',
+    ) as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "OmniMon Settings" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("checkbox", { name: "Energy" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Network" })).toBeInTheDocument();
+  });
+
   it("shows workspace mode selector in settings", async () => {
     render(App);
     const settingsButton = document.querySelector('.toolbar-actions button[title="AI Settings"]') as HTMLButtonElement;

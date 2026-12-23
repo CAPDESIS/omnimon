@@ -502,4 +502,13 @@ describe("ZombieKiller", () => {
     }
     expect(missing).toEqual([]);
   });
+
+  it("etiqueta accesible en el input de blocklist (#366)", async () => {
+    zombies = [makeCandidate({ pid: 100, name: "proc-a" })];
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Never kill (by name):")).toBeInTheDocument();
+    });
+  });
 });
