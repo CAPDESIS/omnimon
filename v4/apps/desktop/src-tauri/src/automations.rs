@@ -1075,7 +1075,7 @@ fn claim_engine_start(flag: &AtomicBool) -> bool {
 /// (mismo patrón que zombie_killer) (#332).
 fn run_guarded_tick(tick: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(tick)).is_err() {
-        eprintln!("[automations] panic in engine tick \u{2014} skipping this cycle");
+        eprintln!("[automations] panic in engine tick; skipping this cycle");
     }
 }
 
@@ -1116,7 +1116,7 @@ pub fn start_engine(app: AppHandle) {
     }
     let _ = get_automation_rules(app.clone()); // Pre-load rules
 
-    std::thread::spawn(move || {
+    macmon_core::shutdown::spawn_worker(move || {
         let mut engine_state = AutomationEngineState::new();
         let mut interval_cache = AutomationIntervalCache::new();
         loop {

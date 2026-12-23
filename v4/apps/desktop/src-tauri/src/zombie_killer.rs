@@ -317,7 +317,7 @@ pub fn start_engine(app: AppHandle) {
 
     let _ = get_zombie_killer_config(app.clone());
 
-    std::thread::spawn(move || {
+    macmon_core::shutdown::spawn_worker(move || {
         // `first_seen[(pid, start_time)]` = unix seconds when the process first
         // crossed the thresholds. The value is tiny (u64) so we clone freely.
         let mut first_seen: HashMap<ProcessKey, u64> = HashMap::new();

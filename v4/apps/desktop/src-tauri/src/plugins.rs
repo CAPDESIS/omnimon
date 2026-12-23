@@ -999,12 +999,12 @@ fn claim_engine_start(flag: &AtomicBool) -> bool {
 
 /// Ejecuta un poll bajo catch_unwind: un panic dentro de `poll_once`
 /// (p. ej. en el runtime Lua de un plugin) no debe matar el hilo del
-/// worker \u{2014} con ENGINE_STARTED ya en true, un hilo muerto dejaría los
+/// worker: con ENGINE_STARTED ya en true, un hilo muerto dejaría los
 /// plugins muertos en silencio para siempre (#333; mismo patrón que
 /// zombie_killer/automations).
 fn run_guarded_poll(poll: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).is_err() {
-        eprintln!("[plugins] panic in poll_once \u{2014} skipping this cycle");
+        eprintln!("[plugins] panic in poll_once; skipping this cycle");
     }
 }
 
@@ -1020,7 +1020,7 @@ pub fn start_engine(app: AppHandle) -> Result<(), String> {
         }
     };
     let worker = Arc::clone(&engine);
-    std::thread::spawn(move || loop {
+    macmon_core::shutdown::spawn_worker(move || loop {
         run_guarded_poll(|| worker.poll_once());
         if macmon_core::shutdown::sleep_interruptible(Duration::from_secs(PLUGIN_LOOP_SECS)) {
             break;

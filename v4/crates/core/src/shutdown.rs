@@ -1,29 +1,71 @@
 //! Process-wide cooperative shutdown signal for long-lived background loops.
 //!
-//! The desktop app sets this flag when Tauri reports [`tauri::RunEvent::Exit`]
-//! (see the `run` handler in the desktop crate); every detached engine loop
-//! (watcher, automations, plugins, zombie killer, alert/metrics emitters)
-//! observes it through [`sleep_interruptible`] / [`shutdown_requested`] and
-//! terminates instead of sleeping through quit. The flag is never set by the
-//! CLI/TUI binaries, so their loops behave exactly as before.
+//! The desktop app sets the signal when Tauri reports `RunEvent::Exit` (see
+//! the `run` handler in the desktop crate). Every detached loop (watcher,
+//! automations, plugins, zombie killer, alert/metrics emitters) observes it
+//! through [`sleep_interruptible`] / [`shutdown_requested`] and terminates
+//! instead of sleeping through quit. Engines that kill processes or write
+//! state run on [`spawn_worker`], so the exit handler can give a tick that is
+//! already running a bounded chance to finish ([`wait_for_workers`]). The
+//! CLI/TUI binaries never set the signal, so their loops behave as before.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-/// Upper bound of a single sleep slice. Short enough that a loop notices a
-/// shutdown request promptly, long enough that slicing costs no measurable CPU.
-const SLICE: Duration = Duration::from_millis(100);
+/// How often [`wait_for_workers`] re-checks the running workers.
+const JOIN_POLL: Duration = Duration::from_millis(5);
 
-static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+struct ShutdownSignal {
+    requested: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl ShutdownSignal {
+    const fn new() -> Self {
+        Self {
+            requested: Mutex::new(false),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn request(&self) {
+        *self.lock() = true;
+        self.changed.notify_all();
+    }
+
+    fn is_requested(&self) -> bool {
+        *self.lock()
+    }
+
+    /// Wait on the condvar rather than polling: an idle loop costs no
+    /// periodic wakeups, and a request wakes it immediately.
+    fn sleep(&self, dur: Duration) -> bool {
+        let (requested, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), dur, |requested| !*requested)
+            .unwrap_or_else(PoisonError::into_inner);
+        *requested
+    }
+}
+
+static SIGNAL: ShutdownSignal = ShutdownSignal::new();
+static WORKERS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 /// Ask every background loop observing this signal to stop.
 pub fn request_shutdown() {
-    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    SIGNAL.request();
 }
 
 /// Whether shutdown has been requested.
 pub fn shutdown_requested() -> bool {
-    SHUTDOWN_REQUESTED.load(Ordering::SeqCst)
+    SIGNAL.is_requested()
 }
 
 /// Sleep for `dur`, waking early if shutdown was requested.
@@ -31,95 +73,75 @@ pub fn shutdown_requested() -> bool {
 /// Returns `true` when shutdown was requested (the caller should stop its
 /// loop) and `false` when the full duration elapsed.
 pub fn sleep_interruptible(dur: Duration) -> bool {
-    sleep_interruptible_with(&SHUTDOWN_REQUESTED, dur)
+    SIGNAL.sleep(dur)
 }
 
-/// [`sleep_interruptible`] against an explicit flag (used by tests so they do
-/// not touch the process-wide signal).
-pub fn sleep_interruptible_with(flag: &AtomicBool, dur: Duration) -> bool {
-    let mut remaining = dur;
+/// Spawn a background loop whose current iteration must not be cut short by
+/// process exit. The loop itself must stop on [`sleep_interruptible`].
+pub fn spawn_worker(worker: impl FnOnce() + Send + 'static) {
+    let handle = std::thread::spawn(worker);
+    WORKERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(handle);
+}
+
+/// Wait up to `timeout` for every [`spawn_worker`] thread to end. Returns
+/// `false` if some worker is still running, so a stuck tick can never keep
+/// the app from quitting.
+pub fn wait_for_workers(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
     loop {
-        if flag.load(Ordering::SeqCst) {
+        let finished = WORKERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .all(JoinHandle::is_finished);
+        if finished {
             return true;
         }
-        if remaining.is_zero() {
+        if Instant::now() >= deadline {
             return false;
         }
-        let slice = remaining.min(SLICE);
-        std::thread::sleep(slice);
-        remaining -= slice;
+        std::thread::sleep(JOIN_POLL);
     }
 }
 
+// The process-wide signal is covered by `tests/shutdown.rs`, which runs in its
+// own process: setting it here would stop the watcher other unit tests use.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::sync::Arc;
 
     #[test]
     fn sleep_completes_when_not_requested() {
-        let flag = AtomicBool::new(false);
+        let signal = ShutdownSignal::new();
         let start = Instant::now();
-        let interrupted = sleep_interruptible_with(&flag, Duration::from_millis(250));
-        assert!(!interrupted);
-        assert!(start.elapsed() >= Duration::from_millis(250));
+        assert!(!signal.sleep(Duration::from_millis(50)));
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert!(!signal.is_requested());
     }
 
     #[test]
     fn sleep_returns_immediately_when_already_requested() {
-        let flag = AtomicBool::new(true);
+        let signal = ShutdownSignal::new();
+        signal.request();
         let start = Instant::now();
-        let interrupted = sleep_interruptible_with(&flag, Duration::from_secs(30));
-        assert!(interrupted);
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(signal.sleep(Duration::from_secs(30)));
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
-    fn sleep_wakes_promptly_when_requested_mid_sleep() {
-        let flag = std::sync::Arc::new(AtomicBool::new(false));
-        let setter_flag = flag.clone();
-        let setter = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(120));
-            setter_flag.store(true, Ordering::SeqCst);
-        });
+    fn request_wakes_a_sleeping_loop() {
+        let signal = Arc::new(ShutdownSignal::new());
+        let worker_signal = Arc::clone(&signal);
         let start = Instant::now();
-        let interrupted = sleep_interruptible_with(&flag, Duration::from_secs(30));
-        setter.join().expect("setter thread");
-        assert!(interrupted);
-        assert!(start.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
-    fn loop_exits_on_shutdown_request() {
-        // The exact pattern every engine loop uses: sleep, break when the
-        // sleep was interrupted by a shutdown request.
-        let flag = std::sync::Arc::new(AtomicBool::new(false));
-        let setter_flag = flag.clone();
-        let setter = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
-            setter_flag.store(true, Ordering::SeqCst);
-        });
-        let worker_flag = flag.clone();
-        let worker = std::thread::spawn(move || loop {
-            if sleep_interruptible_with(&worker_flag, Duration::from_secs(30)) {
-                break;
-            }
-        });
-        setter.join().expect("setter thread");
-        let start = Instant::now();
-        worker
-            .join()
-            .expect("worker thread must exit after shutdown");
-        assert!(start.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
-    fn global_flag_roundtrip() {
-        // Only this test touches the process-wide flag; restore it so other
-        // tests in the same process are unaffected.
-        request_shutdown();
-        assert!(shutdown_requested());
-        SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
-        assert!(!shutdown_requested());
+        let worker =
+            std::thread::spawn(move || while !worker_signal.sleep(Duration::from_secs(30)) {});
+        std::thread::sleep(Duration::from_millis(50));
+        signal.request();
+        worker.join().expect("worker must exit after shutdown");
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

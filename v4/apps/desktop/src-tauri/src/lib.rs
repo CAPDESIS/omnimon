@@ -1263,12 +1263,16 @@ fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::SeqCst)
 }
 
+/// How long quitting waits for an engine tick that is already running (a kill
+/// plus its audit entry, a plugin write). Bounded so quit never hangs.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Whether a Tauri run event means the app is exiting for good, so the
 /// detached background loops must stop cooperatively.
 ///
 /// Only [`tauri::RunEvent::Exit`] qualifies. `ExitRequested` deliberately
-/// does not: close-to-tray (issue #317) prevents exit there, and the engines
-/// must keep running while the app lives in the tray.
+/// does not: that exit can still be prevented, and the engines must keep
+/// running while the app lives in the tray (issue #317).
 fn run_event_requests_shutdown(event: &tauri::RunEvent) -> bool {
     matches!(event, tauri::RunEvent::Exit)
 }
@@ -1278,7 +1282,7 @@ fn run_event_requests_shutdown(event: &tauri::RunEvent) -> bool {
 /// After close-to-tray the main window is hidden but the app stays in the
 /// Dock; clicking the Dock icon (or `open -a OmniMon`) yields
 /// `RunEvent::Reopen`. When no window is visible we must show the main one
-/// ourselves — macOS does not unhide it. When some window is already
+/// ourselves: macOS does not unhide it. When some window is already
 /// visible, leave the user's windows alone.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn should_show_window_on_reopen(has_visible_windows: bool) -> bool {
@@ -1686,6 +1690,9 @@ pub fn run() {
         .run(|app_handle, event| {
             if run_event_requests_shutdown(&event) {
                 macmon_core::shutdown::request_shutdown();
+                if !macmon_core::shutdown::wait_for_workers(SHUTDOWN_GRACE) {
+                    eprintln!("[omnimon] background engines still busy at exit");
+                }
             }
             // macOS Dock reopen after close-to-tray (#317): the main window
             // was hidden, not closed, and macOS does not restore it on its
