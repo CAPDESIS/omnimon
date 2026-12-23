@@ -149,13 +149,18 @@ pub struct SystemState {
 /// panicked. Mirrors the poison policy of the read path so a single panic in
 /// any `with_cached_state` closure cannot freeze the cache forever.
 fn write_recovering<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
-    lock.write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock.write().unwrap_or_else(|poisoned| {
+        tracing::error!("[watcher] state lock poisoned on write; recovering");
+        poisoned.into_inner()
+    })
 }
 
 /// Read counterpart of [`write_recovering`].
 fn read_recovering<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
-    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock.read().unwrap_or_else(|poisoned| {
+        tracing::error!("[watcher] state lock poisoned on read; recovering");
+        poisoned.into_inner()
+    })
 }
 
 fn state_handle() -> Arc<RwLock<SystemState>> {
@@ -293,7 +298,9 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
     }
 }
 
-/// Spawns a background thread that refreshes the cached [`SystemState`] every 2 seconds.
+/// Spawns a background thread that refreshes the cached [`SystemState`]
+/// every [`watcher_tick_duration`] (settings `poll_interval_ms`, default
+/// 2000 ms, floored at 1000 ms).
 ///
 /// All temporary data structures are pre-allocated in [`WatcherBuffers`] and
 /// reused across ticks via `clear()` + refill, eliminating per-tick heap
@@ -532,9 +539,10 @@ pub struct SystemHealthSummary {
 /// cloning the process vector.
 pub fn with_cached_state<R>(f: impl FnOnce(&SystemState) -> R) -> R {
     let cache = state_handle();
-    let guard = cache
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = cache.read().unwrap_or_else(|poisoned| {
+        tracing::error!("[watcher] cached state lock poisoned on read; recovering");
+        poisoned.into_inner()
+    });
     f(&guard)
 }
 
