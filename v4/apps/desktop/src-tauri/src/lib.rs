@@ -1210,6 +1210,16 @@ fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::SeqCst)
 }
 
+/// Whether a Tauri run event means the app is exiting for good, so the
+/// detached background loops must stop cooperatively.
+///
+/// Only [`tauri::RunEvent::Exit`] qualifies. `ExitRequested` deliberately
+/// does not: close-to-tray (issue #317) prevents exit there, and the engines
+/// must keep running while the app lives in the tray.
+fn run_event_requests_shutdown(event: &tauri::RunEvent) -> bool {
+    matches!(event, tauri::RunEvent::Exit)
+}
+
 fn tray_monotonic_ms() -> u64 {
     let start = TRAY_EPOCH.get_or_init(Instant::now);
     (start.elapsed().as_millis() as u64).saturating_add(1)
@@ -1335,7 +1345,11 @@ pub fn run() {
                 std::thread::spawn(move || {
                     let mut dedupe = HashMap::<String, Instant>::new();
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(900));
+                        if macmon_core::shutdown::sleep_interruptible(
+                            std::time::Duration::from_millis(900),
+                        ) {
+                            break;
+                        }
                         let (dynamic_rule_alerts, network_alerts) =
                             macmon_core::watcher::get_cached_alerts();
                         if dynamic_rule_alerts.is_empty() && network_alerts.is_empty() {
@@ -1379,7 +1393,11 @@ pub fn run() {
                 let app_for_metrics = app.handle().clone();
                 std::thread::spawn(move || loop {
                     // Aligned to 5s to match backend watcher interval and reduce CPU usage
-                    std::thread::sleep(std::time::Duration::from_millis(5000));
+                    if macmon_core::shutdown::sleep_interruptible(std::time::Duration::from_millis(
+                        5000,
+                    )) {
+                        break;
+                    }
                     if let Ok(metrics) = get_metrics(Some(1.0)) {
                         let _ = app_for_metrics.emit("metrics-update", metrics);
                     }
@@ -1388,7 +1406,11 @@ pub fn run() {
                 // Emit network-update events when new snapshots are available
                 let app_for_network = app.handle().clone();
                 std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(5000));
+                    if macmon_core::shutdown::sleep_interruptible(std::time::Duration::from_millis(
+                        5000,
+                    )) {
+                        break;
+                    }
                     if let Some(snapshot) = macmon_core::watcher::get_network_snapshot() {
                         let _ = app_for_network.emit("network-update", &snapshot);
                     }
@@ -1466,7 +1488,9 @@ pub fn run() {
             let tray_for_tooltip = tray_icon.clone();
             let app_for_tooltip = app.handle().clone();
             std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(5));
+                if macmon_core::shutdown::sleep_interruptible(std::time::Duration::from_secs(5)) {
+                    break;
+                }
                 let summary = macmon_core::watcher::get_system_health_summary();
                 let cpu_pct = (summary.cpu_usage_percent as f64 * 10.0).round() / 10.0;
                 let ram_total_gb =
@@ -1590,15 +1614,30 @@ pub fn run() {
             zombie_killer::kill_all_zombies,
             get_ai_daily_usage,
         ])
-        .run(context)
+        .build(context)
         .unwrap_or_else(|e| {
             eprintln!("[omnimon] fatal: tauri application failed to start: {e}");
             std::process::exit(1);
+        })
+        .run(|_app_handle, event| {
+            if run_event_requests_shutdown(&event) {
+                macmon_core::shutdown::request_shutdown();
+            }
         });
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn run_event_exit_requests_shutdown_334() {
+        assert!(super::run_event_requests_shutdown(&tauri::RunEvent::Exit));
+    }
+
+    #[test]
+    fn run_event_ready_does_not_request_shutdown_334() {
+        assert!(!super::run_event_requests_shutdown(&tauri::RunEvent::Ready));
+    }
+
     #[test]
     fn system_stats_reports_real_total_processes_not_truncated_list() {
         let snapshot = macmon_core::telemetry::TelemetrySnapshot {

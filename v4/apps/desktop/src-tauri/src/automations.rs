@@ -1122,7 +1122,11 @@ pub fn start_engine(app: AppHandle) {
         loop {
             let interval_secs =
                 interval_cache.interval_secs(&macmon_core::settings::get_settings_path());
-            std::thread::sleep(Duration::from_secs(interval_secs));
+            // Cooperative shutdown (RunEvent::Exit): stop instead of
+            // sleeping through the configured interval.
+            if macmon_core::shutdown::sleep_interruptible(Duration::from_secs(interval_secs)) {
+                break;
+            }
             run_guarded_tick(|| run_automation_tick(&app, &mut engine_state));
         }
     });
