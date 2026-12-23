@@ -12,6 +12,7 @@ pub const MIN_POLL_INTERVAL_MS: u64 = 500;
 pub const MAX_POLL_INTERVAL_MS: u64 = 10_000;
 pub const MIN_AUTOMATION_INTERVAL_SECS: u64 = 1;
 pub const MAX_AUTOMATION_INTERVAL_SECS: u64 = 300;
+pub const MAX_AI_DAILY_LIMIT: u32 = 10_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +168,12 @@ pub fn sanitize_settings(settings: &mut Settings) {
             .automation_interval_secs
             .unwrap_or(DEFAULT_AUTOMATION_INTERVAL_SECS),
     ));
+
+    // Some(0) es el centinela documentado de "sin cap" (proveedores
+    // locales): min() lo preserva. El resto se acota a MAX_AI_DAILY_LIMIT
+    // —el mismo techo que rate_limit ya exige al default— para que un
+    // JSON editado a mano no anule la protección con u32::MAX (#355).
+    settings.ai_daily_limit = settings.ai_daily_limit.map(|v| v.min(MAX_AI_DAILY_LIMIT));
 
     let ai_profile = settings.ai_profile.as_deref().unwrap_or("general");
     settings.ai_profile = Some(normalize_ai_profile(ai_profile));
@@ -382,6 +389,29 @@ mod tests {
             presets[0].automation_interval_secs,
             MAX_AUTOMATION_INTERVAL_SECS
         );
+    }
+
+    #[test]
+    fn sanitize_settings_clamps_ai_daily_limit_but_keeps_zero_sentinel() {
+        // #355: u32::MAX por JSON no debe anular el cap diario; el 0 es el
+        // centinela documentado de "sin cap" para proveedores locales.
+        let mut settings = Settings {
+            ai_daily_limit: Some(u32::MAX),
+            ..Settings::default()
+        };
+        sanitize_settings(&mut settings);
+        assert_eq!(settings.ai_daily_limit, Some(MAX_AI_DAILY_LIMIT));
+
+        let mut settings = Settings {
+            ai_daily_limit: Some(0),
+            ..Settings::default()
+        };
+        sanitize_settings(&mut settings);
+        assert_eq!(settings.ai_daily_limit, Some(0));
+
+        let mut settings = Settings::default();
+        sanitize_settings(&mut settings);
+        assert_eq!(settings.ai_daily_limit, None);
     }
 
     #[test]
