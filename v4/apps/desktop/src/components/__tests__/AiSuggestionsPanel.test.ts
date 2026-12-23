@@ -1,4 +1,6 @@
 import { render, screen, fireEvent, cleanup } from "@testing-library/svelte";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AiSuggestionsPanel from "../AiSuggestionsPanel.svelte";
 import LazyLoadError from "../LazyLoadError.svelte";
@@ -20,11 +22,33 @@ describe("AiSuggestionsPanel", () => {
 
   it("lists suggestions and inspects the chosen process", async () => {
     const h = handlers();
-    render(AiSuggestionsPanel, {
+    const { container } = render(AiSuggestionsPanel, {
       props: { suggestions: [{ pid: 42, name: "Slack", reason: "Idle with 2 GB" }], error: null, ...h },
     });
     expect(screen.getByText("Slack")).toBeInTheDocument();
     expect(screen.getByText("Idle with 2 GB")).toBeInTheDocument();
+
+    // CLAUDE.md: never attenuate text with opacity < 1 — use solid theme
+    // color tokens instead (#370). happy-dom does not cascade component
+    // <style> into getComputedStyle (verified: pre-fix computed opacity
+    // is ""), so the contract is asserted on the shipped stylesheet,
+    // with the rendered elements as behavioral anchor.
+    expect(container.querySelector(".ai-suggestion-pid")).not.toBeNull();
+    expect(container.querySelector(".ai-suggestion-reason")).not.toBeNull();
+
+    const source = readFileSync(
+      path.resolve(__dirname, "..", "AiSuggestionsPanel.svelte"),
+      "utf8",
+    );
+    const subOpacityValues = [...source.matchAll(/opacity\s*:\s*([0-9.]+)/g)].map((m) =>
+      Number.parseFloat(m[1]),
+    );
+    expect(subOpacityValues.filter((v) => v < 1)).toEqual([]);
+
+    const pidRule = source.match(/\.ai-suggestion-pid\s*\{([^}]*)\}/)?.[1] ?? "";
+    const reasonRule = source.match(/\.ai-suggestion-reason\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(pidRule).toContain("color: var(--fg-muted)");
+    expect(reasonRule).toContain("color: var(--text-secondary)");
     await fireEvent.click(screen.getByText("Inspect"));
     expect(h.oninspect).toHaveBeenCalledWith(42);
   });
