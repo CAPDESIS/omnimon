@@ -65,6 +65,19 @@ class DocumentationContracts(unittest.TestCase):
         version = re.search(r'version = "([^"]+)"', workspace).group(1)
         self.assertIn("Compiling omnimon-desktop v" + version, read("v4/EJECUTAR_DEV.md"))
 
+    def test_cli_manual_tracks_preset_ids_and_optional_args(self):
+        settings_source = read("v4/crates/core/src/settings.rs")
+        self.assertIn('id: "battery".to_string()', settings_source)
+        cli_source = read("v4/crates/cli/src/lib.rs")
+        self.assertIn("pubkey: Option<String>", cli_source)
+        manual = read("docs/CLI_MANUAL.md")
+        reference = read("COMMANDS_REFERENCE.md")
+        for doc in (manual, reference):
+            self.assertNotIn("battery-saver", doc)
+        self.assertIn("omnimon settings use battery\n", manual)
+        self.assertIn("`omnimon settings use battery`", reference)
+        self.assertIn("verify-manifest [--pubkey <KEY>] <FILE>", manual)
+
     def test_browser_documentation_tracks_source(self):
         source = read("v4/crates/core/src/browser.rs")
         block = re.search(r"pub fn all\(\)[^{]*\{\s*&\[(.*?)\]", source, re.S)
