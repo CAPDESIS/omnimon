@@ -1,3 +1,15 @@
+# Dependabot — actualización automática de dependencias (issue #233).
+#
+# Política de triage:
+# - Revisión semanal (lunes UTC): Dependabot abre hasta 5 PRs por
+#   ecosistema con los `cargo update` / `bun update` y bumps de actions.
+# - Antes de mergear un PR de bot: CI completa en verde (cargo test,
+#   vitest, typecheck) y `cargo audit` / `bun audit` sin hallazgos nuevos.
+# - Los PRs yanked o con duplicados de lockfile se cierran sin mergear.
+# - Los majors de herramientas críticas (vitest, typescript, tauri) se
+#   revisan a mano con las notas de la release enlazadas en el PR.
+# - Este fichero solo surte efecto cuando está en la rama por defecto:
+#   los primeros PRs de bot aparecerán tras mergear esta configuración.
 version: 2
 updates:
   - package-ecosystem: "cargo"
@@ -6,8 +18,6 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
 
   - package-ecosystem: "bun"
     directory: "/v4/apps/desktop"
@@ -15,8 +25,6 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -24,5 +32,3 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
-    labels:
-      - "dependencies"

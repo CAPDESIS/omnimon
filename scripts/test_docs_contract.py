@@ -177,5 +177,21 @@ class DocumentationContracts(unittest.TestCase):
             f"Spanish README has fewer sections ({len(es_sections)}) than English ({len(en_sections)})",
         )
 
+    def test_dependabot_tracks_workspace_ecosystems(self):
+        try:
+            import yaml
+        except ImportError:
+            self.fail("PyYAML is required to validate .github/dependabot.yml")
+        cfg = yaml.safe_load(read(".github/dependabot.yml"))
+        self.assertEqual(cfg["version"], 2)
+        updates = {u["package-ecosystem"]: u for u in cfg["updates"]}
+        self.assertEqual(updates["cargo"]["directory"], "/v4")
+        self.assertEqual(updates["bun"]["directory"], "/v4/apps/desktop")
+        self.assertEqual(updates["github-actions"]["directory"], "/")
+        for eco, entry in updates.items():
+            with self.subTest(ecosystem=eco):
+                self.assertEqual(entry["schedule"]["interval"], "weekly")
+                self.assertTrue((ROOT / entry["directory"].lstrip("/")).exists())
+
 if __name__ == "__main__":
     unittest.main()
