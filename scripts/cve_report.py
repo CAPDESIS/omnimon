@@ -41,6 +41,36 @@ def rust_findings(document):
     return findings
 
 
+def rust_warnings(document):
+    """List cargo-audit warnings (unmaintained/yanked/...) per crate and version.
+
+    Warnings are maintenance signals, not vulnerabilities: they are reported
+    alongside the vulnerability findings but do not drive the exit status.
+    A malformed warnings section is an infrastructure failure, not "clean".
+    """
+    if not isinstance(document, dict):
+        raise ValueError("Rust advisory report must be an object")
+    warnings = document.get("warnings", {})
+    if not isinstance(warnings, dict):
+        raise ValueError("Rust advisory report lacks a warnings object")
+    listed = []
+    for kind in sorted(warnings):
+        entries = warnings[kind]
+        if not isinstance(entries, list):
+            raise ValueError("Rust warning class must be a list")
+        for entry in entries:
+            package = entry.get("package") if isinstance(entry, dict) else None
+            if (
+                not isinstance(package, dict)
+                or not isinstance(package.get("name"), str)
+                or not isinstance(package.get("version"), str)
+                or entry.get("kind") != kind
+            ):
+                raise ValueError("Rust returned a malformed warning entry")
+            listed.append({"class": kind, "crate": package["name"], "version": package["version"]})
+    return listed
+
+
 def audit(command, cwd, parse_findings, attempts):
     error = "audit did not run"
     for attempt in range(1, attempts + 1):
@@ -100,11 +130,16 @@ def main(argv=None):
         rust = audit(["cargo", "audit", "--json", "--file", str(rust_lock)], root / "v4", rust_findings, args.attempts)
     else:
         rust = {"status": "infra", "error": "missing v4/Cargo.lock", "attempts": 0}
+    if "report" in rust:
+        try:
+            rust["warnings"] = rust_warnings(rust["report"])
+        except (ValueError, TypeError, AttributeError):
+            rust = {"status": "infra", "error": "Rust returned malformed warnings", "attempts": rust.get("attempts", 0)}
     statuses = {bun["status"], rust["status"]}
     status = "infra" if "infra" in statuses else "findings" if "findings" in statuses else "clean"
     report = {
         "timestamp": datetime.now(timezone.utc).isoformat(), "status": status,
-        "policy": "all Rust advisories; HIGH/CRITICAL Bun advisories; no dependency groups omitted",
+        "policy": "all Rust advisories and per-crate warnings (unmaintained/yanked/unsound/notice listed, vulnerabilities gate); HIGH/CRITICAL Bun advisories; no dependency groups omitted",
         "bun_audit": bun, "rust_audit": rust,
     }
     report_dir = args.report_dir or root / "reports"
@@ -125,6 +160,8 @@ def main(argv=None):
         for name, result in (("Bun", bun), ("Rust", rust)):
             prefix = {"clean": "CLEAN", "findings": "FINDING", "infra": "INFRA"}[result["status"]]
             print("%s %s: %s" % (prefix, name, result.get("error", "%d advisories" % len(result.get("findings", [])))))
+            for warning in result.get("warnings", []):
+                print("WARNING Rust %s: %s %s" % (warning["class"], warning["crate"], warning["version"]))
         if "report_error" in report:
             print("INFRA " + report["report_error"])
     return {"clean": 0, "findings": 1, "infra": 2}[status]

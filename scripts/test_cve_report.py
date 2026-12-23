@@ -125,6 +125,41 @@ class CveReportTests(unittest.TestCase):
         self.assertIn("unexpected v4/crates/core/Cargo.lock", report["rust_audit"]["error"])
         self.assertEqual(report["rust_audit"]["attempts"], 0)
 
+    def test_yanked_and_unmaintained_warnings_are_listed(self):
+        warnings = {
+            "yanked": [{"kind": "yanked", "package": {"name": "serde", "version": "1.0.229"}, "advisory": None}],
+            "unmaintained": [{"kind": "unmaintained", "package": {"name": "zbus_names", "version": "4.3.5"}}],
+        }
+        self.env["RUST_JSON"] = json.dumps(
+            {"vulnerabilities": {"list": [], "count": 0}, "warnings": warnings}
+        )
+        code, report = self.run_report()
+        self.assertEqual((code, report["status"]), (0, "clean"))
+        listed = report["rust_audit"]["warnings"]
+        self.assertIn({"class": "yanked", "crate": "serde", "version": "1.0.229"}, listed)
+        self.assertIn({"class": "unmaintained", "crate": "zbus_names", "version": "4.3.5"}, listed)
+
+    def test_human_output_prints_warning_crate_and_version(self):
+        warnings = {"yanked": [{"kind": "yanked", "package": {"name": "serde", "version": "1.0.229"}, "advisory": None}]}
+        self.env["RUST_JSON"] = json.dumps(
+            {"vulnerabilities": {"list": [], "count": 0}, "warnings": warnings}
+        )
+        result = subprocess.run(
+            [sys.executable, str(REPORT), "--attempts", "1", "--project-root", str(self.root)],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("yanked", result.stdout)
+        self.assertIn("serde", result.stdout)
+        self.assertIn("1.0.229", result.stdout)
+
+    def test_malformed_rust_warnings_is_infrastructure_failure(self):
+        self.env["RUST_JSON"] = json.dumps(
+            {"vulnerabilities": {"list": [], "count": 0}, "warnings": {"yanked": [{"kind": "yanked"}]}}
+        )
+        code, report = self.run_report()
+        self.assertEqual((code, report["status"]), (2, "infra"))
+
     def test_bad_rust_schema_is_infrastructure_failure(self):
         self.env["RUST_JSON"] = "{}"
         code, report = self.run_report()
