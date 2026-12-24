@@ -149,6 +149,26 @@ mod tests {
         }
     }
 
+    /// macOS finds a credential by keychain, service and account, which are the
+    /// ones keyring 3 used; building the entry does not touch the keychain.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_store_uses_the_keyring_3_service_and_account() {
+        use apple_native_keyring_store::keychain::{Cred, MacKeychainDomain, Store};
+        use keyring_core::api::CredentialStoreApi;
+
+        let entry = Store::new().unwrap().build("svc", "user", None).unwrap();
+        let cred = entry
+            .as_any()
+            .downcast_ref::<Cred>()
+            .expect("keychain item");
+        assert!(matches!(cred.domain, MacKeychainDomain::User));
+        assert_eq!(
+            (cred.service.as_str(), cred.account.as_str()),
+            ("svc", "user")
+        );
+    }
+
     /// Windows keeps keyring 3's target name `{user}.{service}` (empty prefix
     /// and suffix, `.` divider); no credential is touched.
     #[cfg(target_os = "windows")]
