@@ -277,6 +277,26 @@ class WorkflowGraphTests(unittest.TestCase):
         self.assertEqual(run_script.count("cargo llvm-cov --workspace"), 1)
         self.assertIn("cargo llvm-cov report --summary-only", run_script)
 
+    def test_capabilities_schema_drift_guard_runs_after_build_rs(self) -> None:
+        # #153: build.rs (tauri_build) regenerates gen/schemas/capabilities.json,
+        # so only a post-build `git diff --exit-code` can catch a stale copy.
+        steps = self.jobs["test"]["steps"]
+        names = [str(s.get("name", "")) for s in steps]
+        guard_idx = next(i for i, n in enumerate(names) if "capabilities schema" in n)
+        backend_idx = names.index("Run Backend Tests")
+        self.assertGreater(guard_idx, backend_idx, "guard must run after cargo built the desktop crate")
+        guard = steps[guard_idx]
+        self.assertEqual(guard.get("if"), "matrix.platform == 'linux'")
+        self.assertNotIn("continue-on-error", guard)
+        run_script = str(guard.get("run", ""))
+        self.assertIn(
+            "git diff --exit-code -- v4/apps/desktop/src-tauri/gen/schemas/capabilities.json",
+            run_script,
+        )
+        # Platform-dependent generated files must not be compared.
+        for platform_file in ("desktop-schema.json", "macOS-schema.json", "windows-schema.json", "acl-manifests.json"):
+            self.assertNotIn(platform_file, run_script)
+
     def test_security_is_not_serialized_behind_coverage(self) -> None:
         self.assertNotIn("coverage", self.needs("security"))
 

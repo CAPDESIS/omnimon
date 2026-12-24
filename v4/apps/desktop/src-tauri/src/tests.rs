@@ -270,8 +270,13 @@ fn shell_open_scope_allows_frontend_safe_schemes() {
     }
 }
 
+// NOTE: this does NOT detect a stale committed gen/schemas/capabilities.json.
+// build.rs (tauri_build::build) rewrites that file before include_str! reads
+// it, so it always mirrors capabilities/default.json. What it verifies is that
+// tauri-build ingests the capability faithfully. Drift of the committed copy
+// is guarded in CI (omnimon-ci.yml, "Guard committed capabilities schema").
 #[test]
-fn capabilities_default_matches_generated_schema() {
+fn capabilities_default_is_ingested_faithfully_by_build() {
     let source: serde_json::Value =
         serde_json::from_str(include_str!("../capabilities/default.json"))
             .expect("valid capabilities/default.json");
@@ -286,7 +291,7 @@ fn capabilities_default_matches_generated_schema() {
         assert_eq!(
             source.get(field),
             gen_default.get(field),
-            "capabilities/default.json field '{field}' drifted from gen/schemas/capabilities.json"
+            "capabilities/default.json field '{field}' was altered by tauri-build in gen/schemas/capabilities.json"
         );
     }
 }

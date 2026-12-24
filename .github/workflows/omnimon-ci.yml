@@ -204,6 +204,21 @@ jobs:
         run: cargo test --workspace -- --test-threads=1
         working-directory: ./v4
 
+      # Drift guard (#153). tauri_build::build() (src-tauri/build.rs) rewrites
+      # gen/schemas/capabilities.json on every build, so a Rust test cannot
+      # detect a stale committed copy. The check has to happen here, after
+      # the cargo step above ran build.rs. Linux only and capabilities.json
+      # only: the *-schema.json and acl-manifests.json files are platform
+      # dependent and are deliberately not compared.
+      - name: Guard committed capabilities schema (no drift after build.rs)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          if ! git diff --exit-code -- v4/apps/desktop/src-tauri/gen/schemas/capabilities.json; then
+            echo "::error file=v4/apps/desktop/src-tauri/gen/schemas/capabilities.json::Committed capabilities.json is stale vs capabilities/default.json. Regenerate with 'cd v4 && cargo check -p omnimon-desktop' (runs build.rs) and commit the updated file."
+            exit 1
+          fi
+
       - name: Typecheck frontend
         run: bun run typecheck
         working-directory: ./v4/apps/desktop
