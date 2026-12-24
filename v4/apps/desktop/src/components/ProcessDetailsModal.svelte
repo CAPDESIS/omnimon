@@ -22,9 +22,10 @@
   interface Props {
     process: ProcessEntry;
     onclose: () => void;
+    onopensettings?: () => void;
   }
 
-  let { process, onclose }: Props = $props();
+  let { process, onclose, onopensettings }: Props = $props();
   let modalEl: HTMLDivElement | undefined = $state();
 
   function closeWhenBackdropMatches(event: MouseEvent) {
@@ -48,6 +49,7 @@
   let aiResponse = $state("");
   let aiAnalyzing = $state(false);
   let aiError = $state<string | null>(null);
+  let aiKeyError = $state(false);
   let proMode = $derived($userMode === "pro");
 
   let detectedBrowser = $derived(detectBrowser(process));
@@ -218,6 +220,7 @@
     askAiLock = true;
     aiAnalyzing = true;
     aiError = null;
+    aiKeyError = false;
     aiResponse = "";
     const controller = new AbortController();
     askAiController = controller;
@@ -235,8 +238,15 @@
     } catch (e) {
       if (e instanceof RequestCancelledError) return;
       const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes("No matching entry") || msg.includes("not found in secure storage") || msg.includes("keyring")) {
+      if (
+        msg.includes("No matching entry") ||
+        msg.includes("not found in secure storage") ||
+        msg.includes("keyring") ||
+        /error_no_api_key/i.test(msg) ||
+        /No API key found/i.test(msg)
+      ) {
         aiError = t("processes.noApiKey");
+        aiKeyError = true;
       } else {
         aiError = msg;
       }
@@ -415,7 +425,12 @@
           {/if}
         </div>
         {#if aiError}
-          <div class="ai-error">{aiError}</div>
+          <div class="ai-error" role="alert">
+            <span>{aiError}</span>
+            {#if aiKeyError && onopensettings}
+              <Button variant="secondary" size="sm" onclick={onopensettings}>{t("settings.openAiSettings")}</Button>
+            {/if}
+          </div>
         {/if}
         {#if aiAnalyzing}
           <div class="ai-skeleton" role="status" aria-label={t("processView.analyzingAria")}>
@@ -625,6 +640,10 @@
   }
 
   .ai-error {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     padding: 6px 14px;
     font-size: calc(var(--base-font-size) * 0.833);
     color: var(--danger);

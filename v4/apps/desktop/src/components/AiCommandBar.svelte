@@ -45,9 +45,12 @@
   import Button from "./Button.svelte";
   import InfoPopover from "./InfoPopover.svelte";
 
+  let { onopensettings }: { onopensettings?: () => void } = $props();
+
   let input = $state("");
   let loading = $state(false);
   let error = $state<string | null>(null);
+  let apiKeyError = $state(false);
   let inputRef: HTMLTextAreaElement | undefined = $state();
   let activePresetCategory = $state<(typeof AI_PRESETS)[number]["category"] | null>(null);
 
@@ -219,6 +222,7 @@
     input = "";
     loading = true;
     error = null;
+    apiKeyError = false;
     pendingChange = null;
     const controller = new AbortController();
     requestController = controller;
@@ -303,13 +307,23 @@
       messages = [...messages, { role: "assistant", text: t("aiConfig.proposedConfigChange") }];
     } catch (e) {
       if (e instanceof RequestCancelledError) return;
-      const msg = localizeBackendError(e instanceof Error ? e.message : String(e));
+      const rawMsg = e instanceof Error ? e.message : String(e);
+      const msg = localizeBackendError(rawMsg);
+      const isMissingApiKey =
+        rawMsg.includes("No matching entry") ||
+        rawMsg.includes("not found in secure storage") ||
+        rawMsg.includes("keyring") ||
+        /error_no_api_key/i.test(rawMsg) ||
+        /No API key found/i.test(rawMsg) ||
+        msg.includes("No matching entry") ||
+        msg.includes("keyring");
       if (msg.includes("Security violation")) {
         error = msg;
         toast.error(t("toast.securityTitle"), msg);
         messages = [...messages, { role: "system", text: msg }];
-      } else if (msg.includes("No matching entry") || msg.includes("keyring")) {
+      } else if (isMissingApiKey) {
         error = t("processes.noApiKey");
+        apiKeyError = true;
       } else {
         error = msg;
         messages = [...messages, { role: "system", text: msg }];
@@ -335,6 +349,7 @@
   function clearChat() {
     messages = [];
     error = null;
+    apiKeyError = false;
     input = "";
     pendingChange = null;
   }
@@ -527,7 +542,7 @@
     {/if}
   </div>
   {#if error}
-    <div class="command-error">{error}</div>
+    <div class="command-error" role="alert"><span>{error}</span>{#if apiKeyError && onopensettings}<Button variant="secondary" size="sm" onclick={onopensettings}>{t("settings.openAiSettings")}</Button>{/if}</div>
   {/if}
 </div>
 
@@ -868,6 +883,10 @@
   }
 
   .command-error {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     padding: 2px 10px 4px;
     font-size: calc(var(--base-font-size, 12px) * 0.833);
     color: var(--danger);

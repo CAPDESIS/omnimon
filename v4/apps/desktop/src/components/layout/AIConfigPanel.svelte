@@ -2,9 +2,14 @@
   import { t } from "../../lib/i18n";
   import AiCommandBar from "../AiCommandBar.svelte";
 
-  let { 
+  let {
     isCollapsed = false,
-    ontoggle
+    ontoggle,
+    onopensettings,
+  }: {
+    isCollapsed?: boolean;
+    ontoggle: () => void;
+    onopensettings?: () => void;
   } = $props();
 </script>
 
@@ -20,7 +25,7 @@
   
   {#if !isCollapsed}
     <div class="config-content">
-      <AiCommandBar />
+      <AiCommandBar {onopensettings} />
     </div>
   {/if}
 </div>
