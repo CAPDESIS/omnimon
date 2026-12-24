@@ -302,23 +302,18 @@ pub(crate) fn configure_app_shell(app: &mut tauri::App) -> Result<(), Box<dyn st
                         "{}:{}:{}:{}",
                         alert.rule_id, alert.pid, alert.dst_ip, alert.dst_port
                     );
-                    if dedupe.contains_key(&key) {
-                        continue;
-                    }
-                    dedupe.insert(key, now);
-                    // Emit to frontend for UI handling
-                    if let Err(e) = app_for_alerts.emit("security-alert", alert) {
+                    if let Err(e) = emit_with_dedupe(&mut dedupe, key, now, || {
+                        app_for_alerts.emit("security-alert", alert)
+                    }) {
                         tracing::debug!(error = %e, "emit security-alert failed");
                     }
                 }
 
                 for alert in network_alerts {
-                    if dedupe.contains_key(&alert.id) {
-                        continue;
-                    }
-                    dedupe.insert(alert.id.clone(), now);
-                    // Emit to frontend for UI handling
-                    if let Err(e) = app_for_alerts.emit("network-alert", alert) {
+                    let key = alert.id.clone();
+                    if let Err(e) = emit_with_dedupe(&mut dedupe, key, now, || {
+                        app_for_alerts.emit("network-alert", alert)
+                    }) {
                         tracing::debug!(error = %e, "emit network-alert failed");
                     }
                 }
@@ -519,4 +514,99 @@ pub(crate) fn configure_app_shell(app: &mut tauri::App) -> Result<(), Box<dyn st
     }
 
     Ok(())
+}
+
+/// Emit an alert only if `key` is not currently deduplicated.
+///
+/// The key is recorded in `dedupe` only after `emit` succeeds so a transient
+/// IPC emit failure does not silently suppress the alert for the dedupe window.
+fn emit_with_dedupe<E, F>(
+    dedupe: &mut HashMap<String, Instant>,
+    key: String,
+    now: Instant,
+    emit: F,
+) -> Result<bool, E>
+where
+    F: FnOnce() -> Result<(), E>,
+{
+    if dedupe.contains_key(&key) {
+        return Ok(false);
+    }
+    emit()?;
+    dedupe.insert(key, now);
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn failed_emit_does_not_dedupe_and_retries_next_tick() {
+        let mut dedupe = HashMap::new();
+        let now = Instant::now();
+        let key = "rule-1:42:1.2.3.4:443".to_string();
+
+        let err = emit_with_dedupe(&mut dedupe, key.clone(), now, || Err("ipc unavailable"));
+        assert_eq!(err, Err("ipc unavailable"));
+        assert!(
+            !dedupe.contains_key(&key),
+            "failed emit must not record alert key in dedupe"
+        );
+
+        let mut attempts = 0;
+        let retried = emit_with_dedupe(&mut dedupe, key.clone(), now, || {
+            attempts += 1;
+            Ok::<(), &str>(())
+        });
+        assert_eq!(retried, Ok(true));
+        assert_eq!(attempts, 1);
+        assert!(dedupe.contains_key(&key));
+    }
+
+    #[test]
+    fn successful_emit_suppresses_duplicate_within_window() {
+        let mut dedupe = HashMap::new();
+        let now = Instant::now();
+        let key = "net-alert-1".to_string();
+        let mut attempts = 0;
+
+        let first = emit_with_dedupe(&mut dedupe, key.clone(), now, || {
+            attempts += 1;
+            Ok::<(), &str>(())
+        });
+        assert_eq!(first, Ok(true));
+        assert_eq!(attempts, 1);
+
+        let second = emit_with_dedupe(&mut dedupe, key, now, || {
+            attempts += 1;
+            Ok::<(), &str>(())
+        });
+        assert_eq!(second, Ok(false));
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn expired_dedupe_entry_allows_reemit_after_retain() {
+        let mut dedupe = HashMap::new();
+        let old = Instant::now() - Duration::from_secs(21);
+        let key = "net-alert-expired".to_string();
+
+        assert_eq!(
+            emit_with_dedupe(&mut dedupe, key.clone(), old, || Ok::<(), &str>(())),
+            Ok(true)
+        );
+        let now = Instant::now();
+        dedupe.retain(|_, seen| now.duration_since(*seen).as_secs() < 20);
+        assert!(!dedupe.contains_key(&key));
+
+        let mut attempts = 0;
+        let reemitted = emit_with_dedupe(&mut dedupe, key, now, || {
+            attempts += 1;
+            Ok::<(), &str>(())
+        });
+        assert_eq!(reemitted, Ok(true));
+        assert_eq!(attempts, 1);
+    }
 }
