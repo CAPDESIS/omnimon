@@ -39,6 +39,9 @@ plist = "1"
 linux-keyutils-keyring-store = "1"
 aya = { version = "0.13", optional = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+linux-keyutils = "0.2"
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2"
 

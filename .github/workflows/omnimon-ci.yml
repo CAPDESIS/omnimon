@@ -266,6 +266,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: ./v4
 
+      # Cheap native test of the keyring 3 key-name contract (#510). Windows
+      # runs on its own target; the macOS leg cross-checks aarch64 from an
+      # Intel host and cannot execute tests, and its store already defaults to
+      # the keyring 3 naming. Linux runs this in the full test job.
+      - name: Test credential store naming
+        if: matrix.platform == 'windows'
+        run: cargo test -p core credential_store -- --test-threads=1
+        working-directory: ./v4
+
   coverage:
     name: Coverage Gates
     needs: [lint]

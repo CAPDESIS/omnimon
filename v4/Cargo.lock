@@ -960,6 +960,7 @@ dependencies = [
  "hkdf",
  "keyring-core",
  "libc",
+ "linux-keyutils",
  "linux-keyutils-keyring-store",
  "mockito",
  "pcap",
