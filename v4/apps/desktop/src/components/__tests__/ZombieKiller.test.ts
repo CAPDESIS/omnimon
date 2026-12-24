@@ -595,4 +595,73 @@ describe("ZombieKiller", () => {
     expect(screen.getByText("proc-c")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("moves focus into the dialog on mount and restores focus to the trigger on unmount (#344)", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Open Zombie Killer";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    try {
+      const { unmount } = render(ZombieKiller, { props: { onclose: vi.fn() } });
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      unmount();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it("traps Tab and Shift+Tab inside the dialog (#344)", async () => {
+    render(ZombieKiller, { props: { onclose: vi.fn() } });
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.querySelector(".zk-grid")).not.toBeNull());
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => !el.hasAttribute("disabled") && el.tabIndex >= 0);
+    expect(focusables.length).toBeGreaterThanOrEqual(2);
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+
+    last.focus();
+    const tabEvent = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    last.dispatchEvent(tabEvent);
+    expect(tabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    const shiftTabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    first.dispatchEvent(shiftTabEvent);
+    expect(shiftTabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+  });
+
+  it("closes on Escape from a form input and restores focus to the trigger (#344)", async () => {
+    const onclose = vi.fn();
+    const trigger = document.createElement("button");
+    trigger.textContent = "Open Zombie Killer";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    try {
+      const { unmount } = render(ZombieKiller, { props: { onclose } });
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog.querySelector(".zk-grid")).not.toBeNull());
+      const input = dialog.querySelector<HTMLInputElement>('input[type="number"]');
+      expect(input).not.toBeNull();
+      input!.focus();
+      await fireEvent.keyDown(input!, { key: "Escape" });
+      expect(onclose).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
 });

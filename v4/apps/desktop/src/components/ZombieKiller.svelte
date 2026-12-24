@@ -15,6 +15,7 @@
   import { t } from "../lib/i18n";
   import { formatBytes } from "../lib/formatting";
   import { confirmAction } from "../lib/confirm";
+  import { focusFirstFocusable, rememberActiveElement, restoreFocus, trapFocus } from "../lib/focusTrap";
   import { toast } from "../stores/toasts";
 
   interface Props {
@@ -45,6 +46,7 @@
   let newBlocklistEntry = $state("");
   let error = $state<string | null>(null);
   let unlisten: UnlistenFn | null = null;
+  let dialogEl = $state<HTMLDivElement | undefined>();
 
   let minUptimeDays = $derived(Math.round(config.minUptimeSecs / SECONDS_IN_DAY));
   let sustainedMinutes = $derived(Math.round(config.sustainedSecs / 60));
@@ -253,6 +255,26 @@
   onDestroy(() => {
     if (unlisten) unlisten();
   });
+
+  // Focus management (#344): move focus into the dialog on open, trap Tab,
+  // close on Escape, and restore focus to the trigger on close.
+  onMount(() => {
+    const previouslyFocused = rememberActiveElement();
+    focusFirstFocusable(dialogEl);
+    return () => restoreFocus(previouslyFocused);
+  });
+
+  function handleBackdropKeydown(event: KeyboardEvent) {
+    if (event.key === "Tab") {
+      trapFocus(event, dialogEl);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onclose();
+    }
+  }
 </script>
 
 <div
@@ -261,8 +283,9 @@
   onclick={(event: MouseEvent) => {
     if (event.target === event.currentTarget) onclose();
   }}
+  onkeydown={handleBackdropKeydown}
 >
-  <div class="zk-dialog" role="dialog" aria-modal="true" aria-labelledby="zk-title">
+  <div class="zk-dialog" role="dialog" aria-modal="true" aria-labelledby="zk-title" bind:this={dialogEl} tabindex="-1">
     <header class="zk-header">
       <div class="zk-title-wrap">
         <Skull size={20} aria-hidden="true" />
