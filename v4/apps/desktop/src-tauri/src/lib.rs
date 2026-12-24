@@ -1096,10 +1096,10 @@ fn save_cloud_key(key: String) -> Result<(), String> {
 /// never cross into the webview: only this boolean does, mirroring
 /// `check_api_key`. `NoEntry` is the normal "nothing saved yet" state,
 /// not an error; real keyring failures still propagate.
-fn cloud_key_present(result: Result<String, keyring::Error>) -> Result<bool, String> {
+fn cloud_key_present(result: Result<String, keyring_core::Error>) -> Result<bool, String> {
     match result {
         Ok(_) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(keyring_core::Error::NoEntry) => Ok(false),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -1108,7 +1108,7 @@ fn cloud_key_present(result: Result<String, keyring::Error>) -> Result<bool, Str
 #[tracing::instrument(skip_all)]
 #[allow(dead_code)]
 fn has_cloud_key() -> Result<bool, String> {
-    let entry = keyring::Entry::new(
+    let entry = macmon_core::credential_store::keyring_entry(
         macmon_core::cloud::CN_KEYRING_SERVICE,
         macmon_core::cloud::CN_KEYRING_ACCOUNT,
     )
@@ -2015,7 +2015,9 @@ mod tests {
     fn hermetic_keychain() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+            keyring_core::set_default_store(
+                keyring_core::mock::Store::new().expect("mock credential store"),
+            );
         });
     }
 
@@ -2208,11 +2210,11 @@ mod tests {
             Ok(true)
         );
         assert_eq!(
-            super::cloud_key_present(Err(keyring::Error::NoEntry)),
+            super::cloud_key_present(Err(keyring_core::Error::NoEntry)),
             Ok(false)
         );
         let failure =
-            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+            keyring_core::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
         assert!(super::cloud_key_present(Err(failure)).is_err());
     }
 

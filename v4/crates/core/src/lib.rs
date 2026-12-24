@@ -7,6 +7,7 @@ pub mod audit_trail;
 pub mod backup;
 pub mod browser;
 pub mod cloud;
+pub mod credential_store;
 pub mod crypto;
 pub mod killer;
 pub mod logging;

@@ -297,7 +297,9 @@ mod tests {
     fn hermetic_ai_env() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+            keyring_core::set_default_store(
+                keyring_core::mock::Store::new().expect("mock credential store"),
+            );
             std::env::set_var(
                 "OMNIMON_OLLAMA_API_URL",
                 "http://127.0.0.1:1/v1/chat/completions",

@@ -14,7 +14,7 @@ sysinfo = "0.30"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 futures-util = "0.3"
-keyring = { version = "3", default-features = false }
+keyring-core = "1"
 aes-gcm = "0.11"
 base64 = "0.22"
 rand = "0.8"
@@ -31,19 +31,19 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", default-features = false, features = ["apple-native"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 pcap = { version = "1", optional = true }
 plist = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", default-features = false, features = ["linux-native"] }
+linux-keyutils-keyring-store = "1"
 aya = { version = "0.13", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3", default-features = false, features = ["windows-native"] }
+windows-native-keyring-store = "1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
