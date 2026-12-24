@@ -19,8 +19,8 @@ export interface ChatMessage {
  * Scrolls a container element to the bottom on the next animation frame.
  * Useful for auto-scrolling chat message lists after new messages arrive.
  */
-export function scrollToBottom(container: HTMLElement | undefined): void {
-  requestAnimationFrame(() => {
+export function scrollToBottom(container: HTMLElement | undefined): number {
+  return requestAnimationFrame(() => {
     if (container) {
       container.scrollTop = container.scrollHeight;
     }

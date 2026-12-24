@@ -133,7 +133,7 @@
       </tr>
     </thead>
     <tbody>
-      {#each sortedConnections as conn}
+      {#each sortedConnections as conn, i (`${connectionKey(conn)}-${i}`)}
         <tr
           tabindex="0"
           aria-expanded={expandedRow === connectionKey(conn)}

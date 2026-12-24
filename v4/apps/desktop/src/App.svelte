@@ -821,7 +821,8 @@
 
   $effect(() => {
     if (showSettings) {
-      requestAnimationFrame(() => focusFirstFocusable(settingsModalEl));
+      const rafId = requestAnimationFrame(() => focusFirstFocusable(settingsModalEl));
+      return () => cancelAnimationFrame(rafId);
     }
   });
   let activeTab = $state<"processes" | "network" | "browser" | "aichat" | "settings">("processes");
