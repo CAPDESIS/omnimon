@@ -191,7 +191,7 @@ describe("AIChat", () => {
     const { container } = render(AIChat);
     const textarea = container.querySelector("textarea.chat-input");
     expect(textarea).not.toBeNull();
-    expect(textarea!.getAttribute("aria-label")).toBeTruthy();
+    expect(textarea!.getAttribute("aria-label")).toMatch(/\S/);
   });
 
   it("muestra mensajes en la lista", async () => {
@@ -433,7 +433,7 @@ describe("AIChat", () => {
     for (const preset of AI_PRESETS) {
       expect(preset.id.trim().length).toBeGreaterThan(0);
       expect(preset.label.trim().length).toBeGreaterThan(0);
-      expect(preset.icon).toBeTruthy();
+      expect(preset.icon).not.toBeNull();
       expect(typeof preset.icon).toBe("function");
       expect(preset.prompt.trim().length).toBeGreaterThan(0);
       expect(["performance", "security", "network", "general"]).toContain(preset.category);
