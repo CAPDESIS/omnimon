@@ -31,6 +31,7 @@ import { notificationLevel } from "../preferences";
 import { processes } from "../processes";
 import * as ipcModule from "../../lib/ipc";
 import { askAiRequest, focusNetworkRequest } from "../uiActions";
+import { locale } from "../../lib/i18n";
 import { listen } from "@tauri-apps/api/event";
 
 const mockListen = vi.mocked(listen);
@@ -501,12 +502,14 @@ describe("alerts store", () => {
 describe("Smart Health Alerts", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    locale.set("en");
     vi.spyOn(ipcModule, "ipcAnalyzeContext").mockResolvedValue("Explicación mockeada de IA");
     _resetAlerts();
     _resetToasts();
   });
 
   afterEach(() => {
+    locale.set("en");
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -538,7 +541,7 @@ describe("Smart Health Alerts", () => {
 
     const alerts = get(smartAlerts);
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].problem).toContain("Alto uso de CPU (90%)");
+    expect(alerts[0].problem).toContain("High CPU usage (90%)");
     expect(alerts[0].updateCount).toBe(1);
   });
 
@@ -715,7 +718,7 @@ describe("Smart Health Alerts", () => {
     evaluateAlerts(stats, [proc]); await vi.advanceTimersByTimeAsync(5000);
 
     expect(get(smartAlerts)).toHaveLength(1);
-    expect(get(smartAlerts)[0].problem).toContain("Memoria RAM casi llena");
+    expect(get(smartAlerts)[0].problem).toContain("RAM memory nearly full");
     expect(get(smartAlerts)[0].problem).toContain("Memory Hog");
   });
 
@@ -728,7 +731,7 @@ describe("Smart Health Alerts", () => {
     evaluateAlerts(stats, [proc]); await vi.advanceTimersByTimeAsync(5000);
 
     expect(get(smartAlerts)).toHaveLength(1);
-    expect(get(smartAlerts)[0].problem).toContain("Alta actividad de Disco");
+    expect(get(smartAlerts)[0].problem).toContain("High disk activity");
   });
 
   it("smart alert swallowea fallos del analisis AI", async () => {
@@ -836,5 +839,73 @@ describe("Smart Health Alerts", () => {
     expect(analyzeSpy).toHaveBeenCalledTimes(2);
     expect(get(smartAlerts)).toHaveLength(1);
     expect(get(smartAlerts)[0].explanation).toBe("Recovered explanation");
+  });
+
+  it("localizes smart alert problems and AI prompt in English when locale is en (#156)", async () => {
+    const analyzeSpy = vi.spyOn(ipcModule, "ipcAnalyzeContext").mockResolvedValue("Plain explanation");
+    const stats = makeStats();
+    const cpuProc = makeProc({ name: "CpuHog", cpu_pct: 207 });
+
+    evaluateAlerts(stats, [cpuProc]); await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [cpuProc]); await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [cpuProc]); await vi.advanceTimersByTimeAsync(5000);
+
+    expect(get(smartAlerts)[0].problem).toBe("High CPU usage (207% (2.1 cores)) by CpuHog");
+    expect(get(smartAlerts)[0].problem).not.toContain("Alto uso de CPU");
+    const cpuPayload = analyzeSpy.mock.calls[0][0];
+    expect(cpuPayload).toContain("SYSTEM INSTRUCTION:");
+    expect(cpuPayload).toContain("TELEMETRY DATA:");
+    expect(cpuPayload).toContain("Respond in English");
+
+    _resetAlerts();
+    analyzeSpy.mockClear();
+    evaluateAlerts(makeStats({ ram_used_pct: 40 }), [
+      makeProc({ name: "DiskHog", cpu_pct: 10, disk_read_mb: 350, disk_write_mb: 200 }),
+    ]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)[0].problem).toBe("High disk activity (Read/Write) by DiskHog");
+    expect(get(smartAlerts)[0].problem).not.toContain("Alta actividad de disco");
+
+    _resetAlerts();
+    analyzeSpy.mockClear();
+    evaluateAlerts(makeStats({ ram_used_pct: 95 }), [
+      makeProc({ name: "RamHog", cpu_pct: 10, ram_mb: 2048 }),
+    ]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)[0].problem).toBe("RAM memory nearly full (90%+). RamHog is the top consumer");
+    expect(get(smartAlerts)[0].problem).not.toContain("Memoria RAM casi llena");
+  });
+
+  it("localizes smart alert problems and AI prompt in Spanish when locale is es (#156)", async () => {
+    locale.set("es");
+    const analyzeSpy = vi.spyOn(ipcModule, "ipcAnalyzeContext").mockResolvedValue("Explicación breve");
+    const stats = makeStats();
+    const cpuProc = makeProc({ name: "CpuHog", cpu_pct: 207 });
+
+    evaluateAlerts(stats, [cpuProc]); await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [cpuProc]); await vi.advanceTimersByTimeAsync(5000);
+    evaluateAlerts(stats, [cpuProc]); await vi.advanceTimersByTimeAsync(5000);
+
+    expect(get(smartAlerts)[0].problem).toBe("Alto uso de CPU (207% (2.1 núcleos)) por CpuHog");
+    const cpuPayload = analyzeSpy.mock.calls[0][0];
+    expect(cpuPayload).toContain("INSTRUCCIÓN DEL SISTEMA:");
+    expect(cpuPayload).toContain("DATOS DE TELEMETRÍA:");
+    expect(cpuPayload).toContain("Responde en español");
+
+    _resetAlerts();
+    analyzeSpy.mockClear();
+    evaluateAlerts(makeStats({ ram_used_pct: 40 }), [
+      makeProc({ name: "DiskHog", cpu_pct: 10, disk_read_mb: 350, disk_write_mb: 200 }),
+    ]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)[0].problem).toBe("Alta actividad de disco (Lectura/Escritura) por DiskHog");
+
+    _resetAlerts();
+    analyzeSpy.mockClear();
+    evaluateAlerts(makeStats({ ram_used_pct: 95 }), [
+      makeProc({ name: "RamHog", cpu_pct: 10, ram_mb: 2048 }),
+    ]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(get(smartAlerts)[0].problem).toBe("Memoria RAM casi llena (90%+). RamHog es el mayor consumidor");
   });
 });

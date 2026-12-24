@@ -4,7 +4,7 @@ import type { AlertRule } from "../lib/aiConfigBridge";
 import type { DynamicAlert, NetworkAlert, ProcessEntry, SystemStats } from "../lib/types";
 import { toast } from "./toasts";
 import { ipcAnalyzeContext } from "../lib/ipc";
-import { t } from "../lib/i18n";
+import { t, resolvedLocale } from "../lib/i18n";
 import { logger } from "../lib/logger";
 import { formatDynamicAlertMessage, formatDynamicAlertTitle, formatLocalizedLabel, formatNetworkAlertDetails, formatNetworkAlertMessage } from "../lib/localizedUi";
 import { aiProviderConfig, notificationLevel } from "./preferences";
@@ -248,17 +248,17 @@ async function evaluateSmartHealth(stats: SystemStats, processes: ProcessEntry[]
   if (topSustainedCpu) {
     const cpuPct = topSustainedCpu.cpu_pct;
     const cpuLabel = cpuPct > 100
-      ? `${cpuPct.toFixed(0)}% (${(cpuPct / 100).toFixed(1)} cores)`
+      ? t("smartAlerts.cpuCores", { pct: cpuPct.toFixed(0), cores: (cpuPct / 100).toFixed(1) })
       : `${cpuPct.toFixed(0)}%`;
-    problem = `Alto uso de CPU (${cpuLabel}) por ${sanitizeProcessName(topSustainedCpu.name)}`;
+    problem = t("smartAlerts.problemHighCpu", { cpu: cpuLabel, name: sanitizeProcessName(topSustainedCpu.name) });
     targetProc = topSustainedCpu;
   } else if (topDisk && (topDisk.disk_read_mb + topDisk.disk_write_mb) > 500) {
-    problem = `Alta actividad de Disco (Lectura/Escritura) por ${sanitizeProcessName(topDisk.name)}`;
+    problem = t("smartAlerts.problemHighDisk", { name: sanitizeProcessName(topDisk.name) });
     targetProc = topDisk;
   } else if (stats.ram_used_pct > 90) {
     const topRam = [...processes].sort((a,b) => b.ram_mb - a.ram_mb)[0];
     if (topRam) {
-       problem = `Memoria RAM casi llena (90%+). ${sanitizeProcessName(topRam.name)} es el mayor consumidor`;
+       problem = t("smartAlerts.problemHighRam", { name: sanitizeProcessName(topRam.name) });
        targetProc = topRam;
     }
   }
@@ -279,21 +279,31 @@ async function evaluateSmartHealth(stats: SystemStats, processes: ProcessEntry[]
   const numCores = navigator.hardwareConcurrency || 1;
   const sysTotalCpu = (processes.reduce((sum, p) => sum + p.cpu_pct, 0) / numCores).toFixed(2);
 
-  const prompt = `Actúas como un 'Health Report' traductor de telemetría para usuarios no técnicos.
+  const lang = get(resolvedLocale);
+  const isSpanish = lang === "es";
+  const prompt = isSpanish
+    ? `Actúas como un 'Health Report' traductor de telemetría para usuarios no técnicos.
 Se detectó una anomalía de hardware: ${problem}. 
 Genera una explicación muy breve (1-2 oraciones) usando términos coloquiales (ej. peras y manzanas) de por qué esto podría estar pasando y qué significa para la computadora. Responde en español y no uses lenguaje técnico complejo.
 
-IMPORTANTE: Cuando reportes uso de CPU de un proceso, SIEMPRE aclara que el porcentaje es relativo a un solo core. Si el sistema tiene N cores, el impacto real en el sistema es cpu_pct/N. No generes alertas de 'alto uso de CPU' si el impacto real en el sistema total es menor al 25%. Ejemplo: Si un proceso usa 88% de un core en una máquina de 8 cores, el impacto real es 11% — esto NO es una alerta de alto uso.`;
-  
+IMPORTANTE: Cuando reportes uso de CPU de un proceso, SIEMPRE aclara que el porcentaje es relativo a un solo core. Si el sistema tiene N cores, el impacto real en el sistema es cpu_pct/N. No generes alertas de 'alto uso de CPU' si el impacto real en el sistema total es menor al 25%. Ejemplo: Si un proceso usa 88% de un core en una máquina de 8 cores, el impacto real es 11% — esto NO es una alerta de alto uso.`
+    : `You act as a 'Health Report' telemetry translator for non-technical users.
+A hardware anomaly was detected: ${problem}.
+Generate a very brief explanation (1-2 sentences) in plain language explaining why this might be happening and what it means for the computer. Respond in English and avoid complex jargon.
+
+IMPORTANT: When reporting process CPU usage, ALWAYS clarify that the percentage is relative to a single core. If the system has N cores, the real system-wide impact is cpu_pct/N. Do not report 'high CPU usage' if the real total system impact is below 25%. Example: If a process uses 88% of one core on an 8-core machine, the real impact is 11% — this is NOT a high system CPU alert.`;
+
   const ctxStr = JSON.stringify({
     system_info: {
-       cpu_total_system_pct: `${sysTotalCpu}% (de ${numCores} cores)`,
+       cpu_total_system_pct: isSpanish ? `${sysTotalCpu}% (de ${numCores} cores)` : `${sysTotalCpu}% (across ${numCores} cores)`,
        ram_total_used_pct: stats.ram_used_pct,
        ram_total_gb: stats.ram_total_gb
     },
     target_process: {
        name: targetProc.name,
-       cpu_process_pct: `${targetProc.cpu_pct.toFixed(2)}% (esto es porcentaje de UN core, NO del total)`,
+       cpu_process_pct: isSpanish
+         ? `${targetProc.cpu_pct.toFixed(2)}% (esto es porcentaje de UN core, NO del total)`
+         : `${targetProc.cpu_pct.toFixed(2)}% (percentage of ONE core, NOT total system CPU)`,
        cpu_real_impact_pct: `${(targetProc.cpu_pct / numCores).toFixed(2)}%`,
        ram_mb: targetProc.ram_mb,
        disk_r: targetProc.disk_read_mb,
@@ -308,7 +318,9 @@ IMPORTANTE: Cuando reportes uso de CPU de un proceso, SIEMPRE aclara que el porc
 
   const cfg = get(aiProviderConfig);
   try {
-     const reqPayload = `INSTRUCCIÓN DEL SISTEMA:\n${prompt}\n\nDATOS DE TELEMETRÍA:\n${ctxStr}`;
+     const reqPayload = isSpanish
+       ? `INSTRUCCIÓN DEL SISTEMA:\n${prompt}\n\nDATOS DE TELEMETRÍA:\n${ctxStr}`
+       : `SYSTEM INSTRUCTION:\n${prompt}\n\nTELEMETRY DATA:\n${ctxStr}`;
       const explanation = await ipcAnalyzeContext(reqPayload, cfg.provider, cfg.model);
       smartAnomalyLog.set(anomalyKey, Date.now());
      

@@ -747,7 +747,11 @@
     "title": "Reporte de Salud",
     "moreAlerts": "+{count} alertas más",
     "closeAll": "Cerrar todas",
-    "updatedCount": "Actualizada {count}x"
+    "updatedCount": "Actualizada {count}x",
+    "cpuCores": "{pct}% ({cores} núcleos)",
+    "problemHighCpu": "Alto uso de CPU ({cpu}) por {name}",
+    "problemHighDisk": "Alta actividad de disco (Lectura/Escritura) por {name}",
+    "problemHighRam": "Memoria RAM casi llena (90%+). {name} es el mayor consumidor"
   },
   "tray": {
     "stillRunningTitle": "OmniMon sigue en ejecución",
