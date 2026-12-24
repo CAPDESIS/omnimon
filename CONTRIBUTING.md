@@ -68,14 +68,21 @@ OmniMon runs natively on **macOS, Windows, and Linux**. All features must be sup
 
 ## Workflow and Pull Requests
 
-1. Fork the project and work on a descriptive branch: `feat/my-feature` or `fix/my-fix`.
+1. Use a fork for external contributions. Choose a descriptive branch, such as `feat/my-feature` or `fix/my-fix`.
 2. Keep changes focused — avoid mixing frontend logic in native core crates without IPC justification.
 3. **Before submitting:** verify your code meets standards:
    ```bash
    cd v4
    make test-all
    ```
-4. Open a Pull Request against `main` describing what problem your code solves and how to test it.
+4. Describe the problem and how to test your fix in the pull request.
+   Forks do not run the internal admission check. Coordinate with a maintainer
+   to review the patch. Maintainers should check [the integration guide](AGENTS.md)
+   before branching and again before opening a PR. In active mode, branch
+   from `origin/develop` and target `develop`. Wait for `Verify integration diff`
+   on the current base and head. A successful admission only checks the diff.
+   The supervisor runs full CI on the batch before merging it into `main`.
+   Signing and publishing are separate release operations.
 
 ## Code Style
 
@@ -181,10 +188,18 @@ OmniMon se ejecuta nativamente en **macOS, Windows y Linux**. Toda nueva funcion
 
 ## Flujo de Trabajo
 
-1. Haz fork y trabaja en una rama descriptiva: `feat/nueva-funcion` o `fix/correccion`.
+1. Para contribuciones externas, haz un fork. Usa una rama descriptiva como `feat/nueva-funcion` o `fix/correccion`.
 2. Mantén los cambios enfocados.
 3. Verifica antes de enviar: `cd v4 && make test-all`
-4. Abre un Pull Request contra `main` describiendo qué problema resuelve.
+4. Describe en el PR qué problema resuelve el cambio y cómo probarlo.
+   Los forks no ejecutan la admisión interna. Coordina la revisión del parche
+   con un mantenedor. Si trabajas dentro del repositorio,
+   consulta [la guía de integración](AGENTS.md) antes de crear la rama y de
+   abrir el PR. En modo activo, parte de `origin/develop` y apunta a `develop`.
+   Espera que pase `Verify integration diff` con la base y la cabecera vigentes.
+   La admisión solo comprueba las diferencias. El supervisor ejecuta la CI
+   completa del lote antes de integrarlo en `main`. La firma y la publicación
+   de versiones se realizan por separado.
 
 ## Convención de Commits
 
