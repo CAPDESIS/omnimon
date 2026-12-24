@@ -23,8 +23,12 @@ test.describe("empty metrics state (#163)", () => {
   });
 
   test("shows empty state and keeps table headers visible", async ({ page }) => {
-    await gotoApp(page);
-    await expect(page.getByRole("table")).toBeVisible();
+    await page.goto("/");
+    await expect(page).toHaveTitle(/OmniMon/);
+    await expect(page.getByRole("textbox", { name: /Search processes/i })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByRole("table", { name: /Process list/i })).toBeVisible();
     await expect(page.getByText("Name")).toBeVisible();
     await expect(page.getByText("No processes to show")).toBeVisible();
   });
@@ -43,6 +47,7 @@ test.describe("kill confirmation cancel vs accept (#163)", () => {
 
     const checkbox = page.getByRole("checkbox", { name: /Chrome Helper/i });
     await checkbox.check();
+    await page.locator(".table-wrap .sort-button").first().focus();
     await page.keyboard.press("Delete");
 
     const dialog = page.getByRole("alertdialog");
@@ -58,6 +63,7 @@ test.describe("kill confirmation cancel vs accept (#163)", () => {
     );
     expect(callsAfterCancel).toBe(0);
 
+    await page.locator(".table-wrap .sort-button").first().focus();
     await page.keyboard.press("Delete");
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "Yes", exact: true }).click();
@@ -92,6 +98,7 @@ test.describe("kill error path (#163)", () => {
     await disableGrouping(page);
 
     await page.getByRole("checkbox", { name: /Chrome Helper/i }).check();
+    await page.locator(".table-wrap .sort-button").first().focus();
     await page.keyboard.press("Delete");
 
     const dialog = page.getByRole("alertdialog");
