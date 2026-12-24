@@ -572,4 +572,20 @@ describe("ChromeTabManager", () => {
       expect(calls).toHaveLength(2);
     });
   });
+
+  it("renders empty state with Recheck button when no browser sections exist (#130)", async () => {
+    browserTabs.set([]);
+    processes.set([]);
+    mockInvoke.mockResolvedValue([]);
+
+    render(ChromeTabManager);
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("No matching tabs");
+    const recheck = screen.getByRole("button", { name: "Recheck" });
+    await fireEvent.click(recheck);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("get_browser_tabs");
+    });
+  });
 });

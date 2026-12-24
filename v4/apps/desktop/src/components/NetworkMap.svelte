@@ -988,6 +988,8 @@
           onkeydown={onResizeKeydown}
         ></div>
       </div>
+    {:else}
+      <div class="empty-state" role="status">{t("network.waiting")}</div>
     {/if}
 </div>
 
