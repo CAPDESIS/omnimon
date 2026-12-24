@@ -81,7 +81,7 @@ class DocumentationContracts(unittest.TestCase):
     def test_cli_manual_tracks_preset_ids_and_optional_args(self):
         settings_source = read("v4/crates/core/src/settings.rs")
         self.assertIn('id: "battery".to_string()', settings_source)
-        cli_source = read("v4/crates/cli/src/lib.rs")
+        cli_source = read("v4/crates/cli/src/args.rs")
         self.assertIn("pubkey: Option<String>", cli_source)
         manual = read("docs/CLI_MANUAL.md")
         reference = read("COMMANDS_REFERENCE.md")
