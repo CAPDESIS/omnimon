@@ -111,9 +111,10 @@ describe("NetworkMap", () => {
     });
   });
 
-  it("renders nothing when no connections", () => {
+  it("renders waiting empty state when no connections (#130)", () => {
     render(NetworkMap);
     expect(screen.queryByText("Chrome")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for real network activity...");
   });
 
   it("shows content directly when connections exist", () => {

@@ -434,6 +434,11 @@
       {@render tabSection(section)}
     {/each}
   </div>
+{:else if !$browserTabsError && !shouldShowCdpHelp}
+  <div class="tab-empty" role="status">
+    <span>{t("common.noMatchingTabs")}</span>
+    <button type="button" class="cdp-help-recheck" onclick={() => fetchBrowserTabs()}>{t("cdpHelp.recheck")}</button>
+  </div>
 {/if}
 
 <style>
