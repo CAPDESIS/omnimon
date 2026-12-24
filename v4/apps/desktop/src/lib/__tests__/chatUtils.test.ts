@@ -23,6 +23,16 @@ describe("chatUtils", () => {
     expect(() => scrollToBottom(undefined)).not.toThrow();
   });
 
+  it("retorna el id de requestAnimationFrame para poder cancelarlo (#164)", () => {
+    const container = document.createElement("div");
+    const raf = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(4242);
+
+    const rafId = scrollToBottom(container);
+
+    expect(rafId).toBe(4242);
+    raf.mockRestore();
+  });
+
   it("redimensiona textarea hasta el maximo permitido", () => {
     const textarea = document.createElement("textarea");
     Object.defineProperty(textarea, "scrollHeight", { value: 260, configurable: true });

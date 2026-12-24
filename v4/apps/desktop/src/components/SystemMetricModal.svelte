@@ -67,7 +67,8 @@
   }
 
   onMount(() => {
-    requestAnimationFrame(() => focusFirstFocusable(modalEl));
+    const rafId = requestAnimationFrame(() => focusFirstFocusable(modalEl));
+    return () => cancelAnimationFrame(rafId);
   });
 
   function metricTitle(kind: MetricKind): string {

@@ -420,6 +420,7 @@
   });
 
   // Recreate chart when theme changes — ONLY track $theme
+  let themeReinitRafId: number | null = null;
   $effect(() => {
     const _ = $theme;
     untrack(() => {
@@ -427,13 +428,21 @@
       if (chartInstance) {
         destroyChart();
         chartLoadFailed = false;
-        requestAnimationFrame(() => {
+        if (themeReinitRafId !== null) cancelAnimationFrame(themeReinitRafId);
+        themeReinitRafId = requestAnimationFrame(() => {
+          themeReinitRafId = null;
           if (trafficChartEl && !collapsed && activeTab === "traffic") {
             initTrafficChart(trafficChartEl);
           }
         });
       }
     });
+    return () => {
+      if (themeReinitRafId !== null) {
+        cancelAnimationFrame(themeReinitRafId);
+        themeReinitRafId = null;
+      }
+    };
   });
 
   // Push traffic updates in real time
