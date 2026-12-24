@@ -1,7 +1,7 @@
 //! DNS reverse lookup cache and bounded concurrent hostname resolution.
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use super::platform_unix::wait_with_timeout;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+use super::wait_with_timeout;
 use super::NetworkConnection;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;

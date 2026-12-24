@@ -3,7 +3,9 @@ use super::platform_unix::*;
 use super::platform_windows::*;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::time::Duration;
+use std::time::Instant;
 
 use super::*;
 use std::net::{Ipv4Addr, Ipv6Addr};

@@ -2,10 +2,14 @@
 
 #[cfg(any(target_os = "windows", test))]
 use super::{detect_tls_port, parse_addr_port, ConnectionState, NetworkConnection, Protocol};
+#[cfg(target_os = "windows")]
+use super::{wait_with_timeout, COMMAND_TIMEOUT_SECS};
 #[cfg(any(target_os = "windows", test))]
 use std::collections::HashMap;
 #[cfg(any(target_os = "windows", test))]
 use std::net::IpAddr;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Windows implementation
