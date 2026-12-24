@@ -90,6 +90,29 @@ export function t(key: string, params?: Record<string, string | number>): string
   return interpolate(value, params);
 }
 
+const pluralRulesCache = new Map<string, Intl.PluralRules>();
+
+function getPluralRules(lang: string): Intl.PluralRules {
+  let rules = pluralRulesCache.get(lang);
+  if (!rules) {
+    rules = new Intl.PluralRules(lang);
+    pluralRulesCache.set(lang, rules);
+  }
+  return rules;
+}
+
+export function tPlural(
+  count: number,
+  singularKey: string,
+  pluralKey: string,
+  params?: Record<string, string | number>,
+): string {
+  trackLocale();
+  const lang = get(resolvedLocale);
+  const key = getPluralRules(lang).select(count) === "one" ? singularKey : pluralKey;
+  return t(key, { count, ...params });
+}
+
 export function initI18n(savedLocale?: LocaleCode): void {
   if (savedLocale && (savedLocale === "en" || savedLocale === "es" || savedLocale === "auto")) {
     locale.set(savedLocale);

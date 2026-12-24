@@ -4,7 +4,7 @@
   import { ipcCloseBrowserTab, ipcFocusBrowserTab, ipcCheckCdpAvailability } from "../lib/ipc";
   import { browserTabs, browserTabsError, chromeProcesses, fetchBrowserTabs } from "../stores/processes";
   import { confirmAction } from "../lib/confirm";
-  import { t } from "../lib/i18n";
+  import { t, tPlural } from "../lib/i18n";
   import { detectBrowser } from "../lib/browser";
   import { toast } from "../stores/toasts";
   import { onMount } from "svelte";
@@ -290,9 +290,9 @@
       <span class="browser-title">{section.name}</span>
       <span class="browser-meta">
         {#if section.tabs.length < section.totalTabs}
-          {section.totalTabs !== 1 ? t("tabs.tabCountFilteredPlural", { count: section.tabs.length, total: section.totalTabs }) : t("tabs.tabCountFiltered", { count: section.tabs.length, total: section.totalTabs })}
+          {tPlural(section.totalTabs, "tabs.tabCountFiltered", "tabs.tabCountFilteredPlural", { count: section.tabs.length, total: section.totalTabs })}
         {:else}
-          {section.tabs.length !== 1 ? t("tabs.tabCountPlural", { count: section.tabs.length }) : t("tabs.tabCount", { count: section.tabs.length })}
+          {tPlural(section.tabs.length, "tabs.tabCount", "tabs.tabCountPlural", { count: section.tabs.length })}
         {/if}
         &middot; <span style="color: {ramColor(section.totalRam)}">{t("tabs.mb", { value: section.totalRam.toFixed(0) })}</span>
       </span>

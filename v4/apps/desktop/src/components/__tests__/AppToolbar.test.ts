@@ -119,4 +119,38 @@ describe("AppToolbar", () => {
     await fireEvent.change(screen.getAllByLabelText("AI profile")[0], { target: { value: "gaming" } });
     expect(onchangepofile).toHaveBeenCalledWith("gaming");
   });
+
+  it("does not emit raw dynamic i18n keys for unknown profile IDs (#155)", () => {
+    render(AppToolbar, {
+      props: {
+        searchValue: "",
+        onsearch: vi.fn(),
+        onclearsearch: vi.fn(),
+        selectedCount: 0,
+        selectedRamMB: 0,
+        grouping: false,
+        totalFindings: 0,
+        aiLoading: false,
+        aiProfile: "custom_profile",
+        fontSize: 12,
+        onselectall: vi.fn(),
+        onselectnone: vi.fn(),
+        onkillselected: vi.fn(),
+        ontogglegrouping: vi.fn(),
+        onchangepofile: vi.fn(),
+        onanalyze: vi.fn(),
+        onopensecurity: vi.fn(),
+        ontoggledashboard: vi.fn(),
+        dashboardCollapsed: false,
+        ontoggleautomations: vi.fn(),
+        onopenplugins: vi.fn(),
+        onopensettings: vi.fn(),
+        onopenhelp: vi.fn(),
+        ondecreasefont: vi.fn(),
+        onincreasefont: vi.fn(),
+      },
+    });
+
+    expect(screen.queryByText("toolbar.custom_profileDesc")).not.toBeInTheDocument();
+  });
 });

@@ -6,6 +6,7 @@
     dashboardLayout,
     refreshInterval,
     DEFAULT_REFRESH_INTERVAL_MS,
+    MIN_POLL_INTERVAL_MS,
     favoriteProcesses,
     notificationLevel,
     aiPrivacyMode,
@@ -105,7 +106,7 @@
       $notificationLevel = "all";
     } else if (preset === "power") {
       $dashboardLayout = "expanded";
-      $refreshInterval = 500;
+      $refreshInterval = MIN_POLL_INTERVAL_MS;
       $notificationLevel = "critical";
     }
   }

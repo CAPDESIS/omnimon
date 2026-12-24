@@ -5,7 +5,7 @@
   import { COLUMN_KEYS } from "../stores/preferences";
   import { toggleSelect, selectedPids, focusedPid, browserTabs } from "../stores/processes";
   import { fontSize, moveColumnToIndex, favoriteProcesses } from "../stores/preferences";
-  import { t } from "../lib/i18n";
+  import { t, tPlural } from "../lib/i18n";
   import { formatRate, compareStringsNumeric, compareDurations } from "../lib/formatting";
   import { formatProcessState, formatProcessUptime } from "../lib/localizedUi";
   import { detectBrowser } from "../lib/browser";
@@ -74,9 +74,7 @@
     const browser = detectBrowser(proc);
     if (browser) {
       const count = tabCountByBrowser.get(browser);
-      if (count) return count !== 1
-        ? t("table.tabsOpenPlural", { count, browser })
-        : t("table.tabsOpen", { count, browser });
+      if (count) return tPlural(count, "table.tabsOpen", "table.tabsOpenPlural", { count, browser });
     }
     return proc.exec_name !== proc.name ? proc.exec_name : "";
   }
@@ -507,16 +505,9 @@
 {/snippet}
 
 <div class="table-wrap" bind:this={wrapEl} onscroll={onScroll}>
-  {#if processes.length === 0}
-    <EmptyState 
-      icon={SearchIcon} 
-      title={t("table.emptyTitle")} 
-      description={t("table.emptyDesc")} 
-    />
-  {:else}
-    <table aria-label={t("table.processList")}>
-      <thead>
-        <tr>
+  <table aria-label={t("table.processList")}>
+    <thead>
+      <tr>
         <th class="col-check" scope="col"><span class="sr-only">{t("table.select")}</span></th>
         {#each orderedVisibleCols as key (key)}
           {#if key === "name"}
@@ -562,25 +553,36 @@
       </tr>
     </thead>
     <tbody>
-      {#if topSpacerHeight > 0}
-        <tr class="spacer" aria-hidden="true"><td style="height:{topSpacerHeight}px" colspan={visibleColCount + 1}></td></tr>
-      {/if}
-      {#each visibleRows as row (row.kind === "process" ? `p-${row.pid}` : `g-${row.group.key}`)}
-        {#if row.kind === "process"}
-          {@const proc = processByPid.get(row.pid)}
-          {#if proc}
-            {@render processRow(proc)}
-          {/if}
-        {:else}
-          {@render groupHeaderRow(row.group)}
+      {#if processes.length === 0}
+        <tr class="empty-state-row">
+          <td colspan={visibleColCount + 1}>
+            <EmptyState
+              icon={SearchIcon}
+              title={t("table.emptyTitle")}
+              description={t("table.emptyDesc")}
+            />
+          </td>
+        </tr>
+      {:else}
+        {#if topSpacerHeight > 0}
+          <tr class="spacer" aria-hidden="true"><td style="height:{topSpacerHeight}px" colspan={visibleColCount + 1}></td></tr>
         {/if}
-      {/each}
-      {#if bottomSpacerHeight > 0}
-        <tr class="spacer" aria-hidden="true"><td style="height:{bottomSpacerHeight}px" colspan={visibleColCount + 1}></td></tr>
+        {#each visibleRows as row (row.kind === "process" ? `p-${row.pid}` : `g-${row.group.key}`)}
+          {#if row.kind === "process"}
+            {@const proc = processByPid.get(row.pid)}
+            {#if proc}
+              {@render processRow(proc)}
+            {/if}
+          {:else}
+            {@render groupHeaderRow(row.group)}
+          {/if}
+        {/each}
+        {#if bottomSpacerHeight > 0}
+          <tr class="spacer" aria-hidden="true"><td style="height:{bottomSpacerHeight}px" colspan={visibleColCount + 1}></td></tr>
+        {/if}
       {/if}
     </tbody>
   </table>
-  {/if}
 </div>
 
 <style>

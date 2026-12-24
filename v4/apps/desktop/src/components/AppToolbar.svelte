@@ -81,12 +81,26 @@
     onsetfont,
   }: Props = $props();
 
+  const PROFILE_LABEL_KEYS: Record<string, string> = {
+    general: "toolbar.general",
+    developer: "toolbar.developer",
+    gaming: "toolbar.gaming",
+    battery: "toolbar.batterySaver",
+  };
+
+  const PROFILE_DESC_KEYS: Record<string, string> = {
+    general: "toolbar.generalDesc",
+    developer: "toolbar.developerDesc",
+    gaming: "toolbar.gamingDesc",
+    battery: "toolbar.batteryDesc",
+  };
+
   function profileLabel(id: string): string {
-    return t(`toolbar.${id === "battery" ? "batterySaver" : id}`);
+    return PROFILE_LABEL_KEYS[id] ? t(PROFILE_LABEL_KEYS[id]) : id;
   }
 
   function profileDescription(id: string): string {
-    return t(`toolbar.${id === "battery" ? "batteryDesc" : `${id}Desc`}`);
+    return PROFILE_DESC_KEYS[id] ? t(PROFILE_DESC_KEYS[id]) : "";
   }
 </script>
 

@@ -1388,6 +1388,19 @@
     }
   }
 
+  @media print {
+    :global(.toast-container),
+    :global(.modal-backdrop),
+    :global(.smart-alerts-container),
+    :global(.toolbar-actions) {
+      display: none !important;
+    }
+    :global(body) {
+      overflow: visible !important;
+      height: auto !important;
+    }
+  }
+
   /* ==============================
      GLOBAL RESET & BASE
      ============================== */

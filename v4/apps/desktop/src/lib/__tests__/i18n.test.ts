@@ -1,7 +1,28 @@
 import { get } from "svelte/store";
 
-import { initI18n, locale, resolvedLocale, t } from "../i18n";
+import { initI18n, locale, resolvedLocale, t, tPlural } from "../i18n";
+import en from "../../locales/en.json";
+import es from "../../locales/es.json";
 import { localePreference } from "../../stores/preferences";
+
+function collectLeafEntries(obj: Record<string, unknown>, prefix = ""): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [k, v] of Object.entries(obj)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+      for (const [ck, cv] of collectLeafEntries(v as Record<string, unknown>, key)) {
+        out.set(ck, cv);
+      }
+    } else {
+      out.set(key, String(v));
+    }
+  }
+  return out;
+}
+
+function extractPlaceholders(value: string): string[] {
+  return [...value.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+}
 
 describe("i18n", () => {
   beforeEach(() => {
@@ -81,5 +102,35 @@ describe("i18n", () => {
     expect(t("settings.language")).toBe("Language");
 
     unsub();
+  });
+
+  it("keeps en.json and es.json leaf keys and placeholders in parity (#155)", () => {
+    const enLeaves = collectLeafEntries(en as Record<string, unknown>);
+    const esLeaves = collectLeafEntries(es as Record<string, unknown>);
+    const enKeys = [...enLeaves.keys()].sort();
+    const esKeys = [...esLeaves.keys()].sort();
+    expect(esKeys).toEqual(enKeys);
+
+    const mismatchedPlaceholders: string[] = [];
+    for (const key of enKeys) {
+      const ep = extractPlaceholders(enLeaves.get(key) ?? "");
+      const sp = extractPlaceholders(esLeaves.get(key) ?? "");
+      if (ep.join(",") !== sp.join(",")) {
+        mismatchedPlaceholders.push(`${key}: en=[${ep}] es=[${sp}]`);
+      }
+    }
+    expect(mismatchedPlaceholders).toEqual([]);
+  });
+
+  it("uses Intl.PluralRules for singular vs plural including zero (#155)", () => {
+    locale.set("en");
+    expect(tPlural(0, "securityBadge.mitreSingular", "securityBadge.mitrePlural")).toBe("0 MITRE threats detected");
+    expect(tPlural(1, "securityBadge.mitreSingular", "securityBadge.mitrePlural")).toBe("1 MITRE threat detected");
+    expect(tPlural(2, "securityBadge.mitreSingular", "securityBadge.mitrePlural")).toBe("2 MITRE threats detected");
+
+    locale.set("es");
+    expect(tPlural(0, "table.tabsOpen", "table.tabsOpenPlural", { browser: "Chrome" })).toBe("0 pestañas de Chrome abiertas");
+    expect(tPlural(1, "table.tabsOpen", "table.tabsOpenPlural", { browser: "Chrome" })).toBe("1 pestaña de Chrome abierta");
+    expect(tPlural(3, "table.tabsOpen", "table.tabsOpenPlural", { browser: "Chrome" })).toBe("3 pestañas de Chrome abiertas");
   });
 });
