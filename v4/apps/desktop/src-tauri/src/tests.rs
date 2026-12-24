@@ -271,6 +271,27 @@ fn shell_open_scope_allows_frontend_safe_schemes() {
 }
 
 #[test]
+fn capabilities_default_matches_generated_schema() {
+    let source: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/default.json"))
+            .expect("valid capabilities/default.json");
+    let generated: serde_json::Value =
+        serde_json::from_str(include_str!("../gen/schemas/capabilities.json"))
+            .expect("valid gen/schemas/capabilities.json");
+    let gen_default = generated
+        .get("default")
+        .expect("generated capabilities must contain 'default'");
+
+    for field in ["identifier", "description", "windows", "permissions"] {
+        assert_eq!(
+            source.get(field),
+            gen_default.get(field),
+            "capabilities/default.json field '{field}' drifted from gen/schemas/capabilities.json"
+        );
+    }
+}
+
+#[test]
 fn tray_notice_latch_fires_once() {
     let flag = AtomicBool::new(false);
     assert!(first_time(&flag));
