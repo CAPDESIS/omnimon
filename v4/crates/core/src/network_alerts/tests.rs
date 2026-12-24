@@ -955,3 +955,74 @@ fn alert_messages_keep_spanish_accents() {
         total.message
     );
 }
+
+#[test]
+fn validate_rules_rejects_excess_ports_multiplier_and_connection_limits() {
+    let base_rule = |id: &str, condition: AlertCondition| NetworkAlertRule {
+        id: id.to_string(),
+        name: "boundary rule".to_string(),
+        enabled: true,
+        condition,
+        severity: AlertSeverity::Warning,
+        cooldown_seconds: 60,
+        notify_ai: false,
+    };
+
+    assert!(validate_rules(&[base_rule(
+        "ext-ok",
+        AlertCondition::NewExternalConnection {
+            exclude_known: true,
+        },
+    )])
+    .is_ok());
+
+    let too_many_ports = validate_rules(&[base_rule(
+        "ports-max",
+        AlertCondition::UnusualPort {
+            suspicious_ports: (0..=MAX_ALERT_PORTS as u16).collect(),
+        },
+    )]);
+    assert!(too_many_ports.is_err());
+
+    let bad_mult = validate_rules(&[base_rule(
+        "mult-max",
+        AlertCondition::ProcessNetworkSpike {
+            process_name: "curl".to_string(),
+            multiplier: MAX_ALERT_THRESHOLD + 1.0,
+        },
+    )]);
+    assert!(bad_mult.is_err());
+
+    let bad_conn_count = validate_rules(&[base_rule(
+        "conn-max",
+        AlertCondition::ConnectionCountExceeded {
+            max_connections: MAX_ALERT_CONNECTIONS + 1,
+            process: None,
+        },
+    )]);
+    assert!(bad_conn_count.is_err());
+
+    let bad_conn_proc = validate_rules(&[base_rule(
+        "conn-proc",
+        AlertCondition::ConnectionCountExceeded {
+            max_connections: 10,
+            process: Some("x".repeat(MAX_ALERT_PROCESS_LEN + 1)),
+        },
+    )]);
+    assert!(bad_conn_proc.is_err());
+}
+
+#[test]
+fn evaluator_state_clear_resets_counters_and_known_destinations() {
+    let mut state = EvaluatorState::new();
+    state.consecutive_matches.insert("r1".to_string(), 3);
+    state.last_triggered_ms.insert("r1".to_string(), 1000);
+    state.remember_destinations(["1.1.1.1:443".to_string()]);
+    assert!(!state.known_destinations.is_empty());
+
+    state.clear();
+    assert!(state.consecutive_matches.is_empty());
+    assert!(state.last_triggered_ms.is_empty());
+    assert!(state.known_destinations.is_empty());
+    assert!(state.known_destinations_order.is_empty());
+}

@@ -2423,3 +2423,792 @@ fn issue_347_all_six_monoliths_modularized_and_contracts_enforced() {
         "https://secret.example.com/private"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Behavioral coverage for decomposed AI modules (#347)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn build_chat_system_prompt_covers_net_procs_snapshot_and_zero_ram() {
+    let state = crate::watcher::SystemState {
+        total_memory_bytes: 0,
+        used_memory_bytes: 0,
+        top_network_processes: vec![
+            crate::network::ProcessNetworkThroughput {
+                pid: 10,
+                process_name: Some("curl".to_string()),
+                rx_bytes_per_sec: 512,
+                tx_bytes_per_sec: 128,
+                tcp_packets_per_sec: 4,
+                udp_packets_per_sec: 0,
+            },
+            crate::network::ProcessNetworkThroughput {
+                pid: 11,
+                process_name: None,
+                rx_bytes_per_sec: 64,
+                tx_bytes_per_sec: 32,
+                tcp_packets_per_sec: 1,
+                udp_packets_per_sec: 0,
+            },
+        ],
+        network_snapshot: Some(crate::network_analysis::NetworkSnapshot {
+            active_connections: 17,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let plain = build_chat_system_prompt_with_privacy(&state, false);
+    assert!(plain.contains("Active Connections: 17"));
+    assert!(plain.contains("PID 10 (curl)"));
+    assert!(plain.contains("PID 11 (unknown)"));
+    assert!(plain.contains("(0%)"));
+
+    let private = build_chat_system_prompt_with_privacy(&state, true);
+    assert!(private.contains("Active Connections: 17"));
+    assert!(!private.contains("(curl)"));
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn chat_with_tools_anthropic_success_cache_error_and_invalid_json() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _url = EnvGuard::set(
+        "OMNIMON_ANTHROPIC_API_URL",
+        &format!("{}/v1/messages", server.url()),
+    );
+    clear_ai_cache();
+
+    let ok_mock = server
+        .mock("POST", "/v1/messages")
+        .match_header("x-api-key", "sk-ant-test")
+        .match_header("anthropic-version", ANTHROPIC_VERSION)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            serde_json::json!({
+                "content": [{
+                    "text": "Checking summary {\"tool\":\"get_system_summary\",\"args\":{},\"reason\":\"diag\"}"
+                }]
+            })
+            .to_string(),
+        )
+        .expect(1)
+        .create_async()
+        .await;
+
+    let messages = vec![(
+        "user".to_string(),
+        "anthropic chat ok unique 347".to_string(),
+    )];
+    let (reply, tool) = chat_with_tools(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "sk-ant-test",
+        &messages,
+        "system prompt",
+    )
+    .await
+    .expect("anthropic chat ok");
+    assert!(reply.contains("Checking summary"));
+    assert_eq!(tool.expect("tool").tool, "get_system_summary");
+
+    // Identical second call must hit cache without a second HTTP request.
+    let (cached_reply, cached_tool) = chat_with_tools(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "sk-ant-test",
+        &messages,
+        "system prompt",
+    )
+    .await
+    .expect("anthropic chat cached");
+    assert_eq!(cached_reply, reply);
+    assert_eq!(cached_tool.expect("cached tool").tool, "get_system_summary");
+    ok_mock.assert_async().await;
+
+    // Non-2xx response surfaces status code and bounded body.
+    let _err_mock = server
+        .mock("POST", "/v1/messages")
+        .with_status(400)
+        .with_body("bad anthropic request body")
+        .create_async()
+        .await;
+    let err_msgs = vec![("user".to_string(), "anthropic chat err 347".to_string())];
+    let err = chat_with_tools(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "sk-ant-test",
+        &err_msgs,
+        "system prompt",
+    )
+    .await
+    .expect_err("expected 400 error");
+    assert!(err.to_string().contains("AI request failed (status 400)"));
+    assert!(err.to_string().contains("bad anthropic request body"));
+
+    // Invalid JSON body surfaces parse error.
+    let _bad_json = server
+        .mock("POST", "/v1/messages")
+        .with_status(200)
+        .with_body("not-json-at-all")
+        .create_async()
+        .await;
+    let json_msgs = vec![(
+        "user".to_string(),
+        "anthropic chat bad json 347".to_string(),
+    )];
+    let err = chat_with_tools(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "sk-ant-test",
+        &json_msgs,
+        "system prompt",
+    )
+    .await
+    .expect_err("expected invalid json error");
+    assert!(err.to_string().contains("Invalid JSON from AI provider"));
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn chat_with_tools_openrouter_headers_error_and_ollama_no_auth() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _or_url = EnvGuard::set(
+        "OMNIMON_OPENROUTER_API_URL",
+        &format!("{}/api/v1/chat/completions", server.url()),
+    );
+    let _ol_url = EnvGuard::set(
+        "OMNIMON_OLLAMA_API_URL",
+        &format!("{}/v1/chat/completions", server.url()),
+    );
+    clear_ai_cache();
+
+    let or_mock = server
+        .mock("POST", "/api/v1/chat/completions")
+        .match_header("authorization", "Bearer sk-or-347")
+        .match_header("http-referer", OPENROUTER_REFERER)
+        .match_header("x-title", OPENROUTER_TITLE)
+        .with_status(200)
+        .with_body(
+            serde_json::json!({"choices": [{"message": {"content": "openrouter reply"}}]})
+                .to_string(),
+        )
+        .expect(1)
+        .create_async()
+        .await;
+
+    let msgs = vec![("user".to_string(), "openrouter ok 347".to_string())];
+    let (reply, tool) = chat_with_tools(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "sk-or-347",
+        &msgs,
+        "sys",
+    )
+    .await
+    .expect("openrouter chat");
+    assert_eq!(reply, "openrouter reply");
+    assert!(tool.is_none());
+    or_mock.assert_async().await;
+
+    let _or_err = server
+        .mock("POST", "/api/v1/chat/completions")
+        .with_status(401)
+        .with_body("unauthorized token")
+        .create_async()
+        .await;
+    let err = chat_with_tools(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "sk-or-bad",
+        &[("user".to_string(), "openrouter 401 347".to_string())],
+        "sys",
+    )
+    .await
+    .expect_err("expected 401");
+    assert!(err.to_string().contains("AI request failed (status 401)"));
+
+    let ol_mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_header("authorization", mockito::Matcher::Missing)
+        .with_status(200)
+        .with_body(
+            serde_json::json!({"choices": [{"message": {"content": "ollama reply"}}]}).to_string(),
+        )
+        .expect(1)
+        .create_async()
+        .await;
+    let (ol_reply, _) = chat_with_tools(
+        AiProvider::Ollama,
+        "llama3.2",
+        "",
+        &[("user".to_string(), "ollama ok 347".to_string())],
+        "sys",
+    )
+    .await
+    .expect("ollama chat");
+    assert_eq!(ol_reply, "ollama reply");
+    ol_mock.assert_async().await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn chat_with_tools_streaming_anthropic_and_openrouter_and_errors() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _ant_url = EnvGuard::set(
+        "OMNIMON_ANTHROPIC_API_URL",
+        &format!("{}/v1/messages", server.url()),
+    );
+    let _or_url = EnvGuard::set(
+        "OMNIMON_OPENROUTER_API_URL",
+        &format!("{}/api/v1/chat/completions", server.url()),
+    );
+    clear_ai_cache();
+
+    let ant_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\"}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Hola \"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"mundo\"}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}"
+    );
+    let ant_mock = server
+        .mock("POST", "/v1/messages")
+        .match_header("x-api-key", "sk-ant-stream")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(ant_sse)
+        .expect(1)
+        .create_async()
+        .await;
+
+    let ant_tokens = Arc::new(Mutex::new(Vec::new()));
+    let ant_tokens_cb = Arc::clone(&ant_tokens);
+    let ant_msgs = vec![("user".to_string(), "stream anthropic 347".to_string())];
+    let (ant_reply, _) = chat_with_tools_streaming(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "sk-ant-stream",
+        &ant_msgs,
+        "sys",
+        5,
+        move |tok| {
+            ant_tokens_cb.lock().unwrap().push(tok.to_string());
+        },
+    )
+    .await
+    .expect("anthropic stream");
+    assert_eq!(ant_reply, "Hola mundo");
+    assert_eq!(*ant_tokens.lock().unwrap(), vec!["Hola ", "mundo"]);
+
+    // Second streaming call must hit cache without calling server.
+    let (cached, _) = chat_with_tools_streaming(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "sk-ant-stream",
+        &ant_msgs,
+        "sys",
+        5,
+        |_| {},
+    )
+    .await
+    .expect("anthropic stream cache");
+    assert_eq!(cached, "Hola mundo");
+    ant_mock.assert_async().await;
+
+    // Anthropic streaming error status
+    let _ant_err = server
+        .mock("POST", "/v1/messages")
+        .with_status(400)
+        .with_body("anthropic stream rejected")
+        .create_async()
+        .await;
+    let err = chat_with_tools_streaming(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "sk-ant-stream",
+        &[("user".to_string(), "stream ant err 347".to_string())],
+        "sys",
+        5,
+        |_| {},
+    )
+    .await
+    .expect_err("expected anthropic stream 400");
+    assert!(err.to_string().contains("AI request failed (status 400)"));
+
+    // OpenRouter streaming without [DONE] exercises EOF lines.finish
+    let or_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Alpha\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Beta\"}}]}"
+    );
+    let or_mock = server
+        .mock("POST", "/api/v1/chat/completions")
+        .match_header("http-referer", OPENROUTER_REFERER)
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(or_sse)
+        .expect(1)
+        .create_async()
+        .await;
+    let or_tokens = Arc::new(Mutex::new(Vec::new()));
+    let or_tokens_cb = Arc::clone(&or_tokens);
+    let (or_reply, _) = chat_with_tools_streaming(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "sk-or-stream",
+        &[("user".to_string(), "stream openrouter eof 347".to_string())],
+        "sys",
+        5,
+        move |tok| {
+            or_tokens_cb.lock().unwrap().push(tok.to_string());
+        },
+    )
+    .await
+    .expect("openrouter stream eof");
+    assert_eq!(or_reply, "AlphaBeta");
+    assert_eq!(*or_tokens.lock().unwrap(), vec!["Alpha", "Beta"]);
+    or_mock.assert_async().await;
+
+    // OpenRouter streaming non-2xx status
+    let _or_err = server
+        .mock("POST", "/api/v1/chat/completions")
+        .with_status(401)
+        .with_body("stream unauthorized")
+        .create_async()
+        .await;
+    let err = chat_with_tools_streaming(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "sk-or-bad",
+        &[("user".to_string(), "stream or 401 347".to_string())],
+        "sys",
+        5,
+        |_| {},
+    )
+    .await
+    .expect_err("expected openrouter stream 401");
+    assert!(err.to_string().contains("AI request failed (status 401)"));
+}
+
+#[test]
+fn execute_tool_call_covers_remaining_error_and_detail_branches() {
+    let state = crate::watcher::SystemState {
+        cached_process_info: vec![
+            crate::watcher::CachedProcessInfo {
+                pid: 55,
+                name: "WorkerProc".to_string(),
+                start_time: 0,
+                group_name: "Dev".to_string(),
+                ..Default::default()
+            },
+            crate::watcher::CachedProcessInfo {
+                pid: 88,
+                name: "NetApp".to_string(),
+                start_time: 12345,
+                group_name: "Net".to_string(),
+                ..Default::default()
+            },
+        ],
+        recent_network_connections: vec![crate::network::ProcessConnectionEvent {
+            pid: 88,
+            protocol: crate::network::TransportProtocol::Tcp,
+            direction: crate::network::TrafficDirection::Outbound,
+            src_ip: "127.0.0.1".to_string(),
+            dst_ip: "1.1.1.1".to_string(),
+            src_port: 50000,
+            dst_port: 443,
+            bytes: 2048,
+        }],
+        mitre_network_alerts: vec![
+            crate::security::ProcessThreatLabel {
+                pid: 88,
+                process_name: "NetApp".to_string(),
+                indicator: crate::security::BehaviorIndicator::SuspiciousNetworkConnection,
+                mitre_techniques: vec![],
+                confidence: 0.9,
+                context: Some("high confidence".to_string()),
+            },
+            crate::security::ProcessThreatLabel {
+                pid: 55,
+                process_name: "WorkerProc".to_string(),
+                indicator: crate::security::BehaviorIndicator::SuspiciousMemoryRead,
+                mitre_techniques: vec![],
+                confidence: 0.5,
+                context: Some("medium confidence".to_string()),
+            },
+        ],
+        ..Default::default()
+    };
+
+    // close_connection error paths
+    let cc_missing = execute_tool_call(
+        "close_connection",
+        &serde_json::json!({"pid": 999, "dst_ip": "1.1.1.1", "dst_port": 443}),
+        &state,
+    );
+    assert!(!cc_missing.success);
+    assert_eq!(cc_missing.details, "tool_process_not_found:999");
+
+    let cc_zero_start = execute_tool_call(
+        "close_connection",
+        &serde_json::json!({"pid": 55, "dst_ip": "1.1.1.1", "dst_port": 443}),
+        &state,
+    );
+    assert!(!cc_zero_start.success);
+    assert_eq!(cc_zero_start.details, "tool_process_missing_start_time:55");
+
+    // kill_process error paths
+    let kp_zero = execute_tool_call("kill_process", &serde_json::json!({"pid": 0}), &state);
+    assert!(!kp_zero.success);
+    assert_eq!(kp_zero.details, "tool_invalid_pid:0");
+
+    let kp_no_start = execute_tool_call("kill_process", &serde_json::json!({"pid": 55}), &state);
+    assert!(!kp_no_start.success);
+    assert_eq!(kp_no_start.details, "tool_process_missing_start_time:55");
+
+    // kill_by_name error paths
+    let kbn_empty = execute_tool_call("kill_by_name", &serde_json::json!({"name": ""}), &state);
+    assert!(!kbn_empty.success);
+    assert_eq!(kbn_empty.details, "tool_no_process_name");
+
+    let kbn_none = execute_tool_call(
+        "kill_by_name",
+        &serde_json::json!({"name": "no-such-proc-xyz"}),
+        &state,
+    );
+    assert!(!kbn_none.success);
+    assert_eq!(
+        kbn_none.details,
+        "tool_no_processes_matched:no-such-proc-xyz"
+    );
+
+    // close_tabs missing both pattern and except
+    let ct_empty = execute_tool_call("close_tabs", &serde_json::json!({}), &state);
+    assert!(!ct_empty.success);
+    assert_eq!(ct_empty.details, "tool_close_tabs_missing_pattern");
+
+    // get_process_details by name and not found
+    let gpd_name = execute_tool_call(
+        "get_process_details",
+        &serde_json::json!({"name": "netapp"}),
+        &state,
+    );
+    assert!(gpd_name.success);
+    assert_eq!(gpd_name.payload.expect("payload")["pid"], 88);
+
+    let gpd_miss = execute_tool_call(
+        "get_process_details",
+        &serde_json::json!({"name": "ghost-proc"}),
+        &state,
+    );
+    assert!(!gpd_miss.success);
+    assert_eq!(gpd_miss.details, "tool_process_details_not_found");
+
+    // get_network_details matching connections
+    let net_ok = execute_tool_call(
+        "get_network_details",
+        &serde_json::json!({"process": "netapp"}),
+        &state,
+    );
+    assert!(net_ok.success);
+    assert_eq!(net_ok.details, "tool_network_details_found");
+    assert_eq!(
+        net_ok.payload.expect("payload")["connections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // run_security_scan high and medium severities
+    let scan = execute_tool_call("run_security_scan", &serde_json::json!({}), &state);
+    assert!(scan.success);
+    let findings = scan.payload.expect("payload")["findings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0]["severity"], "high");
+    assert_eq!(findings[1]["severity"], "medium");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn analyze_context_key_anthropic_and_openrouter_headers_and_cache() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _ant_url = EnvGuard::set(
+        "OMNIMON_ANTHROPIC_API_URL",
+        &format!("{}/v1/messages", server.url()),
+    );
+    let _or_url = EnvGuard::set(
+        "OMNIMON_OPENROUTER_API_URL",
+        &format!("{}/api/v1/chat/completions", server.url()),
+    );
+    clear_ai_cache();
+
+    let ant_mock = server
+        .mock("POST", "/v1/messages")
+        .match_header("x-api-key", "sk-ant-ctx")
+        .with_status(200)
+        .with_body(serde_json::json!({"content": [{"text": "ctx insight"}]}).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let text = analyze_context_key(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "proc context ant 347",
+        "sk-ant-ctx",
+    )
+    .await
+    .expect("anthropic context");
+    assert_eq!(text, "ctx insight");
+
+    let cached = analyze_context_key(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "proc context ant 347",
+        "sk-ant-ctx",
+    )
+    .await
+    .expect("anthropic context cached");
+    assert_eq!(cached, "ctx insight");
+    ant_mock.assert_async().await;
+
+    let _ant_bad = server
+        .mock("POST", "/v1/messages")
+        .with_status(200)
+        .with_body(serde_json::json!({"unexpected": true}).to_string())
+        .create_async()
+        .await;
+    let err = analyze_context_key(
+        AiProvider::Anthropic,
+        "claude-sonnet-4-5",
+        "proc context ant bad 347",
+        "sk-ant-ctx",
+    )
+    .await
+    .expect_err("expected invalid anthropic format");
+    assert!(err
+        .to_string()
+        .contains("Invalid Anthropic response format"));
+
+    let or_mock = server
+        .mock("POST", "/api/v1/chat/completions")
+        .match_header("http-referer", OPENROUTER_REFERER)
+        .with_status(200)
+        .with_body(serde_json::json!({"choices": [{"message": {"content": "or ctx"}}]}).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let or_text = analyze_context_key(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "proc context or 347",
+        "sk-or-ctx",
+    )
+    .await
+    .expect("openrouter context");
+    assert_eq!(or_text, "or ctx");
+    or_mock.assert_async().await;
+
+    let or_ai_mock = server
+        .mock("POST", "/api/v1/chat/completions")
+        .match_header("http-referer", OPENROUTER_REFERER)
+        .with_status(200)
+        .with_body(
+            serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "content": "[{\"pid\":1,\"name\":\"demo\",\"reason\":\"idle\"}]"
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .expect(1)
+        .create_async()
+        .await;
+    let sug = analyze_with_ai_key(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "[{\"pid\":1,\"name\":\"demo\"}]",
+        "coding",
+        "sk-or-ai",
+    )
+    .await
+    .expect("openrouter analyze_with_ai_key");
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].pid, 1);
+    or_ai_mock.assert_async().await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn provider_helpers_openrouter_validation_and_retry_network_error() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _or_url = EnvGuard::set(
+        "OMNIMON_OPENROUTER_API_URL",
+        &format!("{}/api/v1/chat/completions", server.url()),
+    );
+    let _ant_url = EnvGuard::set(
+        "OMNIMON_ANTHROPIC_API_URL",
+        &format!("{}/v1/messages", server.url()),
+    );
+
+    assert!(!is_loopback_url("not a url"));
+    assert_eq!(
+        validate_key_bearing_url("file:///etc/passwd"),
+        Err("URL sin host".to_string())
+    );
+
+    let or_mock = server
+        .mock("POST", "/api/v1/chat/completions")
+        .match_header("http-referer", OPENROUTER_REFERER)
+        .with_status(200)
+        .create_async()
+        .await;
+    validate_api_key(AiProvider::OpenRouter, "m", "sk-or-ok")
+        .await
+        .expect("openrouter key valid");
+    or_mock.assert_async().await;
+
+    let _ant_403 = server
+        .mock("POST", "/v1/messages")
+        .with_status(403)
+        .create_async()
+        .await;
+    let err = validate_api_key(AiProvider::Anthropic, "m", "sk-ant-bad")
+        .await
+        .expect_err("expected 403 auth error");
+    assert!(err.to_string().contains("Invalid API key"));
+
+    // Closed local port triggers network error branch in send_with_retry.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let dead_port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    let client = Client::builder().no_proxy().build().expect("client");
+    let dead_url = format!("http://127.0.0.1:{dead_port}/fail");
+    let net_err = send_with_retry(|| client.get(&dead_url))
+        .await
+        .expect_err("expected network error");
+    assert!(!net_err.to_string().contains("/fail"));
+}
+
+#[test]
+fn redaction_covers_context_json_mixed_escapes_and_arrays() {
+    let redacted = redact_context_json("plain text 8.8.8.8", true);
+    assert!(!redacted.contains("8.8.8.8"));
+
+    let escaped = redact_context_with_process_names(
+        "prefix {\"note\":\"escaped \\\"quote\\\" 8.8.8.8\",\"arr\":[\"https://secret.example.com/a\"]} suffix 1.2.3.4",
+        true,
+        &["SecretApp".to_string()],
+    );
+    assert!(!escaped.contains("8.8.8.8"));
+    assert!(!escaped.contains("1.2.3.4"));
+    assert!(!escaped.contains("secret.example.com"));
+
+    let unclosed = redact_context_with_process_names(
+        "broken {\"a\": [1, 2} SecretApp 8.8.8.8",
+        true,
+        &["SecretApp".to_string()],
+    );
+    assert!(!unclosed.contains("SecretApp"));
+    assert!(!unclosed.contains("8.8.8.8"));
+}
+
+#[tokio::test]
+async fn check_response_status_surfaces_non_success_body() {
+    let mut server = mockito::Server::new_async().await;
+    let _m = server
+        .mock("GET", "/err")
+        .with_status(502)
+        .with_body("upstream bad gateway details")
+        .create_async()
+        .await;
+    let client = Client::builder().no_proxy().build().expect("client");
+    let resp = client
+        .get(format!("{}/err", server.url()))
+        .send()
+        .await
+        .expect("resp");
+    let err = check_response_status(resp)
+        .await
+        .expect_err("expected status error");
+    let msg = err.to_string();
+    assert!(msg.contains("AI request failed (status 502)"));
+    assert!(msg.contains("upstream bad gateway details"));
+}
+
+#[test]
+fn validate_tool_call_covers_remaining_argument_rejections() {
+    let cases = [
+        RawToolCall {
+            tool: "kill_process".into(),
+            args: serde_json::json!({"pid": 0}),
+            reason: String::new(),
+        },
+        RawToolCall {
+            tool: "close_tabs".into(),
+            args: serde_json::json!({}),
+            reason: String::new(),
+        },
+        RawToolCall {
+            tool: "add_automation_rule".into(),
+            args: serde_json::json!({
+                "id": "r1", "process_pattern": "node", "metric": "ram",
+                "threshold": -1.0, "duration_secs": 10, "action": "alert"
+            }),
+            reason: String::new(),
+        },
+        RawToolCall {
+            tool: "add_automation_rule".into(),
+            args: serde_json::json!({
+                "id": "r1", "process_pattern": "node", "metric": "ram",
+                "threshold": 100.0, "duration_secs": 0, "action": "alert"
+            }),
+            reason: String::new(),
+        },
+        RawToolCall {
+            tool: "add_automation_rule".into(),
+            args: serde_json::json!({
+                "id": "r1", "process_pattern": "node", "metric": "ram",
+                "threshold": 100.0, "duration_secs": 10, "action": "pause"
+            }),
+            reason: String::new(),
+        },
+        RawToolCall {
+            tool: "get_process_details".into(),
+            args: serde_json::json!({}),
+            reason: String::new(),
+        },
+        RawToolCall {
+            tool: "run_security_scan".into(),
+            args: serde_json::json!([]),
+            reason: String::new(),
+        },
+    ];
+    for case in cases {
+        assert!(
+            validate_tool_call(case.clone()).is_err(),
+            "expected rejection for {:?}",
+            case
+        );
+    }
+
+    let ok_by_name = RawToolCall {
+        tool: "get_process_details".into(),
+        args: serde_json::json!({"name": "node"}),
+        reason: String::new(),
+    };
+    assert!(validate_tool_call(ok_by_name).is_ok());
+}
