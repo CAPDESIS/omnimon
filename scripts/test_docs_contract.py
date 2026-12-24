@@ -209,7 +209,7 @@ class DocumentationContracts(unittest.TestCase):
 
     def test_ai_tools_and_security_docs_match_source(self):
         ai_src = (
-            (ROOT / "v4/crates/core/src/ai.rs")
+            (ROOT / "v4/crates/core/src/ai/validation.rs")
             .read_bytes()
             .decode("utf-8", errors="replace")
             .replace("\r\n", "\n")
