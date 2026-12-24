@@ -62,6 +62,15 @@ describe("rendering", () => {
     expect(screen.queryByText("table.emptyDesc")).not.toBeInTheDocument();
   });
 
+  it("keeps table headers visible when processes list is empty (#155)", () => {
+    render(ProcessTable, { props: { processes: [] } });
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByText("Name")).toBeInTheDocument();
+    expect(screen.getByText("RAM")).toBeInTheDocument();
+    expect(screen.getByText("CPU")).toBeInTheDocument();
+    expect(screen.getByText("No processes to show")).toBeInTheDocument();
+  });
+
   it("renders correct number of data rows", () => {
     const procs = [makeProc({ pid: 1 }), makeProc({ pid: 2 }), makeProc({ pid: 3 })];
     render(ProcessTable, { props: { processes: procs } });
