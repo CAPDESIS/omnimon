@@ -601,6 +601,18 @@ mod tests {
     }
 
     #[test]
+    fn env_guard_restores_env_var_on_panic() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let before = std::env::var("OMNIMON_CN_API_BASE").ok();
+        let panicked = std::panic::catch_unwind(|| {
+            let _env = EnvGuard::set("OMNIMON_CN_API_BASE", "http://127.0.0.1:9/panic-test");
+            panic!("simulated test failure while env override is active");
+        });
+        assert!(panicked.is_err());
+        assert_eq!(std::env::var("OMNIMON_CN_API_BASE").ok(), before);
+    }
+
+    #[test]
     fn cloud_api_base_rejects_non_loopback_http_override() {
         let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvGuard::set("OMNIMON_CN_API_BASE", "http://192.0.2.10/v1");
@@ -804,9 +816,8 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        std::env::set_var("OMNIMON_CN_API_BASE", server.url());
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &server.url());
         let result = validate_cloud_key("sk-test-key-1234567890").await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         assert!(result.valid, "transient 500 must be retried: {result:?}");
     }
 
@@ -1052,13 +1063,12 @@ mod tests {
     async fn sync_retries_server_errors_then_succeeds() {
         let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (base, hits) = spawn_status_sequence_server(vec![500, 500, 200]).await;
-        std::env::set_var("OMNIMON_CN_API_BASE", &base);
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &base);
         let result = sync_payload_to_cloud(
             "cn_live_retry_ok",
             &serde_json::json!({"kind": "telemetry_snapshot"}),
         )
         .await;
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         assert!(
             result.is_ok(),
             "expected success after retries, got {result:?}"
@@ -1071,14 +1081,13 @@ mod tests {
     async fn sync_gives_up_after_bounded_attempts_on_persistent_server_error() {
         let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (base, hits) = spawn_status_sequence_server(vec![500, 500, 500, 500]).await;
-        std::env::set_var("OMNIMON_CN_API_BASE", &base);
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &base);
         let err = sync_payload_to_cloud(
             "cn_live_retry_fail",
             &serde_json::json!({"kind": "telemetry_snapshot"}),
         )
         .await
         .unwrap_err();
-        std::env::remove_var("OMNIMON_CN_API_BASE");
         assert!(err.contains("API returned status 500"), "{err}");
         assert_eq!(
             hits.load(std::sync::atomic::Ordering::SeqCst),
