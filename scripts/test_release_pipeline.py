@@ -156,6 +156,8 @@ class WorkflowGraphTests(unittest.TestCase):
         self.assertIn("lint", self.needs("compile-check-other-os"))
         runs = [str(s.get("run", "")).strip() for s in job["steps"]]
         self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", runs)
+        # #510: each OS names saved credentials its own way.
+        self.assertIn("cargo test -p core credential_store -- --test-threads=1", runs)
         for step in job["steps"]:
             self.assertNotIn("continue-on-error", step, step.get("name"))
             self.assertNotIn("if", step, step.get("name"))

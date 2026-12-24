@@ -1,8 +1,8 @@
 //! Artificial Intelligence integration module. Handles communication with various LLM providers (OpenRouter, Anthropic, Gemini, Ollama) for predictive system optimization and context analysis.
 //! Fleet rule: no direct OpenAI API usage. OpenAI models are reached through OpenRouter (`openai/...` slugs).
 
+use crate::credential_store::keyring_entry;
 use futures_util::StreamExt;
-use keyring::Entry;
 use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -255,7 +255,7 @@ impl std::str::FromStr for AiProvider {
 
 /// Persists an API key for the given provider in the OS keyring.
 pub fn save_api_key(provider: AiProvider, key: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let entry = Entry::new(provider.keyring_service(), KEYRING_USER)?;
+    let entry = keyring_entry(provider.keyring_service(), KEYRING_USER)?;
     entry.set_password(key)?;
     Ok(())
 }
@@ -300,7 +300,7 @@ pub async fn save_api_key_with_ping(
 
 /// Retrieves the stored API key for the given provider from the OS keyring.
 pub fn get_api_key(provider: AiProvider) -> Result<String, Box<dyn Error + Send + Sync>> {
-    let entry = Entry::new(provider.keyring_service(), KEYRING_USER)?;
+    let entry = keyring_entry(provider.keyring_service(), KEYRING_USER)?;
     Ok(entry.get_password()?)
 }
 
@@ -315,10 +315,10 @@ pub enum ApiKeyStatus {
 }
 
 /// Classify a keyring read result. Pure: no keyring access, no network.
-pub fn classify_api_key_result(result: &Result<String, keyring::Error>) -> ApiKeyStatus {
+pub fn classify_api_key_result(result: &Result<String, keyring_core::Error>) -> ApiKeyStatus {
     match result {
         Ok(_) => ApiKeyStatus::Present,
-        Err(keyring::Error::NoEntry) => ApiKeyStatus::Missing,
+        Err(keyring_core::Error::NoEntry) => ApiKeyStatus::Missing,
         Err(_) => ApiKeyStatus::Unavailable,
     }
 }
@@ -330,7 +330,7 @@ pub fn api_key_status(provider: AiProvider) -> ApiKeyStatus {
     if !provider.requires_api_key() {
         return ApiKeyStatus::Present;
     }
-    match Entry::new(provider.keyring_service(), KEYRING_USER) {
+    match keyring_entry(provider.keyring_service(), KEYRING_USER) {
         Ok(entry) => classify_api_key_result(&entry.get_password()),
         Err(_) => ApiKeyStatus::Unavailable,
     }
@@ -2623,11 +2623,11 @@ mod tests {
             ApiKeyStatus::Present
         );
         assert_eq!(
-            classify_api_key_result(&Err(keyring::Error::NoEntry)),
+            classify_api_key_result(&Err(keyring_core::Error::NoEntry)),
             ApiKeyStatus::Missing
         );
         let failure =
-            keyring::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
+            keyring_core::Error::PlatformFailure(Box::new(std::io::Error::other("keyring locked")));
         assert_eq!(
             classify_api_key_result(&Err(failure)),
             ApiKeyStatus::Unavailable

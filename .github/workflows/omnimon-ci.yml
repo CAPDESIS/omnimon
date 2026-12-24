@@ -226,8 +226,9 @@ jobs:
   # surface at release-build time. This job runs clippy with warnings
   # denied on both OSes for every PR/push WITHOUT continue-on-error, so a
   # compile error or a lint in OS-specific code (which the Linux lint job
-  # never sees) turns the PR red. Nothing is linked and no test runs; the
-  # full test pass on those OSes remains available via workflow_dispatch.
+  # never sees) turns the PR red. The only tests that run here are the
+  # credential store names; the full test pass on those OSes remains
+  # available via workflow_dispatch.
   compile-check-other-os:
     name: Compile check (${{ matrix.platform }})
     needs: [lint]
@@ -264,6 +265,13 @@ jobs:
         env:
           CARGO_BUILD_TARGET: ${{ matrix.target }}
         run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: ./v4
+
+      # The names under which keyring 3 saved credentials (#510). Without
+      # CARGO_BUILD_TARGET this builds for the runner itself, so it also runs
+      # on the Intel macOS host. Linux runs it in the full test job.
+      - name: Test credential store naming
+        run: cargo test -p core credential_store -- --test-threads=1
         working-directory: ./v4
 
   coverage:

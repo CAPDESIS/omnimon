@@ -422,12 +422,19 @@ fn delete_report_after_successful_upload(report_path: &str, delete_report: bool)
 
 fn classify_auth_or_io_error<E: std::fmt::Display>(err: &E) -> i32 {
     let lower = err.to_string().to_ascii_lowercase();
+    // keyring-core (v4) reworded its error Display strings vs keyring 3
+    // ("No matching credential found" / "Platform failure" / "platform
+    // storage"); keep both phrasings so a missing or inaccessible key
+    // still classifies as EXIT_CRYPTO, never as an IO error (#510).
     if lower.contains("key")
         || lower.contains("keyring")
         || lower.contains("auth")
         || lower.contains("401")
         || lower.contains("secure storage")
         || lower.contains("no matching entry")
+        || lower.contains("no matching credential")
+        || lower.contains("platform failure")
+        || lower.contains("platform storage")
     {
         EXIT_CRYPTO
     } else {
@@ -1319,7 +1326,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
         Commands::Config { command } => match command {
             ConfigCommands::RotateKey => {
                 println!("Rotating scan encryption key...");
-                let entry = match keyring::Entry::new("omnimon_security", "scan_encryption_key") {
+                let entry = match core::credential_store::keyring_entry(
+                    "omnimon_security",
+                    "scan_encryption_key",
+                ) {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error: cannot access OS keyring: {}", e);
@@ -1552,8 +1562,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
             // Save to temp encrypted report using a key from the OS keyring.
             // If no key exists yet, generate one and store it securely.
             let report_path = std::env::temp_dir().join("omnimon_scan_report.enc");
-            let key: [u8; 32] = match keyring::Entry::new("omnimon_security", "scan_encryption_key")
-            {
+            let key: [u8; 32] = match core::credential_store::keyring_entry(
+                "omnimon_security",
+                "scan_encryption_key",
+            ) {
                 Ok(entry) => match entry.get_password() {
                     Ok(stored) => {
                         use base64::Engine;
@@ -1648,8 +1660,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
         }
         Commands::Doctor => {
             run_doctor_with(|| {
-                let entry = keyring::Entry::new("omnimon_crabnebula", "doctor_probe")
-                    .map_err(|e| e.to_string())?;
+                let entry =
+                    core::credential_store::keyring_entry("omnimon_crabnebula", "doctor_probe")
+                        .map_err(|e| e.to_string())?;
                 entry.set_password("probe").map_err(|e| e.to_string())?;
                 let got = entry.get_password().map_err(|e| e.to_string())?;
                 let _ = entry.delete_credential();
@@ -1767,7 +1780,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<(), i32> {
                 let (signing_key, verifying_key) = crypto::generate_ed25519_keypair();
 
                 // Store private key in OS keyring
-                let entry = match keyring::Entry::new("omnimon_release", "ed25519_signing_key") {
+                let entry = match core::credential_store::keyring_entry(
+                    "omnimon_release",
+                    "ed25519_signing_key",
+                ) {
                     Ok(e) => e,
                     Err(e) => {
                         eprintln!("Error: cannot access OS keyring: {}", e);
@@ -2157,14 +2173,17 @@ fn load_signing_key(key_file: Option<&str>) -> Result<crypto::SigningKey, i32> {
             }
         }
     } else {
-        let entry = match keyring::Entry::new("omnimon_release", "ed25519_signing_key") {
-            Ok(e) => e,
-            Err(e) => {
-                eprintln!("Error: cannot access OS keyring: {}", e);
-                eprintln!("Hint: run 'omnimon release generate-keypair' first, or use --key-file");
-                return Err(EXIT_CRYPTO);
-            }
-        };
+        let entry =
+            match core::credential_store::keyring_entry("omnimon_release", "ed25519_signing_key") {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("Error: cannot access OS keyring: {}", e);
+                    eprintln!(
+                        "Hint: run 'omnimon release generate-keypair' first, or use --key-file"
+                    );
+                    return Err(EXIT_CRYPTO);
+                }
+            };
         let stored = match entry.get_password() {
             Ok(s) => s,
             Err(_) => {
@@ -2289,7 +2308,9 @@ mod tests {
     fn hermetic_keychain() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+            keyring_core::set_default_store(
+                keyring_core::mock::Store::new().expect("mock credential store"),
+            );
         });
     }
 
@@ -2895,6 +2916,38 @@ mod tests {
             "all",
         ]);
         assert_eq!(run_cli(cli), Err(EXIT_CRYPTO));
+    }
+
+    #[test]
+    fn classify_auth_or_io_error_recognizes_keyring_core_wording() {
+        // keyring-core (v4) reworded its Display strings vs keyring 3
+        // (#510); missing/inaccessible keys must stay EXIT_CRYPTO.
+        assert_eq!(
+            classify_auth_or_io_error(&keyring_core::Error::NoEntry),
+            EXIT_CRYPTO
+        );
+        assert_eq!(
+            classify_auth_or_io_error(&keyring_core::Error::PlatformFailure(Box::new(
+                std::io::Error::other("locked")
+            ))),
+            EXIT_CRYPTO
+        );
+        assert_eq!(
+            classify_auth_or_io_error(&keyring_core::Error::NoStorageAccess(Box::new(
+                std::io::Error::other("denied")
+            ))),
+            EXIT_CRYPTO
+        );
+        // Legacy keyring 3 phrasing still classifies as crypto.
+        assert_eq!(
+            classify_auth_or_io_error(&"No matching entry found in secure storage"),
+            EXIT_CRYPTO
+        );
+        // Plain IO failures stay IO.
+        assert_eq!(
+            classify_auth_or_io_error(&std::io::Error::other("connection refused")),
+            EXIT_IO
+        );
     }
 
     #[test]
