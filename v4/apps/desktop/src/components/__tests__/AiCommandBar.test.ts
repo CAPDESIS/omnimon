@@ -490,4 +490,34 @@ describe("AiCommandBar", () => {
       expect(screen.queryByText("Change rejected by user.")).not.toBeInTheDocument();
     });
   });
+
+  it("shows missing-key error with AI Provider Settings CTA (#192)", async () => {
+    const onopensettings = vi.fn();
+    mockAnalyze.mockRejectedValueOnce(new Error("error_no_api_key: No matching entry found"));
+
+    render(AiCommandBar, { props: { onopensettings } });
+    const input = screen.getByPlaceholderText(/Alert me if Chrome/i);
+    await fireEvent.input(input, { target: { value: "set idle to 5" } });
+    await fireEvent.click(screen.getByText("Run"));
+
+    const cta = await screen.findByRole("button", { name: "AI Provider Settings" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/No API key configured|Go to Settings/);
+    await fireEvent.click(cta);
+    expect(onopensettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not render AI Provider Settings CTA on non-key errors (#192)", async () => {
+    const onopensettings = vi.fn();
+    mockAnalyze.mockRejectedValueOnce(new Error("network timeout"));
+
+    render(AiCommandBar, { props: { onopensettings } });
+    const input = screen.getByPlaceholderText(/Alert me if Chrome/i);
+    await fireEvent.input(input, { target: { value: "set idle to 5" } });
+    await fireEvent.click(screen.getByText("Run"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/network timeout/i);
+    });
+    expect(screen.queryByRole("button", { name: "AI Provider Settings" })).not.toBeInTheDocument();
+  });
 });

@@ -984,6 +984,7 @@
               <AIConfigPanelModule.default
                 isCollapsed={$aiConfigCollapsedStore}
                 ontoggle={() => $aiConfigCollapsedStore = !$aiConfigCollapsedStore}
+                onopensettings={() => { closeAllModals(); showSettings = true; }}
               />
             {:catch}
               <LazyLoadError onretry={() => retryLazy(() => (aiConfigPanelPromise = null), loadAIConfigPanel)} />
@@ -1033,7 +1034,11 @@
 {#if detailProcess}
   {#if processDetailsModalPromise}
     {#await processDetailsModalPromise then ProcessDetailsModalModule}
-      <ProcessDetailsModalModule.default process={detailProcess} onclose={closeDetail} />
+      <ProcessDetailsModalModule.default
+        process={detailProcess}
+        onclose={closeDetail}
+        onopensettings={() => { closeAllModals(); showSettings = true; }}
+      />
     {:catch}
       <LazyLoadError onretry={() => retryLazy(() => (processDetailsModalPromise = null), loadProcessDetailsModal)} />
     {/await}

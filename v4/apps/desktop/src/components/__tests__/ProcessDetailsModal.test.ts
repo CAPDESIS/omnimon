@@ -761,4 +761,30 @@ describe("AI analysis", () => {
       expect(screen.getByText("401 Unauthorized")).toBeInTheDocument();
     });
   });
+
+  it("shows missing-key error with AI Provider Settings CTA (#192)", async () => {
+    const onopensettings = vi.fn();
+    mockInvoke.mockRejectedValueOnce(new Error("No matching entry in keyring"));
+
+    render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn(), onopensettings } });
+    await fireEvent.click(screen.getByText("Ask AI"));
+
+    const cta = await screen.findByRole("button", { name: "AI Provider Settings" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/No API key configured|Go to Settings/);
+    await fireEvent.click(cta);
+    expect(onopensettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not render AI Provider Settings CTA on non-key errors (#192)", async () => {
+    const onopensettings = vi.fn();
+    mockInvoke.mockRejectedValueOnce(new Error("upstream 500"));
+
+    render(ProcessDetailsModal, { props: { process: makeProc(), onclose: vi.fn(), onopensettings } });
+    await fireEvent.click(screen.getByText("Ask AI"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("upstream 500");
+    });
+    expect(screen.queryByRole("button", { name: "AI Provider Settings" })).not.toBeInTheDocument();
+  });
 });
