@@ -2,7 +2,7 @@ import { expect, test as base, type Page } from "@playwright/test";
 
 import type { BrowserTab, Metrics, NetworkData } from "../src/lib/types";
 
-const MOCK_METRICS: Metrics = {
+export const MOCK_METRICS: Metrics = {
   stats: {
     cpu_usage_pct: 12.5,
     ram_total_gb: 32,
@@ -271,16 +271,42 @@ const INITIAL_STORE = {
   userMode: "pro",
 };
 
-async function installTauriMocks(page: Page) {
+export interface TauriMockOverrides {
+  metrics?: Metrics;
+  chatError?: string;
+  killProcessesError?: string;
+  killProcessesFailed?: Array<[number, string]>;
+  hasCloudKey?: boolean;
+  validateApiKey?: boolean;
+}
+
+async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {}) {
   await page.addInitScript(
-    ({ browserTabs, chatError, initialStore, metrics, networkData }) => {
+    ({
+      browserTabs,
+      chatError,
+      hasCloudKey,
+      initialStore,
+      killProcessesError,
+      killProcessesFailed,
+      metrics,
+      networkData,
+      validateApiKey,
+    }) => {
       const callbackRegistry = new Map<number, (payload: unknown) => void>();
       const eventListeners = new Map<number, { event: string; handler: number }>();
       const stores = new Map<number, Map<string, unknown>>();
+      const invocations: Array<{ cmd: string; args: Record<string, unknown> }> = [];
       let nextCallbackId = 1;
       let nextEventId = 1;
       let nextStoreRid = 1;
       let tabsState = browserTabs.map((tab) => ({ ...tab }));
+      const metricsState = JSON.parse(JSON.stringify(metrics));
+
+      Object.defineProperty(window, "__OMNIMON_MOCK_INVOCATIONS__", {
+        configurable: true,
+        value: invocations,
+      });
 
       const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
@@ -293,9 +319,10 @@ async function installTauriMocks(page: Page) {
       }
 
       async function invoke(cmd: string, args: Record<string, unknown> = {}) {
+        invocations.push({ cmd, args: clone(args) });
         switch (cmd) {
           case "get_metrics":
-            return clone(metrics);
+            return clone(metricsState);
           case "get_browser_tabs":
             return clone(tabsState);
           case "get_network_data":
@@ -303,11 +330,21 @@ async function installTauriMocks(page: Page) {
           case "kill_process":
             return true;
           case "kill_processes": {
+            if (killProcessesError) {
+              throw new Error(killProcessesError);
+            }
+            const failed = killProcessesFailed ?? [];
+            const failedPids = new Set(failed.map(([pid]) => pid));
             const targets = Array.isArray(args.targets) ? args.targets : [];
             const killed = targets
               .map((target) => (target && typeof target === "object" ? (target as { pid?: unknown }).pid : undefined))
-              .filter((pid): pid is number => typeof pid === "number");
-            return { killed: clone(killed), failed: [] };
+              .filter((pid): pid is number => typeof pid === "number" && !failedPids.has(pid));
+            const killedSet = new Set(killed);
+            metricsState.processes = metricsState.processes.filter(
+              (proc: { pid: number }) => !killedSet.has(proc.pid),
+            );
+            metricsState.stats.total_processes = metricsState.processes.length;
+            return { killed: clone(killed), failed: clone(failed) };
           }
           case "close_browser_tab": {
             const tabId = typeof args.tabId === "string" ? args.tabId : "";
@@ -325,14 +362,14 @@ async function installTauriMocks(page: Page) {
           case "clear_ai_cache":
             return undefined;
           case "has_cloud_key":
-            return false;
+            return Boolean(hasCloudKey);
           case "save_cloud_key":
             return undefined;
           case "get_api_key_status":
-            return "missing";
+            return validateApiKey ? "configured" : "missing";
           case "check_api_key":
           case "validate_api_key":
-            return false;
+            return Boolean(validateApiKey);
           case "get_window_visible":
             return true;
           case "set_network_alert_rules":
@@ -437,21 +474,23 @@ async function installTauriMocks(page: Page) {
       });
     },
     {
-      metrics: MOCK_METRICS,
+      metrics: overrides.metrics ?? MOCK_METRICS,
       browserTabs: MOCK_BROWSER_TABS,
       networkData: MOCK_NETWORK_DATA,
       initialStore: INITIAL_STORE,
-      chatError: "No API key configured",
+      chatError: overrides.chatError ?? "No API key configured",
+      killProcessesError: overrides.killProcessesError ?? null,
+      killProcessesFailed: overrides.killProcessesFailed ?? null,
+      hasCloudKey: overrides.hasCloudKey ?? false,
+      validateApiKey: overrides.validateApiKey ?? false,
     },
   );
 }
 
-export const test = base.extend({
-  page: async ({ page }, use) => {
-    await installTauriMocks(page);
-    page.on("dialog", async (dialog) => {
-      await dialog.dismiss();
-    });
+export const test = base.extend<{ mockOverrides: TauriMockOverrides | undefined }>({
+  mockOverrides: [undefined, { option: true }],
+  page: async ({ page, mockOverrides }, use) => {
+    await installTauriMocks(page, mockOverrides);
     await use(page);
   },
 });

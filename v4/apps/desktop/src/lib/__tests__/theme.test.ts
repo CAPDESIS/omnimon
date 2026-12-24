@@ -37,7 +37,8 @@ describe("themes", () => {
     for (const [name, tokens] of Object.entries(themes)) {
       for (const v of requiredVars) {
         expect(tokens).toHaveProperty(v);
-        expect(tokens[v]).toBeTruthy();
+        expect(typeof tokens[v]).toBe("string");
+        expect(tokens[v].trim().length).toBeGreaterThan(0);
       }
     }
   });
