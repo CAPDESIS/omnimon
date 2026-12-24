@@ -509,6 +509,15 @@ jobs:
           head: ${{ github.event.pull_request.head.sha }}
           extra_args: --only-verified
 
+      - name: Secret Scanning (TruffleHog on push)
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        uses: trufflesecurity/trufflehog@bb97c3e212902236e5e55e19338664673d94f45a # main
+        with:
+          path: ./
+          base: ${{ github.event.before }}
+          head: ${{ github.sha }}
+          extra_args: --only-verified
+
   e2e:
     name: E2E (Playwright, desktop)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
