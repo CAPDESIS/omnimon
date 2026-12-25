@@ -277,7 +277,6 @@ export interface TauriMockOverrides {
   killProcessesError?: string;
   killProcessesFailed?: Array<[number, string]>;
   hasCloudKey?: boolean;
-  validateApiKey?: boolean;
 }
 
 async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {}) {
@@ -291,7 +290,6 @@ async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {})
       killProcessesFailed,
       metrics,
       networkData,
-      validateApiKey,
     }) => {
       const callbackRegistry = new Map<number, (payload: unknown) => void>();
       const eventListeners = new Map<number, { event: string; handler: number }>();
@@ -366,10 +364,10 @@ async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {})
           case "save_cloud_key":
             return undefined;
           case "get_api_key_status":
-            return validateApiKey ? "configured" : "missing";
+            return "missing";
           case "check_api_key":
           case "validate_api_key":
-            return Boolean(validateApiKey);
+            return false;
           case "get_window_visible":
             return true;
           case "set_network_alert_rules":
@@ -482,7 +480,6 @@ async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {})
       killProcessesError: overrides.killProcessesError ?? null,
       killProcessesFailed: overrides.killProcessesFailed ?? null,
       hasCloudKey: overrides.hasCloudKey ?? false,
-      validateApiKey: overrides.validateApiKey ?? false,
     },
   );
 }

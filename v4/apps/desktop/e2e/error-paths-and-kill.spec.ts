@@ -1,5 +1,5 @@
 import { expect, MOCK_METRICS, test } from "./fixtures";
-import { disableGrouping, gotoApp } from "./helpers";
+import { disableGrouping, gotoApp, openSettingsModal } from "./helpers";
 
 function metricsWithStartTime() {
   return {
@@ -111,24 +111,22 @@ test.describe("kill error path (#163)", () => {
   });
 });
 
-test.describe("cloud key configured override (#163)", () => {
-  test.use({
-    mockOverrides: {
-      hasCloudKey: true,
-      validateApiKey: true,
-    },
+test.describe("stored cloud key (#163)", () => {
+  test("without a stored key the field asks for one", async ({ page }) => {
+    await gotoApp(page);
+    await openSettingsModal(page);
+    await expect(page.getByLabel("API Key:")).toHaveAttribute("placeholder", "Enter your CrabNebula API key");
   });
 
-  test("exposes configured cloud/api key state through mock IPC", async ({ page }) => {
-    await gotoApp(page);
-    const result = await page.evaluate(async () => {
-      const invoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string) => Promise<unknown> } })
-        .__TAURI_INTERNALS__.invoke;
-      return {
-        hasCloudKey: await invoke("has_cloud_key"),
-        validateApiKey: await invoke("validate_api_key"),
-      };
+  test.describe("with a stored key", () => {
+    test.use({ mockOverrides: { hasCloudKey: true } });
+
+    test("the field says a key is saved and stays empty", async ({ page }) => {
+      await gotoApp(page);
+      await openSettingsModal(page);
+      const field = page.getByLabel("API Key:");
+      await expect(field).toHaveAttribute("placeholder", "Key saved. Enter a new one to replace it");
+      await expect(field).toHaveValue("");
     });
-    expect(result).toEqual({ hasCloudKey: true, validateApiKey: true });
   });
 });
