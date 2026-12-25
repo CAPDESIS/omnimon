@@ -1,5 +1,6 @@
 //! Browser integration. Uses the Chrome DevTools Protocol (CDP) to track, focus, and manage individual browser tabs across Chrome, Safari, Brave, Edge, and Arc.
 
+use crate::watcher::CachedProcessInfo;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -387,6 +388,201 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     }
 }
 
+/// AppleScript sources of the macOS tab provider. Plain text builders with no
+/// `cfg`, so their shape is tested on every OS.
+///
+/// An Apple event sent to a closed app launches it, so every `tell` sits
+/// inside `if application .. is running`.
+pub mod applescript {
+    fn tell_if_running(app_name: &str, body: &str) -> String {
+        format!(
+            r#"if application "{app_name}" is running then
+    tell application "{app_name}"
+{body}
+    end tell
+end if"#
+        )
+    }
+
+    /// Handler shared by the listing scripts: tabs and newlines become spaces.
+    const SANITIZE_HANDLER: &str = r#"on sanitizeText(inputText)
+    set t to inputText as text
+    set oldDelimiters to AppleScript's text item delimiters
+    repeat with ch in {character id 9, character id 13, character id 10}
+        set AppleScript's text item delimiters to ch
+        set parts to text items of t
+        set AppleScript's text item delimiters to " "
+        set t to parts as text
+    end repeat
+    set AppleScript's text item delimiters to oldDelimiters
+    return t
+end sanitizeText"#;
+
+    fn listing(app_name: &str, body: &str) -> String {
+        format!(
+            "{SANITIZE_HANDLER}\n\n{}\nreturn \"\"\n",
+            tell_if_running(app_name, body)
+        )
+    }
+
+    fn action(app_name: &str, argument: &str, body: &str) -> String {
+        format!(
+            "on run argv\n    set {argument} to item 1 of argv\n{}\n    return \"not_found\"\nend run\n",
+            tell_if_running(app_name, body)
+        )
+    }
+
+    /// Lists Chromium tabs (Chrome, Brave, Edge and Arc use `title of t`).
+    /// Title/URL sanitization is pure AppleScript (#306): the previous
+    /// `do shell script "printf | tr"` forked /bin/sh + tr twice per tab
+    /// (4 subprocesses/tab), exhausting the 5 s osascript timeout on real
+    /// browser sessions.
+    pub fn chromium_tabs(app_name: &str) -> String {
+        listing(
+            app_name,
+            r#"        set sep to (character id 31)
+        set output to ""
+        repeat with w in windows
+            repeat with t in tabs of w
+                set tabID to (id of t as text)
+                set tabTitle to my sanitizeText(title of t as text)
+                set tabURL to my sanitizeText(URL of t as text)
+                set output to output & tabID & sep & tabTitle & sep & tabURL & linefeed
+            end repeat
+        end repeat
+        return output"#,
+        )
+    }
+
+    /// Lists Safari tabs. Safari uses `name of t` instead of `title of t`.
+    pub fn safari_tabs() -> String {
+        listing(
+            "Safari",
+            r#"        set sep to (character id 31)
+        set output to ""
+        set wIdx to 0
+        repeat with w in windows
+            set wIdx to wIdx + 1
+            try
+                set tabList to tabs of w
+            on error
+                -- Skip non-tab windows (Downloads, History, Preferences, etc.)
+                set tabList to {}
+            end try
+            set tIdx to 0
+            repeat with t in tabList
+                set tIdx to tIdx + 1
+                set tabID to ("s" & wIdx & ":" & tIdx) as text
+                try
+                    set tabTitle to my sanitizeText(name of t as text)
+                on error
+                    set tabTitle to "(Untitled)"
+                end try
+                try
+                    set tabURL to my sanitizeText(URL of t as text)
+                on error
+                    set tabURL to ""
+                end try
+                if tabURL is not "" then
+                    set output to output & tabID & sep & tabTitle & sep & tabURL & linefeed
+                end if
+            end repeat
+        end repeat
+        return output"#,
+        )
+    }
+
+    /// Closes a Chromium tab by id.
+    pub fn chromium_close(app_name: &str) -> String {
+        action(
+            app_name,
+            "targetID",
+            r#"        repeat with w in windows
+            repeat with t in tabs of w
+                if (id of t as text) is targetID then
+                    close t
+                    return "closed"
+                end if
+            end repeat
+        end repeat"#,
+        )
+    }
+
+    /// Focuses a Chromium tab BY ID ONLY (#136). The old
+    /// `(id is targetID) or (URL is targetURL)` fallback could focus a
+    /// different tab that merely shares the URL: a silent wrong-tab
+    /// action. A stale id now reports "not_found" honestly.
+    pub fn chromium_focus(app_name: &str) -> String {
+        action(
+            app_name,
+            "targetID",
+            r#"        repeat with w in windows
+            set tabIdx to 0
+            repeat with t in tabs of w
+                set tabIdx to tabIdx + 1
+                if (id of t as text) is targetID then
+                    set active tab index of w to tabIdx
+                    set index of w to 1
+                    activate
+                    return "focused"
+                end if
+            end repeat
+        end repeat"#,
+        )
+    }
+
+    /// Focuses a Safari tab by URL (Safari tabs have no stable id).
+    pub fn safari_focus() -> String {
+        action(
+            "Safari",
+            "targetURL",
+            r#"        repeat with w in windows
+            repeat with t in tabs of w
+                if (URL of t as text) is targetURL then
+                    set current tab of w to t
+                    set index of w to 1
+                    activate
+                    return "focused"
+                end if
+            end repeat
+        end repeat"#,
+        )
+    }
+
+    /// Closes a Safari tab by URL.
+    pub fn safari_close() -> String {
+        action(
+            "Safari",
+            "targetURL",
+            r#"        repeat with w in windows
+            repeat with t in tabs of w
+                if (URL of t as text) is targetURL then
+                    close t
+                    return "closed"
+                end if
+            end repeat
+        end repeat"#,
+        )
+    }
+}
+
+/// Browsers worth asking for tabs on macOS: the ones with a live process, so a
+/// poll does not spawn one `osascript` per closed browser. An empty process
+/// list means the watcher has not sampled yet: nothing is ruled out then, and
+/// the scripts still refuse to launch anything.
+pub fn macos_running_browsers(processes: &[CachedProcessInfo]) -> Vec<BrowserKind> {
+    BrowserKind::all()
+        .iter()
+        .copied()
+        .filter(|browser| {
+            processes.is_empty()
+                || browser
+                    .applescript_app_name()
+                    .is_some_and(|app| processes.iter().any(|p| p.exec_name == app))
+        })
+        .collect()
+}
+
 #[cfg(target_os = "macos")]
 pub struct NativeTabProvider;
 
@@ -489,106 +685,15 @@ impl NativeTabProvider {
         let app_name = browser
             .applescript_app_name()
             .ok_or_else(|| format!("{} does not support AppleScript", browser.display_name()))?;
-        let script = Self::chromium_tabs_script(app_name);
+        let script = applescript::chromium_tabs(app_name);
         let out = Self::run_osascript(&script, &[])?;
         Ok(Self::parse_lines(&out, browser))
     }
 
-    /// AppleScript that lists Chromium tabs. Title/URL sanitization is pure
-    /// AppleScript (#306): the previous `do shell script "printf | tr"`
-    /// forked /bin/sh + tr twice per tab (4 subprocesses/tab), exhausting
-    /// the 5 s osascript timeout on real browser sessions.
-    fn chromium_tabs_script(app_name: &str) -> String {
-        format!(
-            r#"
-on sanitizeText(inputText)
-    set t to inputText as text
-    set oldDelimiters to AppleScript's text item delimiters
-    repeat with ch in {{character id 9, character id 13, character id 10}}
-        set AppleScript's text item delimiters to ch
-        set parts to text items of t
-        set AppleScript's text item delimiters to " "
-        set t to parts as text
-    end repeat
-    set AppleScript's text item delimiters to oldDelimiters
-    return t
-end sanitizeText
-
-tell application "{app}"
-    set sep to (character id 31)
-    set output to ""
-    repeat with w in windows
-        repeat with t in tabs of w
-            set tabID to (id of t as text)
-            set tabTitle to my sanitizeText(title of t as text)
-            set tabURL to my sanitizeText(URL of t as text)
-            set output to output & tabID & sep & tabTitle & sep & tabURL & linefeed
-        end repeat
-    end repeat
-    return output
-end tell
-"#,
-            app = app_name
-        )
-    }
-
     /// Safari uses `name of t` instead of `title of t`.
     fn list_safari_tabs(&self) -> Result<Vec<BrowserTab>, String> {
-        let script = Self::safari_tabs_script();
-        let out = Self::run_osascript(script, &[])?;
+        let out = Self::run_osascript(&applescript::safari_tabs(), &[])?;
         Ok(Self::parse_lines(&out, BrowserKind::Safari))
-    }
-
-    /// AppleScript that lists Safari tabs (pure-AppleScript sanitize, #306).
-    fn safari_tabs_script() -> &'static str {
-        r#"
-on sanitizeText(inputText)
-    set t to inputText as text
-    set oldDelimiters to AppleScript's text item delimiters
-    repeat with ch in {character id 9, character id 13, character id 10}
-        set AppleScript's text item delimiters to ch
-        set parts to text items of t
-        set AppleScript's text item delimiters to " "
-        set t to parts as text
-    end repeat
-    set AppleScript's text item delimiters to oldDelimiters
-    return t
-end sanitizeText
-
-tell application "Safari"
-    set sep to (character id 31)
-    set output to ""
-    set wIdx to 0
-    repeat with w in windows
-        set wIdx to wIdx + 1
-        try
-            set tabList to tabs of w
-        on error
-            -- Skip non-tab windows (Downloads, History, Preferences, etc.)
-            set tabList to {}
-        end try
-        set tIdx to 0
-        repeat with t in tabList
-            set tIdx to tIdx + 1
-            set tabID to ("s" & wIdx & ":" & tIdx) as text
-            try
-                set tabTitle to my sanitizeText(name of t as text)
-            on error
-                set tabTitle to "(Untitled)"
-            end try
-            try
-                set tabURL to my sanitizeText(URL of t as text)
-            on error
-                set tabURL to ""
-            end try
-            if tabURL is not "" then
-                set output to output & tabID & sep & tabTitle & sep & tabURL & linefeed
-            end if
-        end repeat
-    end repeat
-    return output
-end tell
-"#
     }
 
     /// Generic Chromium close tab (works for Chrome, Brave, Edge, Arc).
@@ -598,57 +703,9 @@ end tell
         let app_name = browser
             .applescript_app_name()
             .ok_or_else(|| format!("{} does not support AppleScript", browser.display_name()))?;
-        let script = format!(
-            r#"
-on run argv
-    set targetID to item 1 of argv
-    tell application "{app}"
-        repeat with w in windows
-            repeat with t in tabs of w
-                if (id of t as text) is targetID then
-                    close t
-                    return "closed"
-                end if
-            end repeat
-        end repeat
-    end tell
-    return "not_found"
-end run
-"#,
-            app = app_name
-        );
+        let script = applescript::chromium_close(app_name);
         let out = Self::run_osascript(&script, &[&tab.id])?;
         Ok(out.trim() == "closed")
-    }
-
-    /// AppleScript that focuses a Chromium tab BY ID ONLY (#136). The old
-    /// `(id is targetID) or (URL is targetURL)` fallback could focus a
-    /// different tab that merely shares the URL: a silent wrong-tab
-    /// action. A stale id now reports "not_found" honestly.
-    fn chromium_focus_script(app_name: &str) -> String {
-        format!(
-            r#"
-on run argv
-    set targetID to item 1 of argv
-    tell application "{app}"
-        repeat with w in windows
-            set tabIdx to 0
-            repeat with t in tabs of w
-                set tabIdx to tabIdx + 1
-                if (id of t as text) is targetID then
-                    set active tab index of w to tabIdx
-                    set index of w to 1
-                    activate
-                    return "focused"
-                end if
-            end repeat
-        end repeat
-    end tell
-    return "not_found"
-end run
-"#,
-            app = app_name
-        )
     }
 
     /// Generic Chromium focus tab (activate window + switch to tab).
@@ -658,7 +715,7 @@ end run
         let app_name = browser
             .applescript_app_name()
             .ok_or_else(|| format!("{} does not support AppleScript", browser.display_name()))?;
-        let script = Self::chromium_focus_script(app_name);
+        let script = applescript::chromium_focus(app_name);
         let out = Self::run_osascript(&script, &[&tab.id])?;
         Ok(out.trim() == "focused")
     }
@@ -666,48 +723,14 @@ end run
     fn focus_safari_tab(&self, tab: &BrowserTab) -> Result<bool, String> {
         sanitize_tab_id(&tab.id)?;
         sanitize_tab_url(&tab.url)?;
-        let script = r#"
-on run argv
-    set targetURL to item 1 of argv
-    tell application "Safari"
-        repeat with w in windows
-            repeat with t in tabs of w
-                if (URL of t as text) is targetURL then
-                    set current tab of w to t
-                    set index of w to 1
-                    activate
-                    return "focused"
-                end if
-            end repeat
-        end repeat
-    end tell
-    return "not_found"
-end run
-"#;
-        let out = Self::run_osascript(script, &[&tab.url])?;
+        let out = Self::run_osascript(&applescript::safari_focus(), &[&tab.url])?;
         Ok(out.trim() == "focused")
     }
 
     fn close_safari_tab(&self, tab: &BrowserTab) -> Result<bool, String> {
         sanitize_tab_id(&tab.id)?;
         sanitize_tab_url(&tab.url)?;
-        let script = r#"
-on run argv
-    set targetURL to item 1 of argv
-    tell application "Safari"
-        repeat with w in windows
-            repeat with t in tabs of w
-                if (URL of t as text) is targetURL then
-                    close t
-                    return "closed"
-                end if
-            end repeat
-        end repeat
-    end tell
-    return "not_found"
-end run
-"#;
-        let out = Self::run_osascript(script, &[&tab.url])?;
+        let out = Self::run_osascript(&applescript::safari_close(), &[&tab.url])?;
         Ok(out.trim() == "closed")
     }
 }
@@ -1004,6 +1027,73 @@ mod tests {
         );
     }
 
+    /// An Apple event sent to a closed app launches it, so no list, close or
+    /// focus script may `tell` a browser outside an `is running` check.
+    #[test]
+    fn no_tab_script_talks_to_a_browser_that_is_not_running() {
+        let mut scripts = vec![
+            ("Safari", applescript::safari_tabs()),
+            ("Safari", applescript::safari_close()),
+            ("Safari", applescript::safari_focus()),
+        ];
+        for browser in BrowserKind::all().iter().filter(|b| b.supports_cdp()) {
+            let app = browser.applescript_app_name().expect("chromium app name");
+            scripts.push((app, applescript::chromium_tabs(app)));
+            scripts.push((app, applescript::chromium_close(app)));
+            scripts.push((app, applescript::chromium_focus(app)));
+        }
+        assert_eq!(scripts.len(), 15);
+
+        for (app, script) in scripts {
+            let lines: Vec<&str> = script.lines().map(str::trim).collect();
+            let tells: Vec<usize> = (0..lines.len())
+                .filter(|&i| lines[i].starts_with("tell "))
+                .collect();
+            assert_eq!(tells.len(), 1, "one tell block per script: {script}");
+            let tell = tells[0];
+            assert_eq!(lines[tell], format!("tell application \"{app}\""));
+            assert_eq!(
+                lines[tell - 1],
+                format!("if application \"{app}\" is running then"),
+                "unguarded tell: {script}"
+            );
+            let end_tell = lines
+                .iter()
+                .position(|l| *l == "end tell")
+                .expect("end tell");
+            assert_eq!(lines[end_tell + 1], "end if", "guard not closed: {script}");
+        }
+    }
+
+    fn process(exec_name: &str) -> CachedProcessInfo {
+        CachedProcessInfo {
+            exec_name: exec_name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_running_browsers_are_asked_for_tabs() {
+        // Helpers and Safari's background agents stay alive or look alike:
+        // they are not the browser.
+        let processes = [
+            process("Google Chrome Helper"),
+            process("SafariBookmarksSyncAgent"),
+            process("Brave Browser"),
+            process("Arc"),
+        ];
+        assert_eq!(
+            macos_running_browsers(&processes),
+            [BrowserKind::Brave, BrowserKind::Arc]
+        );
+        assert!(macos_running_browsers(&[process("launchd")]).is_empty());
+    }
+
+    #[test]
+    fn no_browser_is_ruled_out_before_the_first_process_sample() {
+        assert_eq!(macos_running_browsers(&[]), BrowserKind::all());
+    }
+
     #[test]
     fn cdp_close_tab_rejects_empty_tab_id() {
         let closed = cdp_close_tab("http://127.0.0.1:9", "").expect("empty id returns false");
@@ -1022,11 +1112,10 @@ mod tests {
         assert_eq!(tabs[0].url, "https://example.com");
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn chromium_focus_script_matches_by_id_only() {
         // #136: focus must never fall back to URL matching (wrong-tab risk).
-        let script = NativeTabProvider::chromium_focus_script("Google Chrome");
+        let script = applescript::chromium_focus("Google Chrome");
         assert!(
             script.contains("targetID"),
             "script must take the id: {script}"
@@ -1040,12 +1129,11 @@ mod tests {
 
     // --- AppleScript sanitize + shared CDP runtime/client (#306) ---
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn generated_tab_scripts_do_not_fork_subshells() {
-        let chromium = NativeTabProvider::chromium_tabs_script("Google Chrome");
-        let safari = NativeTabProvider::safari_tabs_script();
-        for script in [&chromium, &safari.to_string()] {
+        let chromium = applescript::chromium_tabs("Google Chrome");
+        let safari = applescript::safari_tabs();
+        for script in [&chromium, &safari] {
             assert!(
                 !script.contains("do shell script"),
                 "script must not fork a shell per tab: {script}"
