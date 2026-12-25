@@ -50,15 +50,17 @@ pub(super) fn get_connections_macos() -> Result<Vec<NetworkConnection>, String> 
 
 /// Parse lsof -F output format.
 ///
-/// Fields: p=PID, c=command, t=type, T=TCP state, P=protocol, n=name
+/// Fields: p=PID, c=command, f=file descriptor, t=type, P=protocol, n=name,
+/// T=TCP info. `TST=` (the state) follows the `n` line of its descriptor.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn parse_lsof_output(text: &str) -> Result<Vec<NetworkConnection>, String> {
-    let mut connections = Vec::new();
+    let mut connections: Vec<NetworkConnection> = Vec::new();
     let mut current_pid: u32 = 0;
     let mut current_name = String::new();
     let mut current_protocol = Protocol::Other;
-    let mut current_state = ConnectionState::Unknown;
     let mut current_type = String::new();
+    // Connection opened by the current descriptor, waiting for its `TST=`.
+    let mut current_connection: Option<usize> = None;
 
     for line in text.lines() {
         if line.is_empty() {
@@ -71,6 +73,10 @@ pub(super) fn parse_lsof_output(text: &str) -> Result<Vec<NetworkConnection>, St
         match field {
             "p" => {
                 current_pid = value.parse().unwrap_or(0);
+                current_connection = None;
+            }
+            "f" => {
+                current_connection = None;
             }
             "c" => {
                 current_name = value.to_string();
@@ -86,8 +92,9 @@ pub(super) fn parse_lsof_output(text: &str) -> Result<Vec<NetworkConnection>, St
                 };
             }
             "T" => {
-                if let Some(state_str) = value.strip_prefix("ST=") {
-                    current_state = ConnectionState::from_str_loose(state_str);
+                let connection = current_connection.and_then(|i| connections.get_mut(i));
+                if let (Some(state_str), Some(conn)) = (value.strip_prefix("ST="), connection) {
+                    conn.state = ConnectionState::from_str_loose(state_str);
                 }
             }
             "n" => {
@@ -101,13 +108,13 @@ pub(super) fn parse_lsof_output(text: &str) -> Result<Vec<NetworkConnection>, St
                     current_pid,
                     &current_name,
                     current_protocol,
-                    current_state,
+                    ConnectionState::Unknown,
                 ) {
+                    current_connection = Some(connections.len());
                     connections.push(conn);
                 }
 
                 // Reset per-fd state
-                current_state = ConnectionState::Unknown;
                 current_type.clear();
             }
             _ => {}
