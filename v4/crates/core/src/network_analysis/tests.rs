@@ -519,14 +519,14 @@ p1234
 cchrome
 tIPv4
 PTCP
-TST=ESTABLISHED
 n10.0.0.1:54321->142.250.80.46:443
+TST=ESTABLISHED
 p5678
 cnginx
 tIPv4
 PTCP
-TST=LISTEN
 n*:80
+TST=LISTEN
 p9999
 cdnsmasq
 tIPv4
@@ -566,8 +566,8 @@ p5678
 cchrome
 tIPv4
 PTCP
-TST=ESTABLISHED
 n10.0.0.1:50000->8.8.8.8:443
+TST=ESTABLISHED
 ";
     let result = parse_lsof_output(lsof_data).unwrap();
     // Only the IPv4 connection should be parsed, unix socket skipped
@@ -582,13 +582,89 @@ p1234
 cnode
 tIPv6
 PTCP
-TST=ESTABLISHED
 n[::1]:3000->[::1]:50000
+TST=ESTABLISHED
 ";
     let result = parse_lsof_output(lsof_data).unwrap();
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].local_addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
     assert_eq!(result[0].local_port, 3000);
+}
+
+/// `lsof -i -n -P -F pcTtPn` as macOS writes it (lsof 4.91), captured from
+/// loopback sockets; only pids, command names and ports were replaced. The
+/// state line `TST=` comes after the `n` line of its descriptor.
+const LSOF_MACOS_OUTPUT: &str = "\
+p4242
+cexampled
+f3
+tIPv4
+PTCP
+n127.0.0.1:8080
+TST=LISTEN
+TQR=0
+TQS=0
+f4
+tIPv4
+PTCP
+n127.0.0.1:50001->127.0.0.1:8080
+TST=ESTABLISHED
+TQR=0
+TQS=0
+f5
+tIPv4
+PUDP
+n127.0.0.1:50053
+f6
+tIPv6
+PTCP
+n[::1]:8081
+TST=LISTEN
+TQR=0
+TQS=0
+f7
+tIPv4
+PTCP
+n127.0.0.1:50002->127.0.0.1:8082
+TST=CLOSE_WAIT
+TQR=0
+TQS=0
+f8
+tIPv4
+PTCP
+n*:*
+TST=CLOSED
+TQR=0
+TQS=0
+p4343
+cother
+f3
+tIPv4
+PUDP
+n*:5353
+";
+
+#[test]
+fn parse_lsof_output_gives_each_state_to_its_own_socket() {
+    let states: Vec<(u16, ConnectionState)> = parse_lsof_output(LSOF_MACOS_OUTPUT)
+        .expect("parse lsof output")
+        .iter()
+        .map(|c| (c.local_port, c.state))
+        .collect();
+
+    // The unbound `*:*` socket is not a connection, so its CLOSED state must
+    // not land on the CLOSE_WAIT one before it. UDP has no state.
+    assert_eq!(
+        states,
+        [
+            (8080, ConnectionState::Listen),
+            (50001, ConnectionState::Established),
+            (50053, ConnectionState::Unknown),
+            (8081, ConnectionState::Listen),
+            (50002, ConnectionState::CloseWait),
+            (5353, ConnectionState::Unknown),
+        ]
+    );
 }
 
 #[test]
@@ -889,8 +965,8 @@ fn parse_lsof_output_extracts_multiple_connections() {
         "cchrome",
         "tIPv4",
         "PTCP",
-        "TST=ESTABLISHED",
         "n10.0.0.1:54321->93.184.216.34:443",
+        "TST=ESTABLISHED",
         "p321",
         "cresolver",
         "tIPv6",
