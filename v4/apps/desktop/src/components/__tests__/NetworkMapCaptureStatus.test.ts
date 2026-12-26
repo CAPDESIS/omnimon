@@ -61,6 +61,7 @@ describe("NetworkMap capture status from the watcher to the screen", () => {
     await refreshNetworkConnections([], tabs);
     render(NetworkMap);
     expect(screen.queryByText(/eBPF capture unavailable/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/not supported in this build/i)).not.toBeInTheDocument();
 
     answerWithoutCapture("eBPF");
     await refreshNetworkConnections([], tabs);
@@ -92,5 +93,6 @@ describe("NetworkMap capture status from the watcher to the screen", () => {
     render(NetworkMap);
     expect(screen.getByText("Capture backend: eBPF")).toBeInTheDocument();
     expect(screen.queryByText(/eBPF capture unavailable/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/not supported in this build/i)).not.toBeInTheDocument();
   });
 });
