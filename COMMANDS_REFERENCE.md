@@ -22,6 +22,8 @@ These are the backend-supported actions that can be triggered from the in-app AI
 
 ## CLI Commands
 
+No download installs an `omnimon` command. In the examples below, `omnimon` stands for `cargo run -p cli --`, run from the `v4` folder of the source code.
+
 | Command | Purpose | Example |
 | --- | --- | --- |
 | `omnimon status [--format text\|json]` | Show current system state and top processes | `omnimon status --format json` |

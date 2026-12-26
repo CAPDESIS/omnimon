@@ -1,5 +1,7 @@
 # Network Analysis Guide
 
+No download installs an `omnimon` command. In the examples below, `omnimon` stands for `cargo run -p cli --`, run from the `v4` folder of the source code.
+
 ## Scope
 
 OmniMon exposes two complementary network data paths:

@@ -2,7 +2,10 @@
 """Check documented release keys and browser support against source."""
 import base64
 import json
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +13,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
+
+def generate_release_notes():
+    """Run the generator in a throwaway repository and return what it writes."""
+    script = ROOT / ".github" / "scripts" / "generate_release_notes.sh"
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    with tempfile.TemporaryDirectory() as workdir:
+        def run(*command):
+            subprocess.run(command, cwd=workdir, env=env, check=True, capture_output=True)
+
+        run("git", "init", "-q")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", "initial")
+        run("bash", str(script))
+        return (Path(workdir) / "RELEASE_NOTES.md").read_text(encoding="utf-8")
 
 class DocumentationContracts(unittest.TestCase):
     def test_release_keys(self):
@@ -366,6 +383,31 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn("**Open Anyway**", readme_en)
         self.assertIn("**Privacidad y seguridad**", readme_es)
         self.assertIn("**Abrir igualmente**", readme_es)
+
+    def test_release_notes_match_what_the_downloads_install(self):
+        bundle = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))["bundle"]
+        # Every download is the Tauri bundle of the desktop app. If the CLI is
+        # ever shipped inside it, the release notes and the README change too.
+        self.assertNotIn("externalBin", bundle)
+        notes = generate_release_notes()
+        self.assertNotRegex(notes, r"`omnimon\b")
+        self.assertIn("The CLI and TUI are not part of the downloads", notes)
+        self.assertIn("build them from the v4 folder of the source code", notes)
+        self.assertIn("`cargo run -p cli -- doctor`", notes)
+        self.assertIn("`cargo run -p cli -- auth login <key>`", notes)
+        extensions = {"dmg": ".dmg", "msi": ".msi", "deb": ".deb",
+                      "rpm": ".rpm", "appimage": ".AppImage"}
+        for target in bundle["targets"]:
+            with self.subTest(target=target):
+                self.assertIn(f"`{extensions[target]}`", notes)
+        self.assertNotIn("`.exe`", notes)
+
+    def test_readme_runs_the_cli_from_source(self):
+        readme = read("README.md")
+        self.assertNotRegex(readme, r"(?m)^omnimon |`omnimon [a-z-]+ ")
+        for part in readme.split("# OmniMon (Espanol)", 1):
+            self.assertIn("cargo run -p cli -- tui", part)
+            self.assertIn("cargo run -p cli -- doctor", part)
 
     def test_readme_en_es_section_parity(self):
         readme = read("README.md")
