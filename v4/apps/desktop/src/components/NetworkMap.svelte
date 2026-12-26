@@ -935,10 +935,10 @@
                 <div class="capture-chip">{t("network.captureBackend", { backend: formatCaptureBackendLabel($networkTelemetryStatus.captureBackend) })}</div>
                 <div class="capture-chip">RX {$networkTelemetryStatus.totalRxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalRxBytesPerSec) : "0 B/s"}</div>
                 <div class="capture-chip">TX {$networkTelemetryStatus.totalTxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalTxBytesPerSec) : "0 B/s"}</div>
-                {#if captureNeedsPrivilegeHint($networkTelemetryStatus.captureBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
+                {#if captureNeedsPrivilegeHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
                   <div class="capture-chip warning" role="status">{t("network.captureNeedsBpf")}</div>
                 {/if}
-                {#if captureBackendUnavailableHint($networkTelemetryStatus.captureBackend, $networkTelemetryStatus.dpiActive)}
+                {#if captureBackendUnavailableHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.dpiActive)}
                   <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
                 {/if}
               </div>
