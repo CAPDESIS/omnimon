@@ -28,7 +28,7 @@ We are excited to announce the production release of OmniMon v4! This release fi
 This release includes major enhancements to our threat detection capabilities. The new **AiConfigBridge** allows the dynamic creation of rules (e.g., GeoIP matching), which the Rust backend processes in real-time. For Linux users, the eBPF (\`aya\`) collector now achieves full feature parity with macOS/Windows by resolving destination IPs directly from kernel maps.
 
 ### ☁️ CrabNebula Cloud Integration
-OmniMon is now fully integrated with the CrabNebula backend. You can securely authenticate using your OS's native Keyring (\`omnimon auth login\`) and sync encrypted security reports using the new CLI commands. The Tauri Auto-Updater is also wired directly to CrabNebula's CDN to ensure you receive future updates securely and automatically.
+OmniMon is now fully integrated with the CrabNebula backend. You can securely authenticate using your OS's native Keyring (\`cargo run -p cli -- auth login <key>\`, built from source) and sync encrypted security reports using the new CLI commands. The Tauri Auto-Updater is also wired directly to CrabNebula's CDN to ensure you receive future updates securely and automatically.
 
 ### ⚡ LTO & Hyper-Optimized Binaries
 Thanks to Link-Time Optimization (LTO) and strict build profiles (\`codegen-units=1\`, \`opt-level=s\`), the compiled binaries and payload sizes have been significantly reduced, preserving memory specifically for our native drivers (\`libpcap\` / \`WinDivert\`) and enforcing a true "Zero-Leak" runtime.
@@ -61,7 +61,9 @@ cat <<EOF >> "$OUTPUT_FILE"
 $COMMITS
 
 ## 📥 Artifacts
-All platform artifacts (\`.dmg\`, \`.exe\`, \`.deb\`) have been generated and signed cryptographically by our CI/CD pipeline. Use \`omnimon doctor\` after installation to verify native driver health.
+All platform artifacts (\`.dmg\`, \`.msi\`, \`.AppImage\`, \`.deb\`, \`.rpm\`) have been generated and signed cryptographically by our CI/CD pipeline.
+
+The CLI and TUI are not part of the downloads: the DMG, Homebrew cask, MSI, AppImage, .deb and .rpm ship the desktop app only. To use them, build them from the v4 folder of the source code, for example \`cargo run -p cli -- doctor\` to check native driver health.
 EOF
 
 echo "Release notes successfully generated in $OUTPUT_FILE"

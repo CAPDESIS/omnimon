@@ -4,6 +4,8 @@
 
 The OmniMon CLI provides full access to system monitoring, AI optimization, network analysis, security auditing, and release management directly from your terminal. It offers complete parity with the desktop GUI.
 
+No download installs an `omnimon` command. In the examples below, `omnimon` stands for `cargo run -p cli --`, run from the `v4` folder of the source code.
+
 ## Global Options
 
 - `--sync-keychain`: Force a credential presence check across supported AI providers before running the selected subcommand.
