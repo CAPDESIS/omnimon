@@ -389,4 +389,25 @@
   .tv-chart--sparkline {
     height: 100%;
   }
+  /* lightweight-charts positions its attribution link with a <style> element
+     that it creates at runtime, which the app CSP rejects. Same rules as the
+     library (5.3.0), shipped in our stylesheet. */
+  :global(a#tv-attr-logo) {
+    --fill: #131722;
+    --stroke: #fff;
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    height: 19px;
+    width: 35px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    z-index: 3;
+  }
+
+  :global(a#tv-attr-logo[data-dark]) {
+    --fill: #d1d4dc;
+    --stroke: #131722;
+  }
 </style>

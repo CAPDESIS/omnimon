@@ -561,6 +561,9 @@ jobs:
 
       - name: Run Playwright E2E
         run: bun run test:e2e
+
+      - name: Run the production build under the Tauri CSP
+        run: bun run test:e2e:csp
         working-directory: ./v4/apps/desktop
 
       - name: Upload Playwright report on failure

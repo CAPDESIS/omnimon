@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit --skipLibCheck && svelte-check --tsconfig ./tsconfig.json --threshold error",
     "test:coverage": "vitest run --coverage",
     "test:e2e:build": "bun run tauri build -- --debug --no-bundle",
-    "test:e2e": "playwright test --project=chromium"
+    "test:e2e": "playwright test --project=chromium",
+    "test:e2e:csp": "playwright test --config playwright.csp.config.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
