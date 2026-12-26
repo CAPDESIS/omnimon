@@ -267,6 +267,20 @@
     aiAnalyzing = false;
   }
 
+  // A clicked notification can point an open modal at another process. What was
+  // asked, filtered or selected belongs to the previous one. The dialog itself
+  // stays, so closing it still returns the focus to where the user was.
+  let shownProcess = $derived(`${process.pid}:${process.name}`);
+  $effect(() => {
+    void shownProcess;
+    cancelAskAi();
+    aiResponse = "";
+    aiError = null;
+    aiKeyError = false;
+    tabFilter = "";
+    selectedTabIds = new Set();
+  });
+
   onMount(() => {
     const rafId = requestAnimationFrame(() => {
       if (!modalEl?.isConnected) return;
