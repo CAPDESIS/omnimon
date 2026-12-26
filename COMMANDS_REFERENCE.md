@@ -85,6 +85,7 @@ Global CLI flag: `--sync-keychain` (sync/check AI provider keys from the OS keyr
 | `close_browser_tab` | `tabId: string`, `tabUrl: string`, `browser: string` | `boolean` |
 | `focus_browser_tab` | `tabId: string`, `tabUrl: string`, `browser: string` | `boolean` |
 | `get_window_visible` | none | `boolean` |
+| `save_preferences` | none | `void` |
 | `save_cloud_key` | `key: string` | `void` |
 | `get_cloud_key` | none | `string` |
 | `get_automation_rules` | none | `AutomationRule[]` |

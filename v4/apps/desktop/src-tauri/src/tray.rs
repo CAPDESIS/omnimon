@@ -1,4 +1,4 @@
-use crate::commands_system::get_metrics;
+use crate::commands_system::metrics_for_event;
 use crate::preferences::{read_ui_locale, tr, tray_tooltip};
 use crate::{automations, plugins, zombie_killer};
 use std::collections::HashMap;
@@ -328,10 +328,12 @@ pub(crate) fn configure_app_shell(app: &mut tauri::App) -> Result<(), Box<dyn st
             ) {
                 break;
             }
-            if let Ok(metrics) = get_metrics(Some(1.0)) {
-                if let Err(e) = app_for_metrics.emit("metrics-update", metrics) {
-                    tracing::debug!(error = %e, "emit metrics-update failed");
-                }
+            let metrics = metrics_for_event(
+                &macmon_core::telemetry::telemetry_snapshot(Some(100)),
+                &macmon_core::settings::get_settings_path(),
+            );
+            if let Err(e) = app_for_metrics.emit("metrics-update", metrics) {
+                tracing::debug!(error = %e, "emit metrics-update failed");
             }
         });
 

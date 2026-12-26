@@ -94,10 +94,11 @@ describe("CloudSync", () => {
     mockStore.set.mockImplementation(async (key: string, value: unknown) => {
       if (key === "cloudSyncEnabled") savedConsent = value;
     });
-    mockStore.save.mockImplementation(async () => {
-      steps.push(`save:${String(savedConsent)}`);
-    });
     mockInvoke.mockImplementation(async (command) => {
+      if (command === "save_preferences") {
+        steps.push(`save:${String(savedConsent)}`);
+        return undefined;
+      }
       if (command === "has_cloud_key") return true;
       if (command === "sync_cloud") {
         steps.push("sync");

@@ -1489,3 +1489,135 @@ fn network_analysis_public_api_reexports_remain_accessible() {
         crate::network_analysis::enqueue_dns_resolution;
     let _ = (_p, _s, _f, _snap, _fn_active, _fn_snap, _fn_dns);
 }
+
+// Windows IP Helper rows, built byte by byte as the headers lay them out.
+
+fn dwords(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// A port DWORD: network byte order in the first two bytes.
+fn port_dword(port: u16) -> u32 {
+    u32::from(port.swap_bytes())
+}
+
+fn tcp4_row(local: [u8; 4], lport: u16, remote: [u8; 4], rport: u16, pid: u32) -> Vec<u8> {
+    [
+        dwords(&[5]), // MIB_TCP_STATE_ESTAB
+        local.to_vec(),
+        dwords(&[port_dword(lport)]),
+        remote.to_vec(),
+        dwords(&[port_dword(rport), pid]),
+    ]
+    .concat()
+}
+
+fn tcp6_row(local: &str, lport: u16, remote: &str, rport: u16, state: u32, pid: u32) -> Vec<u8> {
+    let octets = |a: &str| a.parse::<std::net::Ipv6Addr>().unwrap().octets().to_vec();
+    [
+        octets(local),
+        dwords(&[7, port_dword(lport)]), // scope id, port
+        octets(remote),
+        dwords(&[9, port_dword(rport), state, pid]),
+    ]
+    .concat()
+}
+
+fn udp4_row(local: [u8; 4], lport: u16, pid: u32) -> Vec<u8> {
+    [local.to_vec(), dwords(&[port_dword(lport), pid])].concat()
+}
+
+fn udp6_row(local: &str, lport: u16, pid: u32) -> Vec<u8> {
+    let octets = local
+        .parse::<std::net::Ipv6Addr>()
+        .unwrap()
+        .octets()
+        .to_vec();
+    [octets, dwords(&[7, port_dword(lport), pid])].concat()
+}
+
+fn ip_table(rows: &[Vec<u8>]) -> Vec<u8> {
+    [dwords(&[rows.len() as u32]), rows.concat()].concat()
+}
+
+fn windows_table(table: IpTable) -> Vec<u8> {
+    match table {
+        IpTable::Tcp4 => ip_table(&[tcp4_row(
+            [192, 168, 1, 10],
+            50000,
+            [93, 184, 216, 34],
+            443,
+            11,
+        )]),
+        IpTable::Tcp6 => ip_table(&[
+            tcp6_row("::1", 8080, "::", 0, 2, 22),
+            tcp6_row("2001:db8::10", 51000, "2001:db8::1", 443, 5, 22),
+        ]),
+        IpTable::Udp4 => ip_table(&[udp4_row([0, 0, 0, 0], 5353, 33)]),
+        IpTable::Udp6 => ip_table(&[udp6_row("fe80::1", 546, 44)]),
+    }
+}
+
+fn row_summary(c: &NetworkConnection) -> String {
+    format!(
+        "{:?} {} {} {} {} {:?} pid={} {}",
+        c.protocol,
+        c.local_addr,
+        c.local_port,
+        c.remote_addr,
+        c.remote_port,
+        c.state,
+        c.pid,
+        c.process_name
+    )
+}
+
+#[test]
+fn windows_tables_list_ipv4_and_ipv6_sockets() {
+    let names = HashMap::from([(22, "browser.exe".to_string())]);
+    let connections = collect_ip_tables(|table| Ok(windows_table(table)), &names);
+
+    assert_eq!(
+        connections.iter().map(row_summary).collect::<Vec<_>>(),
+        [
+            "TCP 192.168.1.10 50000 93.184.216.34 443 Established pid=11 unknown",
+            "TCP ::1 8080 :: 0 Listen pid=22 browser.exe",
+            "TCP 2001:db8::10 51000 2001:db8::1 443 Established pid=22 browser.exe",
+            "UDP 0.0.0.0 5353 0.0.0.0 0 Unknown pid=33 unknown",
+            "UDP fe80::1 546 :: 0 Unknown pid=44 unknown",
+        ]
+    );
+    assert_eq!(connections[2].is_encrypted, Some(true));
+    assert_eq!(connections[4].is_encrypted, None);
+}
+
+#[test]
+fn windows_table_failure_keeps_the_other_tables() {
+    for failing in [IpTable::Tcp4, IpTable::Tcp6, IpTable::Udp4, IpTable::Udp6] {
+        let connections = collect_ip_tables(
+            |table| {
+                if table == failing {
+                    Err(50) // ERROR_NOT_SUPPORTED
+                } else {
+                    Ok(windows_table(table))
+                }
+            },
+            &HashMap::new(),
+        );
+        let lost = if failing == IpTable::Tcp6 { 2 } else { 1 };
+        assert_eq!(connections.len(), 5 - lost, "{failing:?} failed");
+    }
+}
+
+#[test]
+fn windows_table_reads_only_whole_rows() {
+    let names = HashMap::new();
+    let mut short = ip_table(&[udp6_row("::1", 1, 1), udp6_row("::1", 2, 2)]);
+    short.truncate(short.len() - 1);
+    assert_eq!(parse_ip_table(IpTable::Udp6, &short, &names).len(), 1);
+
+    let padded = [ip_table(&[udp4_row([127, 0, 0, 1], 53, 1)]), vec![0; 24]].concat();
+    assert_eq!(parse_ip_table(IpTable::Udp4, &padded, &names).len(), 1);
+
+    assert!(parse_ip_table(IpTable::Tcp6, &[], &names).is_empty());
+}
