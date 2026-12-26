@@ -943,9 +943,9 @@
       {#if activeTab === "network"}
         <div class="tab-pane scrollable-pane" id="nav-panel-network" role="tabpanel" aria-labelledby="nav-tab-network" tabindex="0">
           {#if basicModeNetworkHint}
-            <div class="mode-hint-card" role="note" style="border: 1px solid var(--border); border-radius: 16px; background: color-mix(in srgb, var(--bg-card, var(--bg-secondary)) 92%, white 2%); padding: 14px 16px; margin: 12px 16px; display: flex; flex-direction: column; gap: 6px;">
-              <span class="mode-hint-label" style="color: var(--accent); text-transform: uppercase; font-size: calc(var(--base-font-size) * 0.75); font-weight: 800; letter-spacing: 0.5px;">{t("common.userView")}</span>
-              <span style="font-size: calc(var(--base-font-size) * 0.95); line-height: 1.4;">{t("profiles.proHint")}</span>
+            <div class="mode-hint-card" role="note">
+              <span class="mode-hint-label">{t("common.userView")}</span>
+              <span class="mode-hint-text">{t("profiles.proHint")}</span>
             </div>
           {/if}
           {#if networkMapPromise}
@@ -1420,6 +1420,33 @@
     overflow: hidden;
     height: 100vh;
     -webkit-font-smoothing: antialiased;
+  }
+
+  /* Markup must not carry style="..." attributes: the app CSP (style-src
+     'self') rejects them. Use classes, or interpolated values that Svelte
+     writes through the CSSOM. */
+  .mode-hint-card {
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--bg-card, var(--bg-secondary)) 98%, white 2%);
+    padding: 14px 16px;
+    margin: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mode-hint-label {
+    color: var(--accent);
+    text-transform: uppercase;
+    font-size: calc(var(--base-font-size) * 0.75);
+    font-weight: 800;
+    letter-spacing: 0.5px;
+  }
+
+  .mode-hint-text {
+    font-size: calc(var(--base-font-size) * 0.95);
+    line-height: 1.4;
   }
 
   /* ... layout ... */

@@ -18,38 +18,43 @@ LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || git rev-list --max-pa
 COMMITS=$(git log ${LATEST_TAG}..HEAD --pretty=format:"- %s (%h)")
 
 cat <<EOF > "$OUTPUT_FILE"
-# OmniMon v4 Release 🚀
-
-We are excited to announce the production release of OmniMon v4! This release finalizes the transition to a modern, zero-leak Rust architecture, complete with advanced security and automation capabilities.
+# OmniMon Release Notes
 
 ## 🌟 Key Highlights
 
-### 🛡️ MITRE ATT&CK & Dynamic eBPF Detections
-This release includes major enhancements to our threat detection capabilities. The new **AiConfigBridge** allows the dynamic creation of rules (e.g., GeoIP matching), which the Rust backend processes in real-time. For Linux users, the eBPF (\`aya\`) collector now achieves full feature parity with macOS/Windows by resolving destination IPs directly from kernel maps.
+### 🛡️ Detection rules
+The desktop AI assistant can propose security rules that match processes by destination IP, CIDR range, port or memory use, and you confirm them before they apply. The Rust engine checks them against captured connections and raises alerts, so they only work where packet capture does. Country rules only recognize a few built-in address ranges (36.0.0.0/8 and 39.0.0.0/8 as CN, 8.8.8.0/24 as US). Any other address matches no country, because the app does not load a full GeoIP database.
 
-### ☁️ CrabNebula Cloud Integration
-OmniMon is now fully integrated with the CrabNebula backend. You can securely authenticate using your OS's native Keyring (\`omnimon auth login\`) and sync encrypted security reports using the new CLI commands. The Tauri Auto-Updater is also wired directly to CrabNebula's CDN to ensure you receive future updates securely and automatically.
+Packet capture by platform:
+- macOS: libpcap, which needs permission to read the BPF devices (ChmodBPF or root).
+- Linux: the app includes an eBPF (\`aya\`) loader, but no BPF object is bundled. Capture stays off unless you supply your own \`tcp_udp_sendmsg.bpf.o\` under \`/opt/omnimon\` and the process may load it.
+- Windows: builds ship without packet capture.
 
-### ⚡ LTO & Hyper-Optimized Binaries
-Thanks to Link-Time Optimization (LTO) and strict build profiles (\`codegen-units=1\`, \`opt-level=s\`), the compiled binaries and payload sizes have been significantly reduced, preserving memory specifically for our native drivers (\`libpcap\` / \`WinDivert\`) and enforcing a true "Zero-Leak" runtime.
+### ☁️ CrabNebula Cloud upload
+You can save a CrabNebula API key in the OS keyring and upload a security report from the CLI (\`cargo run -p cli -- auth login <key>\`, then \`cargo run -p cli -- cloud sync --report-path <file>\`), or turn on cloud sync in the desktop app (off by default). Uploads are encrypted with a key derived from that API key, which CrabNebula also receives, so CrabNebula can read them.
+
+### 🔄 Updates
+OmniMon does not update itself. Download new versions from [GitHub Releases](https://github.com/CAPDESIS/omnimon/releases).
+
+### ⚡ Build profile
+Release binaries are built with link-time optimization, one codegen unit, \`opt-level = "z"\` (optimize for size) and stripped symbols.
 
 ---
 
-## 🔒 Security Posture & NIST Compliance
-Every build runs an automated vulnerability scan using \`Grype\` matching the NIST SP 800-53 Framework guidelines.
+## 🔒 Dependency checks
+The CI workflow runs \`cargo audit\` on the Rust lock file and \`bun audit\` on the frontend dependencies, on pull requests to \`main\`, on pushes to \`main\` and once a week. \`cargo audit\` fails on vulnerabilities and yanked crates; \`bun audit\` fails on high or critical advisories in production dependencies.
 EOF
 
-# Parse NIST report if it exists to get the general posture
+# A Grype report is only there if someone generated it locally
+# (generate_nist_report.sh); no workflow does.
 if [ -f "$NIST_REPORT" ]; then
     if grep -q "Critical Risk" "$NIST_REPORT"; then
-        echo "**Current Security Posture:** 🚨 Critical Risk Detected (Please review the generated NIST report)." >> "$OUTPUT_FILE"
+        echo "**Local Grype report:** 🚨 Critical Risk Detected (Please review the generated NIST report)." >> "$OUTPUT_FILE"
     elif grep -q "Elevated Risk" "$NIST_REPORT"; then
-        echo "**Current Security Posture:** ⚠️ Elevated Risk Detected." >> "$OUTPUT_FILE"
+        echo "**Local Grype report:** ⚠️ Elevated Risk Detected." >> "$OUTPUT_FILE"
     else
-        echo "**Current Security Posture:** ✅ Healthy (No Critical/High vulnerabilities detected)." >> "$OUTPUT_FILE"
+        echo "**Local Grype report:** ✅ Healthy (No Critical/High vulnerabilities detected)." >> "$OUTPUT_FILE"
     fi
-else
-    echo "**Current Security Posture:** Scan data not available locally." >> "$OUTPUT_FILE"
 fi
 
 cat <<EOF >> "$OUTPUT_FILE"
@@ -61,7 +66,9 @@ cat <<EOF >> "$OUTPUT_FILE"
 $COMMITS
 
 ## 📥 Artifacts
-All platform artifacts (\`.dmg\`, \`.exe\`, \`.deb\`) have been generated and signed cryptographically by our CI/CD pipeline. Use \`omnimon doctor\` after installation to verify native driver health.
+The release pipeline publishes a release only when the \`.dmg\`, \`.msi\`, \`.AppImage\`, \`.deb\` and \`.rpm\` files each have an Ed25519 signature, with SHA-256 checksums alongside. Those signatures are separate from Apple and Windows code signing: the installers are not signed with an Apple Developer ID, notarized or Authenticode signed.
+
+The CLI and TUI are not part of the downloads: the DMG, Homebrew cask, MSI, AppImage, .deb and .rpm ship the desktop app only. To use them, build them from the v4 folder of the source code, for example \`cargo run -p cli -- doctor\` to check native driver health.
 EOF
 
 echo "Release notes successfully generated in $OUTPUT_FILE"

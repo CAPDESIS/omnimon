@@ -2,7 +2,12 @@
 """Check documented release keys and browser support against source."""
 import base64
 import json
+import os
+import plistlib
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +15,72 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
+
+def generate_release_notes():
+    """Run the generator in a throwaway repository and return what it writes."""
+    script = ROOT / ".github" / "scripts" / "generate_release_notes.sh"
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    with tempfile.TemporaryDirectory() as workdir:
+        def run(*command):
+            subprocess.run(command, cwd=workdir, env=env, check=True, capture_output=True)
+
+        run("git", "init", "-q")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", "initial")
+        run("bash", str(script))
+        return (Path(workdir) / "RELEASE_NOTES.md").read_text(encoding="utf-8")
+
+# Enough of the cask DSL to load distribution/homebrew/omnimon.rb without Homebrew.
+CASK_STUB = """
+require "json"
+$stanzas = {}
+def method_missing(name, *args, **options)
+  $stanzas[name] = options.empty? ? args.first : options
+end
+def version(value = nil)
+  value ? @version = value : @version
+end
+def cask(_token) = yield
+load ARGV.fetch(0)
+puts JSON.generate($stanzas)
+"""
+
+def cask_stanzas():
+    """Return the stanzas the cask declares, as Ruby evaluates them."""
+    out = subprocess.run(
+        ["ruby", "-e", CASK_STUB, str(ROOT / "distribution" / "homebrew" / "omnimon.rb")],
+        check=True, capture_output=True, text=True,
+    )
+    return json.loads(out.stdout)
+
+def install_memory_guard():
+    """Run the real installer on a throwaway HOME.
+
+    Returns the files and OmniMon folders it leaves and the launchd label it loads.
+    """
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        tools, stubs, home = work / "tools", work / "bin", work / "home"
+        for directory in (tools, stubs, home):
+            directory.mkdir()
+        shutil.copy(ROOT / "tools" / "macos-memory-guard" / "install-memory-guard.sh", tools)
+        # Stand-ins: the installer only self-tests and queries the guard, and
+        # must never reach the launchctl of the machine running this test.
+        (tools / "memory-guard.sh").write_text("#!/bin/bash\necho daemon=running\n")
+        (stubs / "launchctl").write_text("#!/bin/sh\nexit 0\n")
+        (stubs / "launchctl").chmod(0o755)
+        subprocess.run(
+            ["bash", str(tools / "install-memory-guard.sh")],
+            env={"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"},
+            check=True, capture_output=True,
+        )
+        left = {
+            "~/" + path.relative_to(home).as_posix()
+            for path in home.rglob("*")
+            if path.is_symlink() or path.is_file() or "omnimon" in path.name
+        }
+        (plist,) = (home / "Library" / "LaunchAgents").glob("*.plist")
+        return left, plistlib.loads(plist.read_bytes())["Label"]
 
 class DocumentationContracts(unittest.TestCase):
     def test_release_keys(self):
@@ -132,6 +203,38 @@ class DocumentationContracts(unittest.TestCase):
         ).group(1)
         self.assertNotIn("on daily schedule", readme)
         self.assertIn(f"`{cron}`", readme)
+
+    def test_cask_removes_what_omnimon_leaves_on_macos(self):
+        conf = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        stanzas = cask_stanzas()
+        identifier = conf["identifier"]
+        # The string form (">= :ventura") is rejected by brew style.
+        minimum = conf["bundle"]["macOS"]["minimumSystemVersion"].split(".")[0]
+        self.assertEqual(stanzas["depends_on"]["macos"], {"13": "ventura"}[minimum])
+
+        zap = stanzas["zap"]
+        trash = set(zap["trash"])
+        left_by_app = {
+            # tauri-plugin-autostart names the login entry after the product.
+            f"~/Library/LaunchAgents/{conf['productName']}.plist",
+            f"~/Library/Application Support/{identifier}",
+            f"~/Library/Caches/{identifier}",
+            f"~/Library/Logs/{identifier}",
+            f"~/Library/Preferences/{identifier}.plist",
+            f"~/Library/Saved Application State/{identifier}.savedState",
+            f"~/Library/WebKit/{identifier}",
+        }
+        self.assertEqual(sorted(left_by_app - trash), [])
+
+        left_by_guard, label = install_memory_guard()
+        removed_if_empty = {zap.get("rmdir")}
+        kept = sorted(
+            path for path in left_by_guard - removed_if_empty
+            if not any(path == entry or path.startswith(entry + "/") for entry in trash)
+        )
+        self.assertEqual(kept, [], "brew zap would leave these memory guard files")
+        # Its LaunchAgent has KeepAlive: deleting the files does not stop it.
+        self.assertEqual(zap.get("launchctl"), label)
 
     def test_homebrew_readme_matches_cask_only_distribution(self):
         readme = read("distribution/homebrew/README.md")
@@ -336,6 +439,141 @@ class DocumentationContracts(unittest.TestCase):
                 self.assertIsNotNone(row, f"{tool} row missing in prerequisites")
                 self.assertIn(pins.pop(), row.group(1))
         self.assertNotIn("setup_22.x", prereqs)
+
+    def test_macos_install_text_keeps_gatekeeper_on(self):
+        """#197: the release and the docs never tell users to bypass Gatekeeper."""
+        workflow = read(".github/workflows/omnimon-ci.yml")
+        release_body = re.search(
+            r"^( +)releaseBody: \|\n((?:\1 +.*\n| *\n)+)", workflow, re.M
+        )
+        self.assertIsNotNone(release_body, "release job no longer sets releaseBody")
+        readme_en, readme_es = read("README.md").split("# OmniMon (Espanol)", 1)
+        tap = read("distribution/homebrew/README.md")
+        texts = {
+            "release body": release_body.group(2),
+            "README (en)": readme_en,
+            "README (es)": readme_es,
+            "tap README": tap,
+            "cask": read("distribution/homebrew/omnimon.rb"),
+        }
+        bypasses = re.compile(
+            r"xattr\s+-\w*[crd]|com\.apple\.quarantine|--no-quarantine|"
+            r"spctl\s+--(master|global)-disable"
+        )
+        for name, text in texts.items():
+            with self.subTest(name):
+                self.assertIsNone(bypasses.search(text), f"{name} bypasses Gatekeeper")
+        self.assertIn("Privacy & Security", texts["release body"])
+        self.assertIn("**Open Anyway**", texts["release body"])
+        self.assertIn("**Privacy & Security**", readme_en)
+        self.assertIn("**Open Anyway**", readme_en)
+        self.assertIn("**Privacidad y seguridad**", readme_es)
+        self.assertIn("**Abrir igualmente**", readme_es)
+
+    def test_release_notes_match_what_the_downloads_install(self):
+        bundle = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))["bundle"]
+        # Every download is the Tauri bundle of the desktop app. If the CLI is
+        # ever shipped inside it, the release notes and the README change too.
+        self.assertNotIn("externalBin", bundle)
+        notes = generate_release_notes()
+        self.assertNotRegex(notes, r"`omnimon\b")
+        self.assertIn("The CLI and TUI are not part of the downloads", notes)
+        self.assertIn("build them from the v4 folder of the source code", notes)
+        self.assertIn("`cargo run -p cli -- doctor`", notes)
+        self.assertIn("`cargo run -p cli -- auth login <key>`", notes)
+        extensions = {"dmg": ".dmg", "msi": ".msi", "deb": ".deb",
+                      "rpm": ".rpm", "appimage": ".AppImage"}
+        for target in bundle["targets"]:
+            with self.subTest(target=target):
+                self.assertIn(f"`{extensions[target]}`", notes)
+        self.assertNotIn("`.exe`", notes)
+
+    def test_release_notes_claim_only_what_the_build_does(self):
+        notes = generate_release_notes()
+        bundle = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))["bundle"]
+        workflows = "\n".join(
+            line
+            for path in sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        with self.subTest("every scanner named is run by a workflow"):
+            for tool in ("grype", "trivy", "cargo audit", "bun audit"):
+                if tool in notes.lower():
+                    self.assertIn(tool, workflows)
+            self.assertIn("`cargo audit`", notes)
+            self.assertIn("`bun audit`", notes)
+        with self.subTest("auto-updater"):
+            updater = bool(bundle.get("createUpdaterArtifacts")) or (
+                "tauri-plugin-updater" in read("v4/apps/desktop/src-tauri/Cargo.toml")
+            )
+            self.assertEqual("OmniMon does not update itself" in notes, not updater)
+            if not updater:
+                self.assertNotRegex(notes, r"(?i)auto-?updater|updates securely")
+        with self.subTest("eBPF object"):
+            ships_object = ".bpf.o" in json.dumps(bundle)
+            self.assertEqual("no BPF object is bundled" in notes, not ships_object)
+            self.assertNotIn("parity", notes.lower())
+        with self.subTest("country rules cover only the built-in ranges"):
+            engine = read("v4/crates/core/src/rules_engine.rs")
+            table = engine.split("fn default_geo_db()", 1)[1].split("\n}", 1)[0]
+            built_in = re.findall(
+                r'cidr:\s*"([^"]+)"\.to_string\(\),\s*country_code:\s*"([A-Z]{2})"',
+                table,
+            )
+            self.assertTrue(built_in)
+            # An entry written some other way must not slip past the parser.
+            self.assertEqual(len(built_in), table.count("GeoIpCidr {"))
+            claimed = [
+                (cidr, country)
+                for ranges, country in re.findall(
+                    r"((?:[\d.]+/\d+(?: and )?)+) as ([A-Z]{2})\b", notes
+                )
+                for cidr in re.findall(r"[\d.]+/\d+", ranges)
+            ]
+            self.assertEqual(sorted(claimed), sorted(built_in))
+            self.assertNotRegex(notes, r"(?i)country rules do not match|no GeoIP database")
+        with self.subTest("no full GeoIP database is loaded"):
+            loads_geoip = any(
+                "replace_geoip_db_from_json" in path.read_text(encoding="utf-8", errors="replace")
+                for folder in ("v4/crates/cli/src", "v4/crates/tui/src",
+                               "v4/crates/core/src", "v4/apps/desktop/src-tauri/src")
+                for path in (ROOT / folder).rglob("*.rs")
+                if path.name != "rules_engine.rs"
+            )
+            self.assertEqual("does not load a full GeoIP database" in notes, not loads_geoip)
+        with self.subTest("packet capture on Windows"):
+            manifest = read("v4/apps/desktop/src-tauri/Cargo.toml")
+            section = manifest.split(
+                """[target.'cfg(target_os = "windows")'.dependencies]""", 1
+            )[1].split("\n[", 1)[0]
+            core = re.search(r"^macmon_core\s*=.*$", section, re.M).group(0)
+            self.assertEqual(
+                "Windows: builds ship without packet capture" in notes,
+                "network-capture" not in core,
+            )
+        with self.subTest("build profile"):
+            profile = read("v4/Cargo.toml").split("[profile.release]", 1)[1]
+            level = re.search(r'^opt-level\s*=\s*"?(\w+)', profile, re.M).group(1)
+            self.assertEqual(re.findall(r'opt-level\s*=\s*"?(\w+)', notes), [level])
+        with self.subTest("installers carry no platform code signature"):
+            self.assertNotIn("APPLE_CERTIFICATE", workflows)
+            self.assertNotIn("windows", bundle)
+            self.assertIn("not signed with an Apple Developer ID", notes)
+
+    def test_security_policy_runs_the_cli_from_source(self):
+        security = read("SECURITY.md")
+        self.assertNotRegex(security, r"`omnimon [a-z]")
+        for part in security.split("# Política de Seguridad (Español)", 1):
+            self.assertIn("`cargo run -p cli -- export-backup", part)
+            self.assertIn("`cargo run -p cli -- cloud sync", part)
+
+    def test_readme_runs_the_cli_from_source(self):
+        readme = read("README.md")
+        self.assertNotRegex(readme, r"(?m)^omnimon |`omnimon [a-z-]+ ")
+        for part in readme.split("# OmniMon (Espanol)", 1):
+            self.assertIn("cargo run -p cli -- tui", part)
+            self.assertIn("cargo run -p cli -- doctor", part)
 
     def test_readme_en_es_section_parity(self):
         readme = read("README.md")

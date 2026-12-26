@@ -17,6 +17,8 @@ When publishing a new release:
    shasum -a 256 OmniMon-X.Y.Z-macOS-Universal.dmg
    ```
 2. Push to `homebrew-omnimon` main branch.
+3. Copy the published cask over [`omnimon.rb`](omnimon.rb) in this folder, keeping
+   its header comment. The Brew Audit workflow fails while the two differ.
 
 ## User Install
 
@@ -26,3 +28,8 @@ brew install --cask omnimon   # Desktop app
 ```
 
 Homebrew auto-updates Casks on `brew upgrade`.
+
+The app is not notarized yet, so macOS blocks its first launch. Point users to
+[First launch on macOS](../../README.md#first-launch-on-macos) (System Settings,
+Privacy & Security, Open Anyway). Never tell them to disable Gatekeeper or strip
+the quarantine attribute.

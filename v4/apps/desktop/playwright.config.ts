@@ -16,6 +16,8 @@ if (!/^\d+$/.test(rawPort) || !Number.isInteger(PORT) || PORT < 1024 || PORT > 6
 export default defineConfig({
   testDir: "./e2e",
   testMatch: ["*.spec.ts"],
+  // e2e/csp needs the production build: see playwright.csp.config.ts.
+  testIgnore: ["**/csp/**"],
   timeout: 30_000,
   expect: {
     timeout: 5_000,

@@ -5,7 +5,7 @@ import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../lib/constants";
 import type { CustomThemeOverrides } from "../lib/theme";
 import type { NetworkAlertRule, ProfilePreset } from "../lib/types";
 import { setCustomThemeOverrides } from "../lib/theme";
-import { ipcSetNetworkAlertRules } from "../lib/ipc";
+import { ipcSavePreferences, ipcSetNetworkAlertRules } from "../lib/ipc";
 import { toast } from "./toasts";
 
 export interface ColumnConfig {
@@ -767,7 +767,7 @@ export async function savePreferences(): Promise<void> {
     await store.set("notificationLevel", get(notificationLevel));
     await store.set("cloudSyncEnabled", get(cloudSyncEnabled));
 
-    await store.save();
+    await ipcSavePreferences();
   } catch (err) {
     console.warn("[PREFERENCES] Failed to save preferences:", err);
     toast.error(

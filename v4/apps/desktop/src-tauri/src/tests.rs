@@ -945,3 +945,64 @@ fn modularized_public_dtos_and_submodule_contracts_are_preserved() {
     let sanitized = sanitize_observed_tab_field("hello\nworld", 64);
     assert!(!sanitized.contains('\n'));
 }
+
+#[test]
+fn preferences_are_saved_whole_while_they_are_being_read() {
+    let dir = std::env::temp_dir().join(format!("omnimon-prefs-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let entries = |round: u32| {
+        vec![
+            ("aiPrivacyMode".to_string(), serde_json::json!(true)),
+            ("aiDailyLimit".to_string(), serde_json::Value::Null),
+            ("round".to_string(), serde_json::json!(round)),
+            ("columns".to_string(), serde_json::json!("x".repeat(4096))),
+        ]
+    };
+    write_preferences_in(&dir, entries(0)).expect("first save");
+
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            for round in 1..=200 {
+                write_preferences_in(&dir, entries(round)).expect("save");
+            }
+        });
+        while !writer.is_finished() {
+            let contents = read_preferences_in(&dir).expect("readable while saving");
+            serde_json::from_str::<serde_json::Value>(&contents).expect("never half written");
+        }
+    });
+
+    let contents = read_preferences_in(&dir).expect("saved file");
+    let saved: serde_json::Value = serde_json::from_str(&contents).expect("json");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        saved,
+        serde_json::Value::Object(entries(200).into_iter().collect())
+    );
+}
+
+#[test]
+fn metrics_event_classifies_idle_with_the_saved_threshold() {
+    let dir = std::env::temp_dir().join(format!("omnimon-idle-event-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("preferences.json");
+    let state = macmon_core::watcher::SystemState {
+        cached_process_info: vec![macmon_core::watcher::CachedProcessInfo {
+            pid: 4242,
+            name: "editor".to_string(),
+            exec_name: "editor".to_string(),
+            cpu_pct: 1.5,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let snapshot =
+        macmon_core::telemetry::build_telemetry_snapshot_from_state(&state, Some(100), false);
+
+    for (saved, idle) in [(2.0, true), (1.0, false), (5.0, true)] {
+        std::fs::write(&path, format!(r#"{{"idleThreshold":{saved}}}"#)).expect("write prefs");
+        let metrics = metrics_for_event(&snapshot, &path);
+        assert_eq!(metrics.processes[0].idle, idle, "threshold {saved}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

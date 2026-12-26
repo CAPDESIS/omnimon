@@ -13,7 +13,7 @@
   import type { NetworkConnection } from "../lib/types";
   import type { Time } from "lightweight-charts";
   import { t } from "../lib/i18n";
-  import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
+  import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, captureUnsupportedHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
   import {
     NETWORK_PANEL_DEFAULT_HEIGHT,
     NETWORK_SIDE_PANEL_DEFAULT_WIDTH,
@@ -935,23 +935,26 @@
                 <div class="capture-chip">{t("network.captureBackend", { backend: formatCaptureBackendLabel($networkTelemetryStatus.captureBackend) })}</div>
                 <div class="capture-chip">RX {$networkTelemetryStatus.totalRxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalRxBytesPerSec) : "0 B/s"}</div>
                 <div class="capture-chip">TX {$networkTelemetryStatus.totalTxBytesPerSec > 0 ? formatRate($networkTelemetryStatus.totalTxBytesPerSec) : "0 B/s"}</div>
-                {#if captureNeedsPrivilegeHint($networkTelemetryStatus.captureBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
+                {#if captureNeedsPrivilegeHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
                   <div class="capture-chip warning" role="status">{t("network.captureNeedsBpf")}</div>
                 {/if}
-                {#if captureBackendUnavailableHint($networkTelemetryStatus.captureBackend, $networkTelemetryStatus.dpiActive)}
+                {#if captureBackendUnavailableHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.dpiActive)}
                   <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
+                {/if}
+                {#if captureUnsupportedHint($networkTelemetryStatus.nativeBackend)}
+                  <div class="capture-chip warning" role="status">{t("network.captureUnsupported")}</div>
                 {/if}
               </div>
 
               <div class="side-responsive-content">
                 <div class="side-info-block">
                   <div class="network-alerts">
-                    <label style="display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--fg-dim);">
+                    <label class="network-alerts-toggle">
                       <input type="checkbox" bind:checked={networkAlertsEnabled} />
                       {t("network.enableAlerts")}
                     </label>
                     {#if networkAlertsEnabled && heavyDownloaders.length > 0}
-                      <div class="network-warning" style="margin-top: 6px;">
+                      <div class="network-warning heavy-download-warning">
                         <AlertTriangle size={14} style="display:inline; vertical-align:text-bottom; margin-right:4px;" /> {t("network.heavyDownloaders", { count: heavyDownloaders.length, name: heavyDownloaders[0].name })}
                       </div>
                     {/if}
@@ -1135,6 +1138,18 @@
     font-size: calc(var(--base-font-size, 12px) * 0.75);
     color: var(--yellow);
     background: color-mix(in srgb, var(--yellow) 25%, var(--bg));
+  }
+
+  .network-alerts-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--fg-dim);
+  }
+
+  .heavy-download-warning {
+    margin-top: 6px;
   }
 
   .side-resize-divider {

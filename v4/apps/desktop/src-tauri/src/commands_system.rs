@@ -93,7 +93,23 @@ pub(crate) fn get_metrics(idle_threshold: Option<f64>) -> Result<Metrics, String
     // classification (NaN comparisons are always false).
     let threshold = macmon_core::settings::validated_idle_threshold(idle_threshold);
     let snapshot = macmon_core::telemetry::telemetry_snapshot(Some(100));
+    Ok(metrics_from(&snapshot, threshold))
+}
 
+/// Payload of the `metrics-update` event. It replaces the list the interface
+/// asked for with its own idle threshold, so it has to use the saved one.
+pub(crate) fn metrics_for_event(
+    snapshot: &macmon_core::telemetry::TelemetrySnapshot,
+    settings_path: &std::path::Path,
+) -> Metrics {
+    let saved = macmon_core::settings::read_settings_from(settings_path).idle_threshold;
+    metrics_from(
+        snapshot,
+        macmon_core::settings::validated_idle_threshold(saved),
+    )
+}
+
+fn metrics_from(snapshot: &macmon_core::telemetry::TelemetrySnapshot, threshold: f64) -> Metrics {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -148,9 +164,9 @@ pub(crate) fn get_metrics(idle_threshold: Option<f64>) -> Result<Metrics, String
         })
         .collect();
 
-    let stats = system_stats_from(&snapshot);
+    let stats = system_stats_from(snapshot);
 
-    Ok(Metrics { processes, stats })
+    Metrics { processes, stats }
 }
 
 /// IPC: Kill a single process identified by PID + start_time.

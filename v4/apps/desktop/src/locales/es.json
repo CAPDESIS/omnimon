@@ -528,6 +528,7 @@
     "captureNeedsBpf": "La captura de paquetes requiere permisos BPF (ChmodBPF o sudo): mostrando datos alternativos",
     "captureBackendUnknown": "Motor desconocido",
     "captureBackendUnavailable": "Captura eBPF no disponible (requiere un objeto BPF, no incluido, y CAP_BPF/CAP_PERFMON): mostrando datos alternativos",
+    "captureUnsupported": "Esta versión no admite captura de paquetes (las de Windows no la incluyen): mostrando datos alternativos",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",

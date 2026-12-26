@@ -1,5 +1,6 @@
 use macmon_core::browser::{
-    sanitize_tab_id, sanitize_tab_url, BrowserKind, BrowserTab, NativeTabProvider, TabProvider,
+    macos_running_browsers, sanitize_tab_id, sanitize_tab_url, BrowserKind, BrowserTab,
+    NativeTabProvider, TabProvider,
 };
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +37,19 @@ pub(crate) fn acquire_tab_cache() -> std::sync::MutexGuard<'static, (Arc<Vec<Bro
 /// Prevents multiple concurrent tab refreshes.
 pub(crate) static TAB_REFRESH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+/// Browsers a tab refresh asks. Only macOS narrows the list: its provider runs
+/// one `osascript` per browser, while the others ask a debugging port that
+/// nothing answers when the browser is closed.
+fn browsers_to_list() -> Vec<BrowserKind> {
+    if cfg!(target_os = "macos") {
+        macmon_core::watcher::with_cached_state(|state| {
+            macos_running_browsers(&state.cached_process_info)
+        })
+    } else {
+        BrowserKind::all().to_vec()
+    }
+}
+
 pub(crate) fn refresh_tab_cache_if_stale() -> Arc<Vec<BrowserTab>> {
     // Check staleness under lock, then drop lock before expensive work.
     {
@@ -58,7 +72,7 @@ pub(crate) fn refresh_tab_cache_if_stale() -> Arc<Vec<BrowserTab>> {
     let result = std::panic::catch_unwind(|| {
         let provider = NativeTabProvider;
         let mut tabs = Vec::new();
-        for browser in BrowserKind::all() {
+        for browser in &browsers_to_list() {
             match provider.list_tabs(*browser) {
                 Ok(t) => tabs.extend(t),
                 Err(e) => tracing::error!(

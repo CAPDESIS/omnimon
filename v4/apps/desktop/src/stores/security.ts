@@ -26,6 +26,8 @@ let lastNetworkFingerprint = "";
 
 export interface NetworkTelemetryStatus {
   captureBackend: string;
+  /** Backend the watcher reported, kept when browser tabs replace the list. */
+  nativeBackend: string;
   dpiActive: boolean;
   privilegedPathAvailable: boolean;
   usingFallback: boolean;
@@ -45,6 +47,7 @@ export const networkConnections = writable<NetworkConnection[]>([]);
 /** Current metadata about the network telemetry source feeding the UI. */
 export const networkTelemetryStatus = writable<NetworkTelemetryStatus>({
   captureBackend: "unavailable",
+  nativeBackend: "unavailable",
   dpiActive: false,
   privilegedPathAvailable: false,
   usingFallback: false,
@@ -231,6 +234,7 @@ export async function refreshNetworkConnections(
   const aggregate = new Map<string, NetworkConnection>();
   let usedFallback = false;
   let captureBackend = "unavailable";
+  let nativeBackend = "unavailable";
   let dpiActive = false;
   let privilegedPathAvailable = false;
   let totalRxBytesPerSec = 0;
@@ -259,6 +263,7 @@ export async function refreshNetworkConnections(
   try {
     const data: NetworkData = await ipcGetNetworkData();
     captureBackend = data.capture_backend;
+    nativeBackend = data.capture_backend;
     dpiActive = data.dpi_active;
     privilegedPathAvailable = data.privileged_path_available;
     totalRxBytesPerSec = data.net_rx_bytes_per_sec;
@@ -326,6 +331,7 @@ export async function refreshNetworkConnections(
   const prev = get(networkTelemetryStatus);
   if (
     prev.captureBackend !== captureBackend ||
+    prev.nativeBackend !== nativeBackend ||
     prev.dpiActive !== dpiActive ||
     prev.privilegedPathAvailable !== privilegedPathAvailable ||
     prev.usingFallback !== usedFallback ||
@@ -334,6 +340,7 @@ export async function refreshNetworkConnections(
   ) {
     networkTelemetryStatus.set({
       captureBackend,
+      nativeBackend,
       dpiActive,
       privilegedPathAvailable,
       usingFallback: usedFallback,
@@ -378,6 +385,7 @@ export function _resetSecurity(): void {
   networkConnections.set([]);
   networkTelemetryStatus.set({
     captureBackend: "unavailable",
+    nativeBackend: "unavailable",
     dpiActive: false,
     privilegedPathAvailable: false,
     usingFallback: false,

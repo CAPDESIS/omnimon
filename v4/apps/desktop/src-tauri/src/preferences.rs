@@ -1,4 +1,5 @@
 use tauri::{AppHandle, Manager};
+use tauri_plugin_store::StoreExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UiLocale {
@@ -33,6 +34,31 @@ pub(crate) fn read_preferences_in(dir: &std::path::Path) -> Option<String> {
 /// resolves its stores; `app_config_dir` is a different one on Linux.
 pub(crate) fn read_saved_preferences(app: &AppHandle) -> Option<String> {
     read_preferences_in(&app.path().app_data_dir().ok()?)
+}
+
+/// Writes `entries` as the `preferences.json` of `dir` through a temp file and
+/// a rename. The store plugin's own `save` truncates the file and then writes
+/// it, so a reader in between found half a file.
+pub(crate) fn write_preferences_in(
+    dir: &std::path::Path,
+    entries: Vec<(String, serde_json::Value)>,
+) -> Result<(), String> {
+    let preferences: serde_json::Map<String, serde_json::Value> = entries.into_iter().collect();
+    let content = serde_json::to_vec_pretty(&preferences).map_err(|e| e.to_string())?;
+    macmon_core::secure_fs::create_private_dir(dir).map_err(|e| e.to_string())?;
+    macmon_core::secure_fs::write_atomic(&dir.join("preferences.json"), &content)
+        .map_err(|e| e.to_string())
+}
+
+/// IPC: persist what the frontend has set in its preference store.
+#[tauri::command]
+#[tracing::instrument(skip_all)]
+pub(crate) async fn save_preferences(app: AppHandle) -> Result<(), String> {
+    let store = app
+        .get_store("preferences.json")
+        .ok_or("preference store is not loaded")?;
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    write_preferences_in(&dir, store.entries())
 }
 
 /// String preference `key` out of a `preferences.json` payload. `None` when

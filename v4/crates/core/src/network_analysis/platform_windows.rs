@@ -43,223 +43,256 @@ pub(super) fn get_connections_windows() -> Result<Vec<NetworkConnection>, String
 /// Native Windows API implementation using GetExtendedTcpTable / GetExtendedUdpTable.
 #[cfg(target_os = "windows")]
 fn get_connections_windows_native() -> Result<Vec<NetworkConnection>, String> {
+    let pid_names = build_pid_name_map_windows_sysinfo();
+    Ok(collect_ip_tables(query_ip_table, &pid_names))
+}
+
+/// Raw buffer of one IP Helper table.
+#[cfg(target_os = "windows")]
+fn query_ip_table(table: IpTable) -> Result<Vec<u8>, u32> {
+    use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
     use windows::Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPROW_OWNER_PID, MIB_TCP_STATE_CLOSED,
+        GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    };
+    use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+
+    let family = match table {
+        IpTable::Tcp4 | IpTable::Udp4 => u32::from(AF_INET.0),
+        IpTable::Tcp6 | IpTable::Udp6 => u32::from(AF_INET6.0),
+    };
+    let mut size = 0u32;
+    let mut buf = Vec::<u8>::new();
+    // The first call only asks for the size. The table can also grow between
+    // two calls, so a short buffer is asked for again a few times.
+    for _ in 0..4 {
+        let data = (!buf.is_empty()).then(|| buf.as_mut_ptr().cast());
+        // SAFETY: `data` is null or points to `buf`, which holds `size` bytes.
+        let code = unsafe {
+            match table {
+                IpTable::Tcp4 | IpTable::Tcp6 => {
+                    GetExtendedTcpTable(data, &mut size, false, family, TCP_TABLE_OWNER_PID_ALL, 0)
+                }
+                IpTable::Udp4 | IpTable::Udp6 => {
+                    GetExtendedUdpTable(data, &mut size, false, family, UDP_TABLE_OWNER_PID, 0)
+                }
+            }
+        };
+        if code == NO_ERROR.0 {
+            return Ok(buf);
+        }
+        if code != ERROR_INSUFFICIENT_BUFFER.0 {
+            return Err(code);
+        }
+        buf = vec![0u8; size as usize];
+    }
+    Err(ERROR_INSUFFICIENT_BUFFER.0)
+}
+
+/// The four tables that list every TCP and UDP socket with its owner.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IpTable {
+    Tcp4,
+    Tcp6,
+    Udp4,
+    Udp6,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl IpTable {
+    /// Bytes per row: `MIB_TCPROW_OWNER_PID`, `MIB_TCP6ROW_OWNER_PID`,
+    /// `MIB_UDPROW_OWNER_PID` and `MIB_UDP6ROW_OWNER_PID`.
+    const fn row_len(self) -> usize {
+        match self {
+            Self::Tcp4 => 24,
+            Self::Tcp6 => 56,
+            Self::Udp4 => 12,
+            Self::Udp6 => 28,
+        }
+    }
+}
+
+// The rows are read by offset: fail the Windows build if a layout differs.
+#[cfg(target_os = "windows")]
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCP_STATE_CLOSED,
         MIB_TCP_STATE_CLOSE_WAIT, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN,
         MIB_TCP_STATE_SYN_RCVD, MIB_TCP_STATE_SYN_SENT, MIB_TCP_STATE_TIME_WAIT,
-        MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+        MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID,
     };
-    use windows::Win32::Networking::WinSock::AF_INET;
 
+    assert!(size_of::<MIB_TCPROW_OWNER_PID>() == IpTable::Tcp4.row_len());
+    assert!(offset_of!(MIB_TCPROW_OWNER_PID, dwState) == 0);
+    assert!(offset_of!(MIB_TCPROW_OWNER_PID, dwLocalAddr) == 4);
+    assert!(offset_of!(MIB_TCPROW_OWNER_PID, dwLocalPort) == 8);
+    assert!(offset_of!(MIB_TCPROW_OWNER_PID, dwRemoteAddr) == 12);
+    assert!(offset_of!(MIB_TCPROW_OWNER_PID, dwRemotePort) == 16);
+    assert!(offset_of!(MIB_TCPROW_OWNER_PID, dwOwningPid) == 20);
+
+    assert!(size_of::<MIB_TCP6ROW_OWNER_PID>() == IpTable::Tcp6.row_len());
+    assert!(offset_of!(MIB_TCP6ROW_OWNER_PID, ucLocalAddr) == 0);
+    assert!(offset_of!(MIB_TCP6ROW_OWNER_PID, dwLocalPort) == 20);
+    assert!(offset_of!(MIB_TCP6ROW_OWNER_PID, ucRemoteAddr) == 24);
+    assert!(offset_of!(MIB_TCP6ROW_OWNER_PID, dwRemotePort) == 44);
+    assert!(offset_of!(MIB_TCP6ROW_OWNER_PID, dwState) == 48);
+    assert!(offset_of!(MIB_TCP6ROW_OWNER_PID, dwOwningPid) == 52);
+
+    assert!(size_of::<MIB_UDPROW_OWNER_PID>() == IpTable::Udp4.row_len());
+    assert!(offset_of!(MIB_UDPROW_OWNER_PID, dwLocalAddr) == 0);
+    assert!(offset_of!(MIB_UDPROW_OWNER_PID, dwLocalPort) == 4);
+    assert!(offset_of!(MIB_UDPROW_OWNER_PID, dwOwningPid) == 8);
+
+    assert!(size_of::<MIB_UDP6ROW_OWNER_PID>() == IpTable::Udp6.row_len());
+    assert!(offset_of!(MIB_UDP6ROW_OWNER_PID, ucLocalAddr) == 0);
+    assert!(offset_of!(MIB_UDP6ROW_OWNER_PID, dwLocalPort) == 20);
+    assert!(offset_of!(MIB_UDP6ROW_OWNER_PID, dwOwningPid) == 24);
+
+    assert!(MIB_TCP_STATE_CLOSED.0 == 1);
+    assert!(MIB_TCP_STATE_LISTEN.0 == 2);
+    assert!(MIB_TCP_STATE_SYN_SENT.0 == 3);
+    assert!(MIB_TCP_STATE_SYN_RCVD.0 == 4);
+    assert!(MIB_TCP_STATE_ESTAB.0 == 5);
+    assert!(MIB_TCP_STATE_CLOSE_WAIT.0 == 8);
+    assert!(MIB_TCP_STATE_TIME_WAIT.0 == 11);
+};
+
+/// Reads the four tables through `query`. A table that cannot be read is
+/// logged and does not drop the rows of the others.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn collect_ip_tables(
+    mut query: impl FnMut(IpTable) -> Result<Vec<u8>, u32>,
+    pid_names: &HashMap<u32, String>,
+) -> Vec<NetworkConnection> {
     let mut connections = Vec::new();
-    let pid_names = build_pid_name_map_windows_sysinfo();
+    for table in [IpTable::Tcp4, IpTable::Tcp6, IpTable::Udp4, IpTable::Udp6] {
+        match query(table) {
+            Ok(buf) => connections.extend(parse_ip_table(table, &buf, pid_names)),
+            Err(code) => {
+                tracing::error!("[network] {table:?} table query failed with error code: {code}")
+            }
+        }
+    }
+    connections
+}
 
-    // --- TCP connections ---
-    let mut tcp_size: u32 = 0;
-    // First call to get required buffer size
-    let first_result = unsafe {
-        GetExtendedTcpTable(
-            None,
-            &mut tcp_size,
-            false,
-            AF_INET.0 as u32,
-            TCP_TABLE_OWNER_PID_ALL,
-            0,
-        )
+/// A table buffer is a DWORD with the row count followed by the rows. Only
+/// rows that fit entirely in the buffer are read.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn parse_ip_table(
+    table: IpTable,
+    buf: &[u8],
+    pid_names: &HashMap<u32, String>,
+) -> Vec<NetworkConnection> {
+    if buf.len() < 4 {
+        return Vec::new();
+    }
+    buf[4..]
+        .chunks_exact(table.row_len())
+        .take(dword(buf, 0) as usize)
+        .map(|row| parse_ip_row(table, row, pid_names))
+        .collect()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_ip_row(table: IpTable, row: &[u8], pid_names: &HashMap<u32, String>) -> NetworkConnection {
+    let any_v4 = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+    let any_v6 = IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED);
+    let (protocol, local, remote, state, pid) = match table {
+        IpTable::Tcp4 => (
+            Protocol::TCP,
+            (ipv4(row, 4), port(row, 8)),
+            (ipv4(row, 12), port(row, 16)),
+            tcp_state(dword(row, 0)),
+            dword(row, 20),
+        ),
+        IpTable::Tcp6 => (
+            Protocol::TCP,
+            (ipv6(row, 0), port(row, 20)),
+            (ipv6(row, 24), port(row, 44)),
+            tcp_state(dword(row, 48)),
+            dword(row, 52),
+        ),
+        IpTable::Udp4 => (
+            Protocol::UDP,
+            (ipv4(row, 0), port(row, 4)),
+            (any_v4, 0),
+            ConnectionState::Unknown,
+            dword(row, 8),
+        ),
+        IpTable::Udp6 => (
+            Protocol::UDP,
+            (ipv6(row, 0), port(row, 20)),
+            (any_v6, 0),
+            ConnectionState::Unknown,
+            dword(row, 24),
+        ),
     };
 
-    if first_result != 0 && first_result != 122 {
-        // 122 = ERROR_INSUFFICIENT_BUFFER (expected for size query)
-        tracing::error!(
-            "[network] GetExtendedTcpTable size query failed with error code: {}",
-            first_result
-        );
+    NetworkConnection {
+        pid,
+        process_name: pid_names
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string()),
+        protocol,
+        local_addr: local.0,
+        local_port: local.1,
+        remote_addr: remote.0,
+        remote_port: remote.1,
+        remote_hostname: None,
+        state,
+        bytes_sent: 0,
+        bytes_received: 0,
+        bytes_per_sec_up: 0.0,
+        bytes_per_sec_down: 0.0,
+        established_at: 0,
+        country: None,
+        is_encrypted: match protocol {
+            Protocol::TCP => detect_tls_port(remote.1),
+            _ => None,
+        },
     }
+}
 
-    if tcp_size > 0 {
-        tracing::debug!(
-            "[network] GetExtendedTcpTable buffer size: {} bytes",
-            tcp_size
-        );
-        let mut tcp_buf = vec![0u8; tcp_size as usize];
-        let result = unsafe {
-            GetExtendedTcpTable(
-                Some(tcp_buf.as_mut_ptr().cast()),
-                &mut tcp_size,
-                false,
-                AF_INET.0 as u32,
-                TCP_TABLE_OWNER_PID_ALL,
-                0,
-            )
-        };
+#[cfg(any(target_os = "windows", test))]
+fn dword(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
 
-        if result == 0 {
-            if tcp_buf.len() < 4 {
-                tracing::warn!("[network] TCP buffer too small ({} bytes)", tcp_buf.len());
-                return Ok(connections);
-            }
-            let num_entries = u32::from_le_bytes(tcp_buf[0..4].try_into().unwrap_or([0; 4]));
-            let entry_size = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
-            tracing::debug!("[network] Found {} TCP connections", num_entries);
+/// Ports sit in network byte order in the first two bytes of their DWORD.
+#[cfg(any(target_os = "windows", test))]
+fn port(row: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([row[at], row[at + 1]])
+}
 
-            if num_entries as usize > (tcp_buf.len() - 4) / entry_size.max(1) + 1 {
-                tracing::warn!(
-                    "[network] TCP num_entries ({}) exceeds buffer capacity",
-                    num_entries
-                );
-                return Ok(connections);
-            }
+/// Addresses are stored in network byte order, for both families.
+#[cfg(any(target_os = "windows", test))]
+fn ipv4(row: &[u8], at: usize) -> IpAddr {
+    IpAddr::from([row[at], row[at + 1], row[at + 2], row[at + 3]])
+}
 
-            for i in 0..num_entries as usize {
-                let offset = 4 + i * entry_size;
-                if offset + entry_size > tcp_buf.len() {
-                    break;
-                }
+#[cfg(any(target_os = "windows", test))]
+fn ipv6(row: &[u8], at: usize) -> IpAddr {
+    let mut octets = [0u8; 16];
+    octets.copy_from_slice(&row[at..at + 16]);
+    IpAddr::from(octets)
+}
 
-                let row = unsafe {
-                    std::ptr::read_unaligned(
-                        tcp_buf.as_ptr().add(offset) as *const MIB_TCPROW_OWNER_PID
-                    )
-                };
-
-                let local_addr =
-                    IpAddr::V4(std::net::Ipv4Addr::from(u32::from_be(row.dwLocalAddr)));
-                let local_port = (row.dwLocalPort as u16).to_be();
-                let remote_addr =
-                    IpAddr::V4(std::net::Ipv4Addr::from(u32::from_be(row.dwRemoteAddr)));
-                let remote_port = (row.dwRemotePort as u16).to_be();
-                let pid = row.dwOwningPid;
-
-                let state = match row.dwState {
-                    s if s == MIB_TCP_STATE_ESTAB.0 as u32 => ConnectionState::Established,
-                    s if s == MIB_TCP_STATE_LISTEN.0 as u32 => ConnectionState::Listen,
-                    s if s == MIB_TCP_STATE_TIME_WAIT.0 as u32 => ConnectionState::TimeWait,
-                    s if s == MIB_TCP_STATE_CLOSE_WAIT.0 as u32 => ConnectionState::CloseWait,
-                    s if s == MIB_TCP_STATE_SYN_SENT.0 as u32 => ConnectionState::SynSent,
-                    s if s == MIB_TCP_STATE_SYN_RCVD.0 as u32 => ConnectionState::SynReceived,
-                    s if s == MIB_TCP_STATE_CLOSED.0 as u32 => ConnectionState::Closed,
-                    _ => ConnectionState::Unknown,
-                };
-
-                let process_name = pid_names
-                    .get(&pid)
-                    .cloned()
-                    .unwrap_or_else(|| "unknown".to_string());
-
-                connections.push(NetworkConnection {
-                    pid,
-                    process_name,
-                    protocol: Protocol::TCP,
-                    local_addr,
-                    local_port,
-                    remote_addr,
-                    remote_port,
-                    remote_hostname: None,
-                    state,
-                    bytes_sent: 0,
-                    bytes_received: 0,
-                    bytes_per_sec_up: 0.0,
-                    bytes_per_sec_down: 0.0,
-                    established_at: 0,
-                    country: None,
-                    is_encrypted: detect_tls_port(remote_port),
-                });
-            }
-        }
+/// `MIB_TCP_STATE` value of a TCP row.
+#[cfg(any(target_os = "windows", test))]
+fn tcp_state(value: u32) -> ConnectionState {
+    match value {
+        1 => ConnectionState::Closed,
+        2 => ConnectionState::Listen,
+        3 => ConnectionState::SynSent,
+        4 => ConnectionState::SynReceived,
+        5 => ConnectionState::Established,
+        8 => ConnectionState::CloseWait,
+        11 => ConnectionState::TimeWait,
+        _ => ConnectionState::Unknown,
     }
-
-    // --- UDP connections ---
-    let mut udp_size: u32 = 0;
-    unsafe {
-        let _ = GetExtendedUdpTable(
-            None,
-            &mut udp_size,
-            false,
-            AF_INET.0 as u32,
-            UDP_TABLE_OWNER_PID,
-            0,
-        );
-    }
-
-    if udp_size > 0 {
-        tracing::debug!(
-            "[network] GetExtendedUdpTable buffer size: {} bytes",
-            udp_size
-        );
-        let mut udp_buf = vec![0u8; udp_size as usize];
-        let result = unsafe {
-            GetExtendedUdpTable(
-                Some(udp_buf.as_mut_ptr().cast()),
-                &mut udp_size,
-                false,
-                AF_INET.0 as u32,
-                UDP_TABLE_OWNER_PID,
-                0,
-            )
-        };
-
-        if result == 0 {
-            if udp_buf.len() < 4 {
-                tracing::warn!("[network] UDP buffer too small ({} bytes)", udp_buf.len());
-                return Ok(connections);
-            }
-            let num_entries = u32::from_le_bytes(udp_buf[0..4].try_into().unwrap_or([0; 4]));
-            let entry_size = std::mem::size_of::<MIB_UDPROW_OWNER_PID>();
-            tracing::debug!("[network] Found {} UDP connections", num_entries);
-
-            if num_entries as usize > (udp_buf.len() - 4) / entry_size.max(1) + 1 {
-                tracing::warn!(
-                    "[network] UDP num_entries ({}) exceeds buffer capacity",
-                    num_entries
-                );
-                return Ok(connections);
-            }
-
-            for i in 0..num_entries as usize {
-                let offset = 4 + i * entry_size;
-                if offset + entry_size > udp_buf.len() {
-                    break;
-                }
-
-                let row = unsafe {
-                    std::ptr::read_unaligned(
-                        udp_buf.as_ptr().add(offset) as *const MIB_UDPROW_OWNER_PID
-                    )
-                };
-
-                let local_addr =
-                    IpAddr::V4(std::net::Ipv4Addr::from(u32::from_be(row.dwLocalAddr)));
-                let local_port = (row.dwLocalPort as u16).to_be();
-                let pid = row.dwOwningPid;
-
-                let process_name = pid_names
-                    .get(&pid)
-                    .cloned()
-                    .unwrap_or_else(|| "unknown".to_string());
-
-                connections.push(NetworkConnection {
-                    pid,
-                    process_name,
-                    protocol: Protocol::UDP,
-                    local_addr,
-                    local_port,
-                    remote_addr: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                    remote_port: 0,
-                    remote_hostname: None,
-                    state: ConnectionState::Unknown,
-                    bytes_sent: 0,
-                    bytes_received: 0,
-                    bytes_per_sec_up: 0.0,
-                    bytes_per_sec_down: 0.0,
-                    established_at: 0,
-                    country: None,
-                    is_encrypted: None,
-                });
-            }
-        }
-    }
-
-    Ok(connections)
 }
 
 /// Build PID→name map using sysinfo (cross-platform, no subprocess).

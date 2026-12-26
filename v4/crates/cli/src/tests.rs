@@ -27,6 +27,51 @@ fn hermetic_keychain() {
     });
 }
 
+/// The command a signing-key hint tells the user to run must be one that a
+/// source build accepts: no download installs an `omnimon` executable.
+fn assert_hint_runs_from_source(stderr: &[u8]) {
+    use clap::Parser;
+    let text = String::from_utf8_lossy(stderr);
+    let command = text
+        .split('\'')
+        .find(|part| part.contains("generate-keypair"))
+        .unwrap_or_else(|| panic!("no quoted command in: {text}"));
+    let args = command
+        .strip_prefix("cargo run -p cli -- ")
+        .unwrap_or_else(|| panic!("hint does not run the CLI from source: {command}"));
+    let parsed = Cli::try_parse_from(std::iter::once("cli").chain(args.split_whitespace()))
+        .unwrap_or_else(|e| panic!("hint is not a valid command: {e}"));
+    assert!(matches!(
+        parsed.command,
+        Commands::Release {
+            command: ReleaseCommands::GenerateKeypair
+        }
+    ));
+    assert!(text.contains("from the v4 folder"), "{text}");
+}
+
+#[test]
+fn signing_key_hint_when_the_keyring_is_unavailable_runs_from_source() {
+    let mut err = Vec::new();
+    let code = signing_key_from_keyring(|| Err(keyring_core::Error::NoDefaultStore), &mut err)
+        .expect_err("an unavailable keyring is an error");
+    assert_eq!(code, EXIT_CRYPTO);
+    assert_hint_runs_from_source(&err);
+}
+
+#[test]
+fn signing_key_hint_when_no_key_is_stored_runs_from_source() {
+    hermetic_keychain();
+    let mut err = Vec::new();
+    let code = signing_key_from_keyring(
+        || keyring_core::Entry::new("omnimon_test", "no-signing-key"),
+        &mut err,
+    )
+    .expect_err("an empty entry is an error");
+    assert_eq!(code, EXIT_NOT_FOUND);
+    assert_hint_runs_from_source(&err);
+}
+
 #[test]
 fn parse_cli_startup_wait_ms_defaults_and_warns_on_invalid() {
     assert_eq!(parse_cli_startup_wait_ms(None), 2500);

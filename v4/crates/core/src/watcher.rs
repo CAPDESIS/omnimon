@@ -235,7 +235,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
             .reserve(buf.last_process_count - buf.process_info.capacity());
     }
 
-    for (pid, process) in system.processes().iter() {
+    for (pid, process) in crate::metrics::processes_without_threads(system) {
         let name = process.name().to_string();
         let exe_path = process.exe().map(|e| e.display().to_string());
         let exec_name = process

@@ -72,6 +72,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands_system::get_metrics,
+            preferences::save_preferences,
             commands_system::get_network_data,
             commands_system::kill_process,
             commands_system::kill_processes,

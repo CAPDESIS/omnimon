@@ -77,6 +77,19 @@ pub struct SystemMemory {
     pub used_memory_bytes: u64,
 }
 
+/// Processes of a scan, without their threads. On Linux `sysinfo` lists every
+/// task of `/proc/<pid>/task` next to its process and gives it the memory of the
+/// whole process, so counting them multiplies memory and the process count.
+/// Kernel threads are entries of `/proc` on their own and stay.
+pub(crate) fn processes_without_threads(
+    system: &System,
+) -> impl Iterator<Item = (&sysinfo::Pid, &sysinfo::Process)> {
+    system
+        .processes()
+        .iter()
+        .filter(|(_, process)| process.thread_kind() != Some(sysinfo::ThreadKind::Userland))
+}
+
 /// Returns the top `limit` processes sorted by memory usage in descending order.
 ///
 /// Reads from the watcher cache when available, falling back to a fresh
@@ -109,9 +122,7 @@ pub fn top_processes_by_memory(limit: usize) -> Vec<ProcessMemoryEntry> {
     let mut system = System::new_all();
     system.refresh_all();
 
-    let mut entries: Vec<ProcessMemoryEntry> = system
-        .processes()
-        .iter()
+    let mut entries: Vec<ProcessMemoryEntry> = processes_without_threads(&system)
         .map(|(pid, process)| ProcessMemoryEntry {
             pid: pid.as_u32(),
             name: process.name().to_string(),
@@ -135,9 +146,7 @@ pub fn snapshot_process_telemetry() -> Vec<ProcessTelemetry> {
     let mut system = System::new_all();
     system.refresh_all();
 
-    system
-        .processes()
-        .iter()
+    processes_without_threads(&system)
         .map(|(pid, process)| {
             let process_name = process.name().to_string();
             let disk = process.disk_usage();

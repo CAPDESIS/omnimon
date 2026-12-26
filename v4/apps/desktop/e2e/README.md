@@ -6,7 +6,14 @@ This suite runs the desktop frontend in standalone mode through Vite and mocks t
 
 ```bash
 bun run test:e2e
+bun run test:e2e:csp
 ```
+
+`test:e2e:csp` builds the frontend and serves it with the CSP of
+`src-tauri/tauri.conf.json`. The Vite dev server applies no CSP, so a style the
+desktop app would reject only shows up there. Markup must not carry `style="..."`
+attributes: use a class, or an interpolated value (Svelte writes those through
+the CSSOM). `src/__tests__/cspInlineStyles.test.ts` checks every component.
 
 If you want the HTML report after execution:
 

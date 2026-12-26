@@ -34,7 +34,7 @@ OmniMon is a cross-platform system monitor built with Rust, Tauri, and Svelte. I
 - **User profiles** - Preset configurations with customizable dashboard layouts, refresh intervals, and favorite processes
 - **SRE automations** - User-defined rules for alerts and auto-actions with native OS notifications
 - **Plugin system** - Extend monitoring with Lua plugins (`mlua`, restricted stdlib, 150ms timeout, 1MB memory limit; not a security sandbox)
-- **Three interfaces** - Desktop GUI (`omnimon-desktop`), CLI (`cli`), and interactive TUI (`omnimon-tui`)
+- **Three interfaces** - Desktop GUI (`omnimon-desktop`, what the downloads install), plus CLI (`cli`) and interactive TUI (`omnimon-tui`) built from source
 - **macOS Memory Guard** - Optional LaunchAgent (`tools/macos-memory-guard/`) that reaps idle leftovers without touching Warp, Chrome, agent CLIs, or `fseventsd`
 - **Kill identity** - Desktop, CLI, and TUI kills target `(pid, start_time)`, not PID alone, so a recycled PID is not force-killed
 
@@ -73,6 +73,16 @@ brew install --cask omnimon
 
 After install, open it from **Spotlight** (`Cmd + Space` -> "OmniMon") or in `/Applications/OmniMon.app`.
 
+### First launch on macOS
+
+The macOS builds are not signed with an Apple Developer ID or notarized yet, so Gatekeeper blocks them the first time (both the DMG and the Homebrew install).
+
+1. Open OmniMon once and close the warning.
+2. Open **System Settings**, then **Privacy & Security**, and scroll to **Security**.
+3. Click **Open Anyway** next to the OmniMon message and confirm with your password.
+
+If macOS says the app is damaged and shows no **Open Anyway** button, do not disable Gatekeeper or strip the quarantine attribute. Delete the download and [build from source](#build-from-source) until a notarized build is published.
+
 ### Windows
 
 Download `OmniMon-6.8.2-Windows.msi` from the [latest release](https://github.com/CAPDESIS/omnimon/releases/latest).
@@ -103,24 +113,27 @@ Launch OmniMon from your applications menu or system tray. The app runs in the b
 
 ### CLI
 
+The CLI and TUI are not part of the downloads: the DMG, Homebrew cask, MSI, AppImage, .deb and .rpm ship the desktop app only. To use them, build them from the `v4` folder of the source code (see [Build from Source](#build-from-source)).
+
 ```bash
-omnimon status                                    # System overview
-omnimon status --format json                      # Machine-readable output
-omnimon optimize --ai openrouter --target browsers # AI optimization
-omnimon network --top                             # Network throughput
-omnimon network --connections --filter tcp        # TCP connections
-omnimon network --alerts --watch                  # Live alert stream
-omnimon chat --ai openrouter "How can I reduce memory use in general?"
-omnimon security-scan --cve-db ./cves.json        # CVE audit
-omnimon rules list                                # Security rules
-omnimon release sign --version 6.8.2 ./omnimon    # Sign binary
-omnimon doctor                                    # Health check
+cd omnimon/v4                                                       # cloned source
+cargo run -p cli -- status                                          # System overview
+cargo run -p cli -- status --format json                            # Machine-readable output
+cargo run -p cli -- optimize --ai openrouter --target browsers      # AI optimization
+cargo run -p cli -- network --top                                   # Network throughput
+cargo run -p cli -- network --connections --filter tcp              # TCP connections
+cargo run -p cli -- network --alerts --watch                        # Live alert stream
+cargo run -p cli -- chat --ai openrouter "How can I reduce memory use in general?"
+cargo run -p cli -- security-scan --cve-db ./cves.json              # CVE audit
+cargo run -p cli -- rules list                                      # Security rules
+cargo run -p cli -- release sign --version 6.8.2 ./omnimon          # Sign binary
+cargo run -p cli -- doctor                                          # Health check
 ```
 
 ### TUI (Terminal UI)
 
 ```bash
-omnimon tui
+cargo run -p cli -- tui
 ```
 
 Interactive htop-style dashboard with process table, system gauges, and built-in AI chat. Keyboard-driven: `s` to sort, `K` to kill, `Tab` to switch panels.
@@ -138,7 +151,7 @@ Capdesis fleet product AI standard is **OpenRouter only** (server-side proxy in 
 
 Direct OpenAI (`api.openai.com`) is removed fleet-wide: use OpenRouter with an `openai/...` model slug instead. Stored `openai` configs migrate automatically.
 
-Store keys securely: `omnimon apikey --ai <provider> <key>` (stored in OS Keyring).
+Store keys securely: `cargo run -p cli -- apikey --ai <provider> <key>` (stored in OS Keyring).
 
 ## Test, Lint, and CI
 
@@ -267,7 +280,7 @@ OmniMon es un monitor de sistema multiplataforma construido con Rust, Tauri y Sv
 - **Perfiles de usuario** - Presets configurables con layouts de dashboard, intervalos de refresco y procesos favoritos
 - **Automatizaciones SRE** - Reglas definidas por el usuario para alertas y acciones automaticas
 - **Sistema de plugins** - Extiende el monitoreo con plugins Lua (stdlib restringida, 150ms, 1MB; no es un sandbox de seguridad)
-- **Tres interfaces** - GUI de escritorio (`omnimon-desktop`), CLI (`cli`) e interfaz TUI interactiva (`omnimon-tui`)
+- **Tres interfaces** - GUI de escritorio (`omnimon-desktop`, lo que instalan las descargas), más CLI (`cli`) e interfaz TUI interactiva (`omnimon-tui`) compiladas desde el código fuente
 - **macOS Memory Guard** - LaunchAgent opcional (`tools/macos-memory-guard/`) que cierra leftovers idle sin tocar Warp, Chrome ni `fseventsd`
 - **Identidad al matar** - Escritorio, CLI y TUI usan `(pid, start_time)`, no el PID solo
 
@@ -285,6 +298,16 @@ brew install --cask omnimon
 ```
 
 El cask de Homebrew está alineado con el release más reciente (`6.8.2`).
+
+### Primer arranque en macOS
+
+Los builds de macOS todavía no están firmados con un Developer ID de Apple ni notarizados, así que Gatekeeper los bloquea la primera vez (tanto el DMG como la instalación con Homebrew).
+
+1. Abre OmniMon una vez y cierra el aviso.
+2. Abre **Ajustes del Sistema**, luego **Privacidad y seguridad**, y baja hasta **Seguridad**.
+3. Pulsa **Abrir igualmente** junto al mensaje de OmniMon y confirma con tu contraseña.
+
+Si macOS dice que la app está dañada y no aparece **Abrir igualmente**, no desactives Gatekeeper ni quites el atributo de cuarentena. Borra la descarga y [compila desde el código fuente](#compilar-desde-el-codigo-fuente) hasta que se publique un build notarizado.
 
 ### Windows
 
@@ -316,20 +339,23 @@ Inicia OmniMon desde el menu de aplicaciones o la bandeja del sistema (`tray`); 
 
 ### Uso del CLI
 
+La CLI y la TUI no vienen en las descargas: el DMG, el cask de Homebrew, el MSI, el AppImage, el .deb y el .rpm traen solo la app de escritorio. Para usarlas, compílalas desde la carpeta `v4` del código fuente (ver [Compilar desde el Codigo Fuente](#compilar-desde-el-codigo-fuente)).
+
 ```bash
-omnimon status                                     # Vista general del sistema
-omnimon status --format json                       # Salida estructurada
-omnimon optimize --ai openrouter --target browsers # Optimizacion con IA
-omnimon network --top                              # Throughput de red
-omnimon chat --ai openrouter "Como puedo reducir el uso de memoria en general?"
-omnimon security-scan                              # Auditoria de seguridad
-omnimon doctor                                     # Diagnostico del sistema
+cd omnimon/v4                                                       # código clonado
+cargo run -p cli -- status                                          # Vista general del sistema
+cargo run -p cli -- status --format json                            # Salida estructurada
+cargo run -p cli -- optimize --ai openrouter --target browsers      # Optimizacion con IA
+cargo run -p cli -- network --top                                   # Throughput de red
+cargo run -p cli -- chat --ai openrouter "Como puedo reducir el uso de memoria en general?"
+cargo run -p cli -- security-scan                                   # Auditoria de seguridad
+cargo run -p cli -- doctor                                          # Diagnostico del sistema
 ```
 
 ### TUI (Interfaz de Terminal)
 
 ```bash
-omnimon tui
+cargo run -p cli -- tui
 ```
 
 Panel interactivo estilo `htop` con tabla de procesos, medidores del sistema y chat IA integrado (`s` ordenar, `K` terminar con confirmacion, `Tab` cambiar panel).
@@ -347,7 +373,7 @@ Estandar de IA de producto Capdesis: **solo OpenRouter**. No usar `OPENAI_API_KE
 
 OpenAI directo (`api.openai.com`) se elimino en toda la flota: usa OpenRouter con un slug de modelo `openai/...`. Las configs `openai` guardadas migran solas.
 
-Guarda claves de forma segura: `omnimon apikey --ai <proveedor> <clave>` (almacenado en Keyring del OS).
+Guarda claves de forma segura: `cargo run -p cli -- apikey --ai <proveedor> <clave>` (almacenado en Keyring del OS).
 
 ## Pruebas, Lint y CI
 

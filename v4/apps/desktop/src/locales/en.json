@@ -528,6 +528,7 @@
     "captureBackendUnknown": "Unknown backend",
     "captureNeedsBpf": "Packet capture needs BPF permissions (ChmodBPF or sudo): showing fallback data",
     "captureBackendUnavailable": "eBPF capture unavailable (needs a BPF object, not bundled, and CAP_BPF/CAP_PERFMON): showing fallback data",
+    "captureUnsupported": "Packet capture is not supported in this build (Windows builds do not include it): showing fallback data",
     "captureBackends": {
       "ebpf": "eBPF",
       "libpcap": "Packet Filter (libpcap)",

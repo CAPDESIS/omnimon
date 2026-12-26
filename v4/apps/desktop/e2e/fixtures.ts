@@ -277,6 +277,7 @@ export interface TauriMockOverrides {
   killProcessesError?: string;
   killProcessesFailed?: Array<[number, string]>;
   hasCloudKey?: boolean;
+  initialStore?: Record<string, unknown>;
 }
 
 async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {}) {
@@ -315,6 +316,16 @@ async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {})
         }
         return store;
       }
+
+      // Lets a test push a backend event (for example "metrics-update").
+      Object.defineProperty(window, "__OMNIMON_MOCK_EMIT__", {
+        configurable: true,
+        value: (event: string, payload: unknown) => {
+          for (const [id, listener] of eventListeners) {
+            if (listener.event === event) callbackRegistry.get(listener.handler)?.({ event, id, payload });
+          }
+        },
+      });
 
       async function invoke(cmd: string, args: Record<string, unknown> = {}) {
         invocations.push({ cmd, args: clone(args) });
@@ -475,7 +486,7 @@ async function installTauriMocks(page: Page, overrides: TauriMockOverrides = {})
       metrics: overrides.metrics ?? MOCK_METRICS,
       browserTabs: MOCK_BROWSER_TABS,
       networkData: MOCK_NETWORK_DATA,
-      initialStore: INITIAL_STORE,
+      initialStore: { ...INITIAL_STORE, ...overrides.initialStore },
       chatError: overrides.chatError ?? "No API key configured",
       killProcessesError: overrides.killProcessesError ?? null,
       killProcessesFailed: overrides.killProcessesFailed ?? null,
