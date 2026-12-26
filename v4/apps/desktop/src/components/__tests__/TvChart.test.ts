@@ -70,6 +70,19 @@ describe("TvChart", () => {
     return { seriesApi, addSeries };
   }
 
+  // Lightweight Charts asks for a credit link. Full charts carry it in the logo;
+  // sparklines sit inside buttons and rely on the Help Center link.
+  it("keeps the attribution logo on full charts and drops it only on sparklines (#156)", async () => {
+    mockWorkingChart();
+    const series = [{ data: [{ time: 1, value: 10 }], color: "#3b82f6" }];
+
+    render(TvChart, { props: { series } });
+    render(TvChart, { props: { series, sparkline: true } });
+
+    await waitFor(() => expect(mockCreateChart).toHaveBeenCalledTimes(2));
+    expect(mockCreateChart.mock.calls.map((call) => call[1].layout.attributionLogo)).toEqual([true, false]);
+  });
+
   it("formats every rate tick with the same precision (#166)", async () => {
     const { addSeries } = mockWorkingChart();
     render(TvChart, {

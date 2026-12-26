@@ -81,6 +81,14 @@ export function captureBackendUnavailableHint(
   return (backend ?? "").trim().toLowerCase() === "ebpf";
 }
 
+/**
+ * True when the build ships no packet collector (#200): Windows builds compile
+ * without `network-capture`, so the watcher reports "Unsupported".
+ */
+export function captureUnsupportedHint(backend: string | null | undefined): boolean {
+  return (backend ?? "").trim().toLowerCase() === "unsupported";
+}
+
 export function formatPluginStatus(status: string, enabled: boolean): string {
   if (!enabled) return t("plugins.disabled");
   switch (status) {
