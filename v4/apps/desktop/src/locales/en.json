@@ -137,6 +137,7 @@
     "removeRule": "Remove rule",
     "searchPlaceholder": "Search process, destination, or rule",
     "severityFilter": "Filter by severity",
+    "notificationProcessGone": "{name} (PID {pid}) is no longer running.",
     "investigate": "Investigate",
     "askAi": "Ask AI",
     "system": "System",

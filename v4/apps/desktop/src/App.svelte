@@ -20,7 +20,7 @@
   import ThemeSelector from "./components/ThemeSelector.svelte";
   import { totalFindings } from "./stores/security";
   import { initSecurityAlertListener } from "./stores/alerts";
-  import type { ProcessEntry } from "./lib/types";
+  import type { NotificationTarget, ProcessEntry } from "./lib/types";
   import { AI_PROVIDERS, providerRequiresApiKey, type AiProviderKind } from "./lib/types";
   import { detectPlatform, applyThemeTokens, type ThemeId } from "./lib/theme";
   import {
@@ -622,6 +622,12 @@
     );
 
     registerUnlistener(
+      listen<NotificationTarget>("notification-opened", (event) => {
+        openNotificationTarget(event.payload);
+      }),
+    );
+
+    registerUnlistener(
       listen("hidden-to-tray", () => {
         toast.info(t("tray.stillRunningTitle"), t("tray.stillRunningBody"), 8000);
       }),
@@ -784,6 +790,21 @@
     closeAllModals();
     loadZombieKiller();
     showZombieKiller = true;
+  }
+
+  /** A click on an OS notification opens what it was about (#190). */
+  function openNotificationTarget(target: NotificationTarget) {
+    if (target.view === "automations") {
+      showAutomations = false;
+      toggleAutomations();
+    } else if (target.view === "zombieKiller") {
+      showZombieKiller = false;
+      toggleZombieKiller();
+    } else {
+      const proc = get(processes).find((p) => p.pid === target.pid && p.name === target.name);
+      if (proc) inspectProcess(proc);
+      else toast.info(t("alerts.title"), t("alerts.notificationProcessGone", { name: target.name, pid: target.pid }));
+    }
   }
 
   function openPlugins() {

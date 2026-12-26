@@ -137,6 +137,7 @@
     "removeRule": "Eliminar regla",
     "severityFilter": "Filtrar por severidad",
     "searchPlaceholder": "Buscar proceso, destino o regla",
+    "notificationProcessGone": "{name} (PID {pid}) ya no se está ejecutando.",
     "investigate": "Investigar",
     "askAi": "Preguntarle a IA",
     "system": "Sistema",

@@ -5,6 +5,12 @@ import {
   AI_DEFAULT_MODEL_OLLAMA,
 } from "./constants";
 
+/** Payload of `notification-opened`: what the clicked OS notification was about. */
+export type NotificationTarget =
+  | { view: "process"; pid: number; name: string }
+  | { view: "automations" }
+  | { view: "zombieKiller" };
+
 export interface ProcessEntry {
   pid: number;
   name: string;

@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_store::StoreExt;
 
 use crate::{read_ui_locale, UiLocale};
+use macmon_core::notification_target::NotificationTarget;
 
 const DEFAULT_AUTOMATION_INTERVAL_SECS: u64 = 5;
 const KILL_FAILURE_RETRY_COOLDOWN_SECS: u64 = 60;
@@ -1344,6 +1345,7 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     rule.threshold,
                     &rule.metric,
                 ),
+                &NotificationTarget::for_automation(is_kill, pid, proc_name),
             );
         },
         |rule, proc_name, pid, err| {
@@ -1371,6 +1373,7 @@ fn run_automation_tick(app: &AppHandle, engine_state: &mut AutomationEngineState
                     app,
                     notification_title(locale, false),
                     &kill_failed_notification_body(locale, proc_name, pid, err),
+                    &NotificationTarget::for_automation(false, pid, proc_name),
                 );
             }
         },

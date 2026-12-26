@@ -5,11 +5,23 @@ import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetApiKeyStatus, ipcGetWindowVisible } from "../lib/ipc";
+import { toast } from "../stores/toasts";
 import { setWindowHidden, startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
 import { aiProviderConfig, initPreferenceSubscriptions, loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+
+const { eventHandlers } = vi.hoisted(() => ({
+  eventHandlers: new Map<string, (event: { payload: unknown }) => void>(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    eventHandlers.set(name, handler);
+    return () => {};
+  }),
+}));
 
 vi.mock("../lib/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/ipc")>();
@@ -644,5 +656,35 @@ describe("App AI Command Bar", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
+  });
+});
+
+describe("App clicked OS notification (#190)", () => {
+  async function click(payload: unknown) {
+    eventHandlers.clear();
+    render(App);
+    await waitFor(() => expect(eventHandlers.has("notification-opened")).toBe(true));
+    eventHandlers.get("notification-opened")!({ payload });
+  }
+
+  it("opens the details of the process it was about", async () => {
+    await click({ view: "process", pid: 101, name: "Chrome" });
+    expect(await screen.findByRole("dialog", { name: /Chrome/ })).toBeInTheDocument();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("says so when that PID now belongs to another program", async () => {
+    vi.mocked(toast.info).mockClear();
+    await click({ view: "process", pid: 101, name: "worker" });
+    expect(toast.info).toHaveBeenCalledWith("Alerts", "worker (PID 101) is no longer running.");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["automations", "Automations Engine"],
+    ["zombieKiller", "Zombie Killer"],
+  ])("opens the %s panel", async (view, title) => {
+    await click({ view });
+    expect(await screen.findByRole("dialog", { name: title })).toBeInTheDocument();
   });
 });

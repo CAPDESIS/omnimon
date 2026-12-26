@@ -64,6 +64,27 @@ fn os_notification_gating_respects_level() {
     assert!(os_notification_allowed(NotificationLevel::All, false));
 }
 
+// The JSON shape the notification plugin hands to `on_action`.
+#[test]
+fn a_clicked_notification_gives_back_its_target() {
+    let performed: tauri_plugin_notification::ActionPerformed =
+        serde_json::from_value(serde_json::json!({
+            "actionId": "tap",
+            "inputValue": null,
+            "notification": {
+                "id": 1,
+                "title": "t",
+                "schedule": null,
+                "extra": { "omnimonTarget": { "view": "zombieKiller" } },
+            },
+        }))
+        .expect("plugin payload");
+    assert_eq!(
+        clicked_target(&performed),
+        Some(macmon_core::notification_target::NotificationTarget::ZombieKiller)
+    );
+}
+
 #[test]
 fn only_one_notification_waits_for_a_click() {
     assert!(may_wait_for_click(0));

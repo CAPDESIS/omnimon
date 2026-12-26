@@ -1,6 +1,7 @@
 use crate::commands_system::metrics_for_event;
 use crate::preferences::{read_ui_locale, tr, tray_tooltip};
 use crate::{automations, plugins, zombie_killer};
+use macmon_core::notification_target::{NotificationTarget, EXTRA_KEY};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
@@ -118,7 +119,7 @@ impl Drop for ClickSlot<'_> {
     }
 }
 
-/// Windows: shows the notification and brings the window forward on a click.
+/// Windows: shows the notification and opens its target on a click.
 /// The plugin would start such a thread for every notification and offers no
 /// way to stop, hence the direct use of its backend.
 #[cfg(windows)]
@@ -126,6 +127,7 @@ pub(crate) fn show_waiting_for_click(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
+    target: NotificationTarget,
     slot: ClickSlot<'static>,
 ) -> std::io::Result<()> {
     let mut notification = notify_rust::Notification::new();
@@ -151,7 +153,7 @@ pub(crate) fn show_waiting_for_click(
             let waited =
                 handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
                     if response.is_default_action() {
-                        show_main_window(&app);
+                        open_notification_target(&app, Some(&target));
                     }
                 });
             if let Err(e) = waited {
@@ -159,6 +161,29 @@ pub(crate) fn show_waiting_for_click(
             }
         })
         .map(|_| ())
+}
+
+/// What the plugin reports about a clicked notification (Linux).
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub(crate) fn clicked_target(
+    performed: &tauri_plugin_notification::ActionPerformed,
+) -> Option<NotificationTarget> {
+    NotificationTarget::from_extra(performed.notification()?.extra())
+}
+
+/// A click on a notification: bring the window forward and tell the interface
+/// what to open. macOS reports no clicks here (see `show_os_notification`).
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_notification_target(
+    app: &tauri::AppHandle,
+    target: Option<&NotificationTarget>,
+) {
+    show_main_window(app);
+    if let Some(target) = target {
+        if let Err(e) = app.emit("notification-opened", target) {
+            tracing::debug!(error = %e, "emit notification-opened failed");
+        }
+    }
 }
 
 pub(crate) fn report_notification_failure(app: &tauri::AppHandle, title: &str, error: &str) {
@@ -177,15 +202,24 @@ pub(crate) fn report_notification_failure(app: &tauri::AppHandle, title: &str, e
 /// so an error from it only means it could not be prepared. A permission denied
 /// in the system settings is not reported: the preferences screen tells the
 /// user where to look (#190).
-pub(crate) fn show_os_notification(app: &tauri::AppHandle, title: &str, body: &str) {
+///
+/// A click opens `target` on Linux and Windows. On macOS the plugin would need
+/// a polling thread per unread notification, so no click listener is set there.
+pub(crate) fn show_os_notification(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    target: &NotificationTarget,
+) {
     #[cfg(windows)]
     if let Some(slot) = ClickSlot::acquire(&CLICK_WAITERS) {
-        match show_waiting_for_click(app, title, body, slot) {
+        match show_waiting_for_click(app, title, body, target.clone(), slot) {
             Ok(()) => return,
             Err(e) => tracing::debug!(error = %e, "notification sent without a click listener"),
         }
     }
-    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+    let notification = app.notification().builder().title(title).body(body);
+    if let Err(e) = notification.extra(EXTRA_KEY, target).show() {
         report_notification_failure(app, title, &e.to_string());
     }
 }
