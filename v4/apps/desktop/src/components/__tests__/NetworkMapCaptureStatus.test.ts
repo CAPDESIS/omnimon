@@ -49,6 +49,13 @@ describe("NetworkMap capture status from the watcher to the screen", () => {
     expect(screen.getByText(/needs BPF permissions/i)).toBeInTheDocument();
   });
 
+  it("says packet capture is not supported in builds without a collector (#200)", async () => {
+    answerWithoutCapture("Unsupported");
+    await refreshNetworkConnections([], tabs);
+    render(NetworkMap);
+    expect(screen.getByText(/packet capture is not supported in this build/i)).toBeInTheDocument();
+  });
+
   it("warns once the watcher answers, after a first read that failed", async () => {
     vi.mocked(ipcGetNetworkData).mockRejectedValueOnce(new Error("watcher not ready"));
     await refreshNetworkConnections([], tabs);

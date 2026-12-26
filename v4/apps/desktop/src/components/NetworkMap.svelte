@@ -13,7 +13,7 @@
   import type { NetworkConnection } from "../lib/types";
   import type { Time } from "lightweight-charts";
   import { t } from "../lib/i18n";
-  import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
+  import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, captureUnsupportedHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
   import {
     NETWORK_PANEL_DEFAULT_HEIGHT,
     NETWORK_SIDE_PANEL_DEFAULT_WIDTH,
@@ -940,6 +940,9 @@
                 {/if}
                 {#if captureBackendUnavailableHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.dpiActive)}
                   <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
+                {/if}
+                {#if captureUnsupportedHint($networkTelemetryStatus.nativeBackend)}
+                  <div class="capture-chip warning" role="status">{t("network.captureUnsupported")}</div>
                 {/if}
               </div>
 
