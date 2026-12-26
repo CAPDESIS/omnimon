@@ -61,7 +61,6 @@
     automationIntervalSecs,
     aiCacheTtlMinutes,
     theme,
-    tabPanelHeight as tabPanelHeightStore,
     localePreference,
     loadPreferences,
     initPreferenceSubscriptions,
@@ -203,30 +202,6 @@
     event.stopPropagation();
   }
 
-  // Resizable tab panel (backed by store for persistence)
-  let tabPanelHeight = $state($tabPanelHeightStore);
-  let dragging = $state(false);
-  let dragStartY = 0;
-  let dragStartHeight = 0;
-  let aiChatPanelHeight = $state(220);
-  let aiChatDragging = $state(false);
-  let aiChatDragStartY = 0;
-  let aiChatDragStartHeight = 0;
-
-  // Section resize heights
-  let networkMapExtraHeight = $state(0);
-  let aiChatExtraHeight = $state(0);
-
-  function resizeSection(section: "tabs" | "network" | "aichat", delta: number) {
-    if (section === "tabs") {
-      tabPanelHeight = Math.max(80, Math.min(tabPanelHeight + delta, 800));
-    } else if (section === "network") {
-      networkMapExtraHeight = Math.max(-200, Math.min(networkMapExtraHeight + delta, 400));
-    } else if (section === "aichat") {
-      aiChatExtraHeight = Math.max(-100, Math.min(aiChatExtraHeight + delta, 400));
-    }
-  }
-
   // Platform detection for OS-specific styles
   let platform = $state<"macos" | "windows" | "linux">("macos");
 
@@ -257,17 +232,6 @@
     }
   });
 
-  // Sync local to store when resizing
-  $effect(() => {
-    const h = tabPanelHeight;
-    if (h !== untrack(() => $tabPanelHeightStore)) $tabPanelHeightStore = h;
-  });
-  // Sync store to local on load
-  $effect(() => {
-    const h = $tabPanelHeightStore;
-    if (h !== untrack(() => tabPanelHeight)) tabPanelHeight = h;
-  });
-
   // Heavy tab modules (and their polling) load only once their tab is opened.
   $effect(() => {
     if (activeTab === "browser") untrack(loadChromeTabManager);
@@ -277,67 +241,6 @@
       untrack(loadAIConfigPanel);
     }
   });
-  function onDividerMousedown(e: MouseEvent) {
-    e.preventDefault();
-    dragging = true;
-    dragStartY = e.clientY;
-    dragStartHeight = tabPanelHeight;
-    window.addEventListener("mousemove", onDividerMousemove);
-    window.addEventListener("mouseup", onDividerMouseup);
-  }
-
-  function onDividerMousemove(e: MouseEvent) {
-    const delta = e.clientY - dragStartY;
-    tabPanelHeight = Math.max(40, Math.min(dragStartHeight + delta, window.innerHeight - 200));
-  }
-
-  function onDividerMouseup() {
-    dragging = false;
-    window.removeEventListener("mousemove", onDividerMousemove);
-    window.removeEventListener("mouseup", onDividerMouseup);
-  }
-
-  function onDividerKeydown(event: KeyboardEvent) {
-    const step = event.shiftKey ? 40 : 20;
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      tabPanelHeight = Math.max(40, tabPanelHeight - step);
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      tabPanelHeight = Math.min(window.innerHeight - 200, tabPanelHeight + step);
-    }
-  }
-
-  function onAiChatDividerMousedown(e: MouseEvent) {
-    e.preventDefault();
-    aiChatDragging = true;
-    aiChatDragStartY = e.clientY;
-    aiChatDragStartHeight = aiChatPanelHeight;
-    window.addEventListener("mousemove", onAiChatDividerMousemove);
-    window.addEventListener("mouseup", onAiChatDividerMouseup);
-  }
-
-  function onAiChatDividerMousemove(e: MouseEvent) {
-    const delta = e.clientY - aiChatDragStartY;
-    aiChatPanelHeight = Math.max(140, Math.min(aiChatDragStartHeight + delta, 640));
-  }
-
-  function onAiChatDividerMouseup() {
-    aiChatDragging = false;
-    window.removeEventListener("mousemove", onAiChatDividerMousemove);
-    window.removeEventListener("mouseup", onAiChatDividerMouseup);
-  }
-
-  function onAiChatDividerKeydown(event: KeyboardEvent) {
-    const step = event.shiftKey ? 40 : 20;
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      aiChatPanelHeight = Math.max(140, aiChatPanelHeight - step);
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      aiChatPanelHeight = Math.min(640, aiChatPanelHeight + step);
-    }
-  }
 
   // AI settings modal state
   let showSettings = $state(false);
@@ -650,10 +553,6 @@
       window.removeEventListener("focus", onWindowFocus);
       stopPolling();
       clearTimeout(debounceTimer);
-      window.removeEventListener("mousemove", onDividerMousemove);
-      window.removeEventListener("mouseup", onDividerMouseup);
-      window.removeEventListener("mousemove", onAiChatDividerMousemove);
-      window.removeEventListener("mouseup", onAiChatDividerMouseup);
       unsubPrefs?.();
       unsubLocale();
       unsubInterval?.();

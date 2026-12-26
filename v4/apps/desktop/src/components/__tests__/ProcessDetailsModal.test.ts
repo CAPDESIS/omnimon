@@ -788,3 +788,48 @@ describe("AI analysis", () => {
     expect(screen.queryByRole("button", { name: "AI Provider Settings" })).not.toBeInTheDocument();
   });
 });
+
+describe("pointed at another process while open (#190)", () => {
+  const chrome = makeProc({
+    name: "Google Chrome Helper",
+    exec_name: "Google Chrome Helper",
+    group: "Browser",
+  });
+
+  async function openWithFilterSelectionAndError() {
+    browserTabs.set([
+      { id: "tab-1", title: "Tab A", url: "https://a.com", browser: "Chrome" },
+      { id: "tab-2", title: "Tab B", url: "https://b.com", browser: "Chrome" },
+    ]);
+    mockInvoke.mockRejectedValueOnce(new Error("No matching entry in keyring"));
+    const view = render(ProcessDetailsModal, {
+      props: { process: chrome, onclose: vi.fn(), onopensettings: vi.fn() },
+    });
+    await fireEvent.click(screen.getByRole("checkbox", { name: "Select Tab A" }));
+    await fireEvent.input(screen.getByRole("textbox"), { target: { value: "Tab A" } });
+    await fireEvent.click(screen.getByText("Ask AI"));
+    await screen.findByRole("alert");
+    return view;
+  }
+
+  it("drops the filter, selection and error of the previous one", async () => {
+    const view = await openWithFilterSelectionAndError();
+
+    await view.rerender({ process: { ...chrome, pid: 43 } });
+
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(screen.getByRole("checkbox", { name: "Select Tab A" })).not.toBeChecked();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AI Provider Settings" })).not.toBeInTheDocument();
+  });
+
+  it("keeps them when the same process is handed over again", async () => {
+    const view = await openWithFilterSelectionAndError();
+
+    await view.rerender({ process: { ...chrome, ram_mb: 256 } });
+
+    expect(screen.getByRole("textbox")).toHaveValue("Tab A");
+    expect(screen.getByRole("checkbox", { name: "Select Tab A" })).toBeChecked();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+});
