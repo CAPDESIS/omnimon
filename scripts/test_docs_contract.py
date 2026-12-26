@@ -428,7 +428,26 @@ class DocumentationContracts(unittest.TestCase):
             ships_object = ".bpf.o" in json.dumps(bundle)
             self.assertEqual("no BPF object is bundled" in notes, not ships_object)
             self.assertNotIn("parity", notes.lower())
-        with self.subTest("country rules need a GeoIP database"):
+        with self.subTest("country rules cover only the built-in ranges"):
+            engine = read("v4/crates/core/src/rules_engine.rs")
+            table = engine.split("fn default_geo_db()", 1)[1].split("\n}", 1)[0]
+            built_in = re.findall(
+                r'cidr:\s*"([^"]+)"\.to_string\(\),\s*country_code:\s*"([A-Z]{2})"',
+                table,
+            )
+            self.assertTrue(built_in)
+            # An entry written some other way must not slip past the parser.
+            self.assertEqual(len(built_in), table.count("GeoIpCidr {"))
+            claimed = [
+                (cidr, country)
+                for ranges, country in re.findall(
+                    r"((?:[\d.]+/\d+(?: and )?)+) as ([A-Z]{2})\b", notes
+                )
+                for cidr in re.findall(r"[\d.]+/\d+", ranges)
+            ]
+            self.assertEqual(sorted(claimed), sorted(built_in))
+            self.assertNotRegex(notes, r"(?i)country rules do not match|no GeoIP database")
+        with self.subTest("no full GeoIP database is loaded"):
             loads_geoip = any(
                 "replace_geoip_db_from_json" in path.read_text(encoding="utf-8", errors="replace")
                 for folder in ("v4/crates/cli/src", "v4/crates/tui/src",
@@ -436,7 +455,17 @@ class DocumentationContracts(unittest.TestCase):
                 for path in (ROOT / folder).rglob("*.rs")
                 if path.name != "rules_engine.rs"
             )
-            self.assertEqual("Country rules do not match yet" in notes, not loads_geoip)
+            self.assertEqual("does not load a full GeoIP database" in notes, not loads_geoip)
+        with self.subTest("packet capture on Windows"):
+            manifest = read("v4/apps/desktop/src-tauri/Cargo.toml")
+            section = manifest.split(
+                """[target.'cfg(target_os = "windows")'.dependencies]""", 1
+            )[1].split("\n[", 1)[0]
+            core = re.search(r"^macmon_core\s*=.*$", section, re.M).group(0)
+            self.assertEqual(
+                "Windows: builds ship without packet capture" in notes,
+                "network-capture" not in core,
+            )
         with self.subTest("build profile"):
             profile = read("v4/Cargo.toml").split("[profile.release]", 1)[1]
             level = re.search(r'^opt-level\s*=\s*"?(\w+)', profile, re.M).group(1)

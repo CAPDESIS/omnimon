@@ -23,7 +23,7 @@ cat <<EOF > "$OUTPUT_FILE"
 ## 🌟 Key Highlights
 
 ### 🛡️ Detection rules
-The desktop AI assistant can propose security rules that match processes by destination IP, CIDR range, port or memory use, and you confirm them before they apply. The Rust engine checks them against captured connections and raises alerts, so they only work where packet capture does. Country rules do not match yet: no GeoIP database ships with the app.
+The desktop AI assistant can propose security rules that match processes by destination IP, CIDR range, port or memory use, and you confirm them before they apply. The Rust engine checks them against captured connections and raises alerts, so they only work where packet capture does. Country rules only recognize a few built-in address ranges (36.0.0.0/8 and 39.0.0.0/8 as CN, 8.8.8.0/24 as US). Any other address matches no country, because the app does not load a full GeoIP database.
 
 Packet capture by platform:
 - macOS: libpcap, which needs permission to read the BPF devices (ChmodBPF or root).
