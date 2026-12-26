@@ -149,8 +149,8 @@ impl ConnectionState {
             "CLOSE_WAIT" | "CLOSEWAIT" | "CERRAR_ESPERA" | "ESPERA_CIERRE"
             | "SCHLIESSEN_WARTEN" => Self::CloseWait,
             "SYN_SENT" | "SYNSENT" | "SYN_ENVIADO" | "SYN_GESENDET" => Self::SynSent,
-            "SYN_RECEIVED" | "SYN_RECV" | "SYNRECEIVED" | "SYN_RECIBIDO" | "SYN_RECEBIDO"
-            | "SYN_EMPFANGEN" => Self::SynReceived,
+            "SYN_RECEIVED" | "SYN_RECV" | "SYN_RCVD" | "SYNRECEIVED" | "SYN_RECIBIDO"
+            | "SYN_RECEBIDO" | "SYN_EMPFANGEN" => Self::SynReceived,
             "CLOSED" | "CLOSE" | "CERRADO" | "CERRANDO" | "FECHADO" | "FERME" | "FERMÉ"
             | "GESCHLOSSEN" | "CHIUSO" | "UNCONN" => Self::Closed,
             _ => Self::Unknown,

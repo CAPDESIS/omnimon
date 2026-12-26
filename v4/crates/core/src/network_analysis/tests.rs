@@ -667,6 +667,29 @@ fn parse_lsof_output_gives_each_state_to_its_own_socket() {
     );
 }
 
+/// Field order copied from `lsof -i -n -P -F pcTtPn` on macOS. A half-open
+/// socket is too short lived to capture, so `SYN_RCVD` is the name carried by
+/// the macOS `lsof` and `netstat` binaries (BSD spelling).
+#[test]
+fn parse_lsof_output_reads_bsd_syn_rcvd() {
+    let output = "\
+p4242
+cexampled
+f3
+tIPv4
+PTCP
+n127.0.0.1:8080->127.0.0.1:50001
+TST=SYN_RCVD
+TQR=0
+TQS=0
+";
+
+    let connections = parse_lsof_output(output).expect("parse lsof output");
+
+    assert_eq!(connections.len(), 1);
+    assert_eq!(connections[0].state, ConnectionState::SynReceived);
+}
+
 #[test]
 fn parse_lsof_output_empty_input() {
     let result = parse_lsof_output("").unwrap();
