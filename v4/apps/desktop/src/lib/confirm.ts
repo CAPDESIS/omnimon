@@ -13,6 +13,8 @@ export interface ConfirmDialogState {
   items: ConfirmDialogItem[];
   resolve: ((value: boolean) => void) | null;
   onAskAi?: (() => void) | null;
+  /** Number of the question on screen. It is kept while the dialog closes. */
+  opening?: number;
 }
 
 export const confirmDialogState = writable<ConfirmDialogState>({
@@ -22,6 +24,8 @@ export const confirmDialogState = writable<ConfirmDialogState>({
   resolve: null,
   onAskAi: null,
 });
+
+let openings = 0;
 
 /**
  * Shows a custom in-app confirmation dialog.
@@ -43,6 +47,7 @@ export function confirmAction(message: string, items: ConfirmDialogItem[] = [], 
       items,
       resolve,
       onAskAi: onAskAi ?? null,
+      opening: ++openings,
     });
   });
 }
@@ -53,6 +58,6 @@ export function resolveConfirmDialog(value: boolean): void {
     return;
   }
   const resolve = state.resolve;
-  confirmDialogState.set({ open: false, message: "", items: [], resolve: null, onAskAi: null });
+  confirmDialogState.set({ open: false, message: "", items: [], resolve: null, onAskAi: null, opening: state.opening });
   resolve?.(value);
 }
