@@ -121,6 +121,12 @@ class DocumentationContracts(unittest.TestCase):
         plugin = "tauri-plugin-updater" in read("v4/apps/desktop/src-tauri/Cargo.toml")
         declared_missing = "aún no provisionada" in read("v4/docs/RELEASE_SIGNING.md")
         self.assertNotEqual(enabled or plugin, declared_missing)
+        arch = read("docs/ARCHITECTURE.md")
+        sec_keys = read("v4/docs/SECURITY_KEYS.md")
+        if not (enabled or plugin):
+            self.assertNotIn("| Auto-update | CrabNebula CDN | Ed25519 signed |", arch)
+            self.assertIn("Disabled (not integrated)", arch)
+            self.assertIn("no está habilitado actualmente", sec_keys)
 
     def test_dev_scripts_use_bun_and_relative_paths(self):
         dev_files = [

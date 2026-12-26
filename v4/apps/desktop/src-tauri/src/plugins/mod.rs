@@ -207,16 +207,23 @@ impl PluginEngine {
     fn set_enabled(&self, plugin_id: &str, enabled: bool) -> Result<PluginDescriptor, String> {
         self.ensure_writable()?;
         let mut state = write_lock_or_recover(&self.state);
-        let plugin = state
+        let index = state
             .plugins
-            .iter_mut()
-            .find(|plugin| plugin.id == plugin_id)
+            .iter()
+            .position(|plugin| plugin.id == plugin_id)
             .ok_or_else(|| format!("plugin '{plugin_id}' was not found"))?;
-        plugin.enabled = enabled;
-        let plugin_id = plugin.id.clone();
-        let plugin_snapshot = plugin.clone();
 
-        let runtime = state.runtime.entry(plugin_id.clone()).or_default();
+        let mut plugins = state.plugins.clone();
+        plugins[index].enabled = enabled;
+        let plugin_snapshot = plugins[index].clone();
+        let plugin_id = plugin_snapshot.id.clone();
+
+        // Persist before mutating in-memory state so a failed manifest write
+        // leaves memory and disk aligned (#165).
+        self.persist(&plugins)?;
+        state.plugins = plugins;
+
+        let runtime = state.runtime.entry(plugin_id).or_default();
         runtime.status = if enabled {
             "idle".to_string()
         } else {
@@ -227,7 +234,6 @@ impl PluginEngine {
         }
         let runtime_snapshot = runtime.clone();
 
-        self.persist(&state.plugins)?;
         Ok(descriptor_from(&plugin_snapshot, Some(&runtime_snapshot)))
     }
 
@@ -240,12 +246,33 @@ impl PluginEngine {
             .position(|plugin| plugin.id == plugin_id)
             .ok_or_else(|| format!("plugin '{plugin_id}' was not found"))?;
 
-        let plugin = state.plugins.remove(index);
+        let mut plugins = state.plugins.clone();
+        let plugin = plugins.remove(index);
+        // Persist before deleting in-memory state or the script file so a
+        // failed manifest write does not leave an unlinked orphan entry (#165).
+        self.persist(&plugins)?;
+
+        state.plugins = plugins;
         state.runtime.remove(plugin_id);
-        if let Ok(path) = resolve_script_path(&self.scripts_dir, &plugin.id) {
-            let _ = fs::remove_file(path);
+        match resolve_script_path(&self.scripts_dir, &plugin.id) {
+            Ok(path) => {
+                if let Err(err) = fs::remove_file(&path) {
+                    tracing::warn!(
+                        error = %err,
+                        path = %path.display(),
+                        "could not remove script file for deleted plugin"
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    plugin_id = %plugin.id,
+                    "could not resolve script path for deleted plugin"
+                );
+            }
         }
-        self.persist(&state.plugins)
+        Ok(())
     }
 
     fn poll_once(&self) {
