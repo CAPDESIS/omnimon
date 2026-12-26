@@ -3,7 +3,9 @@
 import base64
 import json
 import os
+import plistlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -27,6 +29,58 @@ def generate_release_notes():
             "commit", "-q", "--allow-empty", "-m", "initial")
         run("bash", str(script))
         return (Path(workdir) / "RELEASE_NOTES.md").read_text(encoding="utf-8")
+
+# Enough of the cask DSL to load distribution/homebrew/omnimon.rb without Homebrew.
+CASK_STUB = """
+require "json"
+$stanzas = {}
+def method_missing(name, *args, **options)
+  $stanzas[name] = options.empty? ? args.first : options
+end
+def version(value = nil)
+  value ? @version = value : @version
+end
+def cask(_token) = yield
+load ARGV.fetch(0)
+puts JSON.generate($stanzas)
+"""
+
+def cask_stanzas():
+    """Return the stanzas the cask declares, as Ruby evaluates them."""
+    out = subprocess.run(
+        ["ruby", "-e", CASK_STUB, str(ROOT / "distribution" / "homebrew" / "omnimon.rb")],
+        check=True, capture_output=True, text=True,
+    )
+    return json.loads(out.stdout)
+
+def install_memory_guard():
+    """Run the real installer on a throwaway HOME.
+
+    Returns the files and OmniMon folders it leaves and the launchd label it loads.
+    """
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        tools, stubs, home = work / "tools", work / "bin", work / "home"
+        for directory in (tools, stubs, home):
+            directory.mkdir()
+        shutil.copy(ROOT / "tools" / "macos-memory-guard" / "install-memory-guard.sh", tools)
+        # Stand-ins: the installer only self-tests and queries the guard, and
+        # must never reach the launchctl of the machine running this test.
+        (tools / "memory-guard.sh").write_text("#!/bin/bash\necho daemon=running\n")
+        (stubs / "launchctl").write_text("#!/bin/sh\nexit 0\n")
+        (stubs / "launchctl").chmod(0o755)
+        subprocess.run(
+            ["bash", str(tools / "install-memory-guard.sh")],
+            env={"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"},
+            check=True, capture_output=True,
+        )
+        left = {
+            "~/" + path.relative_to(home).as_posix()
+            for path in home.rglob("*")
+            if path.is_symlink() or path.is_file() or "omnimon" in path.name
+        }
+        (plist,) = (home / "Library" / "LaunchAgents").glob("*.plist")
+        return left, plistlib.loads(plist.read_bytes())["Label"]
 
 class DocumentationContracts(unittest.TestCase):
     def test_release_keys(self):
@@ -149,6 +203,38 @@ class DocumentationContracts(unittest.TestCase):
         ).group(1)
         self.assertNotIn("on daily schedule", readme)
         self.assertIn(f"`{cron}`", readme)
+
+    def test_cask_removes_what_omnimon_leaves_on_macos(self):
+        conf = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))
+        stanzas = cask_stanzas()
+        identifier = conf["identifier"]
+        # The string form (">= :ventura") is rejected by brew style.
+        minimum = conf["bundle"]["macOS"]["minimumSystemVersion"].split(".")[0]
+        self.assertEqual(stanzas["depends_on"]["macos"], {"13": "ventura"}[minimum])
+
+        zap = stanzas["zap"]
+        trash = set(zap["trash"])
+        left_by_app = {
+            # tauri-plugin-autostart names the login entry after the product.
+            f"~/Library/LaunchAgents/{conf['productName']}.plist",
+            f"~/Library/Application Support/{identifier}",
+            f"~/Library/Caches/{identifier}",
+            f"~/Library/Logs/{identifier}",
+            f"~/Library/Preferences/{identifier}.plist",
+            f"~/Library/Saved Application State/{identifier}.savedState",
+            f"~/Library/WebKit/{identifier}",
+        }
+        self.assertEqual(sorted(left_by_app - trash), [])
+
+        left_by_guard, label = install_memory_guard()
+        removed_if_empty = {zap.get("rmdir")}
+        kept = sorted(
+            path for path in left_by_guard - removed_if_empty
+            if not any(path == entry or path.startswith(entry + "/") for entry in trash)
+        )
+        self.assertEqual(kept, [], "brew zap would leave these memory guard files")
+        # Its LaunchAgent has KeepAlive: deleting the files does not stop it.
+        self.assertEqual(zap.get("launchctl"), label)
 
     def test_homebrew_readme_matches_cask_only_distribution(self):
         readme = read("distribution/homebrew/README.md")

@@ -17,6 +17,8 @@ When publishing a new release:
    shasum -a 256 OmniMon-X.Y.Z-macOS-Universal.dmg
    ```
 2. Push to `homebrew-omnimon` main branch.
+3. Copy the published cask over [`omnimon.rb`](omnimon.rb) in this folder, keeping
+   its header comment. The Brew Audit workflow fails while the two differ.
 
 ## User Install
 
