@@ -47,6 +47,7 @@ import {
   favoriteProcesses,
 } from "../preferences";
 import { load } from "@tauri-apps/plugin-store";
+import { ipcSavePreferences } from "../../lib/ipc";
 import { getCustomThemeOverrides } from "../../lib/theme";
 import { toasts, _resetToasts } from "../toasts";
 
@@ -55,6 +56,7 @@ vi.mock("../../lib/ipc", async () => {
   return {
     ...actual,
     ipcSetNetworkAlertRules: vi.fn().mockResolvedValue(1),
+    ipcSavePreferences: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -557,7 +559,9 @@ describe("savePreferences", () => {
     expect(mockStore.set).toHaveBeenCalledWith("activeProfilePreset", "developer");
     expect(mockStore.set).toHaveBeenCalledWith("userMode", "basic");
     expect(mockStore.set).toHaveBeenCalledWith("networkAlertRules", expect.any(Array));
-    expect(mockStore.save).toHaveBeenCalled();
+    // The plugin's own save is not atomic: the host writes the file instead.
+    expect(ipcSavePreferences).toHaveBeenCalled();
+    expect(mockStore.save).not.toHaveBeenCalled();
   });
 
   it("no-ops when plugin-store is unavailable", async () => {
@@ -704,7 +708,7 @@ describe("idle threshold bounds", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     _resetToasts();
 
-    mockStore.save.mockRejectedValueOnce(new Error("disk full"));
+    vi.mocked(ipcSavePreferences).mockRejectedValueOnce(new Error("disk full"));
     await savePreferences();
     expect(get(toasts).some((t) => t.level === "error" && (t.message ?? "").includes("disk full"))).toBe(true);
 

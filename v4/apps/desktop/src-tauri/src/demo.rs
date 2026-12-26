@@ -14,6 +14,8 @@ fn response(command: &str) -> Result<Value, String> {
         "list_zombie_candidates" => Ok(data["zombies"].clone()),
         "get_browser_tabs" | "list_plugins" => Ok(json!([])),
         "get_window_visible" => Ok(json!(true)),
+        // The demo store lives in an incognito session: nothing to persist.
+        "save_preferences" => Ok(Value::Null),
         "check_api_key" | "has_cloud_key" => Ok(json!(false)),
         "get_api_key_status" => Ok(json!("missing")),
         "set_network_alert_rules" => Ok(json!(0)),

@@ -756,6 +756,11 @@ export async function ipcKillAllZombies(
   return data as Array<{ pid: number; killed?: boolean }>;
 }
 
+/** Persists the preference store with an atomic write, unlike the plugin's `save`. */
+export async function ipcSavePreferences(): Promise<void> {
+  await loggedInvoke("save_preferences");
+}
+
 export async function ipcSetNetworkAlertRules(rules: NetworkAlertRule[]): Promise<number> {
   const payloadJson = JSON.stringify(rules);
   // Mirror of MAX_NETWORK_ALERT_RULES_PAYLOAD_BYTES (128KB) in the Tauri

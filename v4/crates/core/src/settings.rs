@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 pub const DEFAULT_IDLE_THRESHOLD: f64 = 1.0;
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 2000;
@@ -227,32 +229,115 @@ pub fn read_settings() -> Settings {
     read_settings_from(&get_settings_path())
 }
 
-/// Read settings from `path`. A missing file yields defaults. A file that
-/// exists but does not parse is moved aside as `*.corrupt-<ts>.bak` (so the
-/// user's data is never silently overwritten) and a warning is logged.
-pub fn read_settings_from(path: &std::path::Path) -> Settings {
-    let mut settings = match fs::read_to_string(path) {
-        Ok(content) => match serde_json::from_str::<Settings>(&content) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                match crate::secure_fs::quarantine_corrupt(path) {
-                    Ok(bak) => tracing::warn!(
+/// Reads of a file that does not parse before it is given up. The desktop
+/// store plugin truncates and then writes, so a reader can find half a file.
+const READ_ATTEMPTS: u32 = 10;
+const READ_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+/// Stands in for a file that cannot be read and was never read before.
+const PRIVATE_SETTINGS_JSON: &[u8] = br#"{"aiPrivacyMode": true}"#;
+
+/// Content of the last successful read of each path. The lock is held for the
+/// whole read, so no reader sees the gap between moving a corrupt file aside
+/// and writing its replacement.
+static LAST_GOOD: Mutex<BTreeMap<PathBuf, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+enum ReadFailure {
+    Corrupt(serde_json::Error),
+    Unreadable(std::io::Error),
+}
+
+/// `Ok(None)` when there is no file. Any other failure is retried for a short
+/// while.
+fn read_with_retry(path: &Path) -> Result<Option<(Settings, Vec<u8>)>, ReadFailure> {
+    let mut attempt = 1;
+    loop {
+        let failure = match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+                Ok(parsed) => return Ok(Some((parsed, bytes))),
+                Err(err) => ReadFailure::Corrupt(err),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => ReadFailure::Unreadable(err),
+        };
+        if attempt == READ_ATTEMPTS {
+            return Err(failure);
+        }
+        attempt += 1;
+        std::thread::sleep(READ_RETRY_DELAY);
+    }
+}
+
+/// Settings to use when `path` cannot be read: its last good content, or the
+/// defaults with AI privacy mode on, so a failed read never turns that mode
+/// off. A corrupt file is moved aside and replaced with the same content, which
+/// keeps the answer after a restart. If the replacement cannot be written, the
+/// corrupt file goes back, so the next read recovers again.
+fn recover_settings(path: &Path, last_good: Option<&[u8]>, failure: ReadFailure) -> Settings {
+    let content = last_good.unwrap_or(PRIVATE_SETTINGS_JSON);
+    match failure {
+        ReadFailure::Corrupt(error) => match crate::secure_fs::quarantine_corrupt(path) {
+            Ok(bak) => match crate::secure_fs::write_atomic(path, content) {
+                Ok(()) => tracing::warn!(
+                    path = %path.display(),
+                    backup = %bak.display(),
+                    error = %error,
+                    "settings file is corrupt; moved aside and replaced"
+                ),
+                Err(write_err) => {
+                    tracing::warn!(
                         path = %path.display(),
-                        backup = %bak.display(),
-                        error = %err,
-                        "settings file is corrupt; moved aside and using defaults"
-                    ),
-                    Err(move_err) => tracing::warn!(
-                        path = %path.display(),
-                        error = %err,
-                        move_error = %move_err,
-                        "settings file is corrupt and could not be moved aside; using defaults"
-                    ),
+                        error = %error,
+                        write_error = %write_err,
+                        "settings file is corrupt and could not be replaced"
+                    );
+                    // With no file, the next read takes the defaults, which
+                    // have privacy mode off. A rename needs no disk space.
+                    if let Err(move_err) = fs::rename(&bak, path) {
+                        tracing::warn!(
+                            path = %path.display(),
+                            backup = %bak.display(),
+                            move_error = %move_err,
+                            "could not put the corrupt settings file back"
+                        );
+                    }
                 }
-                Settings::default()
-            }
+            },
+            Err(move_err) => tracing::warn!(
+                path = %path.display(),
+                error = %error,
+                move_error = %move_err,
+                "settings file is corrupt and could not be moved aside"
+            ),
         },
-        Err(_) => Settings::default(),
+        ReadFailure::Unreadable(error) => tracing::warn!(
+            path = %path.display(),
+            error = %error,
+            "settings file cannot be read"
+        ),
+    }
+    serde_json::from_slice(content).unwrap_or_else(|_| Settings {
+        ai_privacy_mode: Some(true),
+        ..Settings::default()
+    })
+}
+
+/// Read settings from `path`. A missing file yields defaults. A file that
+/// stays unreadable or unparseable yields its last good content, or defaults
+/// with AI privacy mode on. A corrupt file is kept as `*.corrupt-<ts>.bak` so
+/// the user's data is never silently lost.
+pub fn read_settings_from(path: &Path) -> Settings {
+    let mut last_good = LAST_GOOD.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut settings = match read_with_retry(path) {
+        Ok(Some((parsed, content))) => {
+            last_good.insert(path.to_path_buf(), content);
+            parsed
+        }
+        Ok(None) => {
+            last_good.remove(path);
+            Settings::default()
+        }
+        Err(failure) => recover_settings(path, last_good.get(path).map(Vec::as_slice), failure),
     };
     sanitize_settings(&mut settings);
     settings
