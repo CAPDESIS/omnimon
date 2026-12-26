@@ -210,8 +210,10 @@ class WorkflowGraphTests(unittest.TestCase):
         ):
             self.assertIn(command, runs)
         self.assertNotIn("continue-on-error", job)
+        self.assertIn(job.get("if"), (None, E2eGuardTests.FORK_GUARD))
         for step in job.get("steps", []):
             self.assertNotIn("continue-on-error", step, str(step.get("name")))
+            self.assertNotIn("if", step, str(step.get("name")))
 
     def test_security_audit_denies_yanked_crates(self) -> None:
         job = next(j for j in self.jobs.values() if j.get("name") == "Security Audit")
@@ -316,6 +318,88 @@ class WorkflowGraphTests(unittest.TestCase):
             f"actions/attest-sbom must be SHA-pinned, got: {uses}",
         )
         self.assertTrue(any("generate-sbom.py" in str(s.get("run", "")) for s in steps))
+
+
+@unittest.skipIf(yaml is None, "PyYAML is required")
+class E2eGuardTests(unittest.TestCase):
+    """Runs scripts/check-e2e-ci.py against edited copies of the CI workflow."""
+
+    FORK_GUARD = (
+        "github.event_name != 'pull_request' || "
+        "github.event.pull_request.head.repo.full_name == github.repository"
+    )
+    COMMANDS = ("bun run test:e2e", "bun run test:e2e:csp")
+
+    def run_guard(self, edit=None) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in (
+                "scripts/check-e2e-ci.py",
+                ".github/workflows/omnimon-ci.yml",
+                "v4/apps/desktop/playwright.config.ts",
+            ):
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / relative, root / relative)
+            if edit:
+                workflow = root / ".github" / "workflows" / "omnimon-ci.yml"
+                doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+                edit(doc["jobs"])
+                workflow.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+            return subprocess.run(
+                ["python3", str(root / "scripts" / "check-e2e-ci.py")],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+    def assert_rejected(self, edit, message: str) -> None:
+        result = self.run_guard(edit)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(message, result.stdout)
+
+    def test_current_workflow_passes(self) -> None:
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fork_guard_written_as_expression_passes(self) -> None:
+        def edit(jobs) -> None:
+            jobs["e2e"]["if"] = "${{ " + self.FORK_GUARD + " }}"
+
+        result = self.run_guard(edit)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_job_skipped_by_its_if_is_rejected(self) -> None:
+        for condition in (
+            False,
+            "github.event_name == 'workflow_dispatch'",
+            self.FORK_GUARD + " && false",
+        ):
+            with self.subTest(condition=condition):
+                self.assert_rejected(
+                    lambda jobs: jobs["e2e"].update({"if": condition}),
+                    "jobs.e2e can be skipped by its `if:`",
+                )
+
+    def test_job_skipped_through_a_needed_job_is_rejected(self) -> None:
+        def edit(jobs) -> None:
+            jobs["gate"] = {"if": False, "runs-on": "ubuntu-latest", "steps": []}
+            jobs["middle"] = {"needs": "gate", "runs-on": "ubuntu-latest", "steps": []}
+            jobs["e2e"]["needs"] = ["middle"]
+
+        self.assert_rejected(edit, "jobs.gate can be skipped by its `if:`")
+
+    def test_e2e_step_skipped_by_its_if_is_rejected(self) -> None:
+        for command in self.COMMANDS:
+            for condition in (False, "github.event_name == 'push'"):
+                with self.subTest(command=command, condition=condition):
+
+                    def edit(jobs) -> None:
+                        step = next(
+                            s for s in jobs["e2e"]["steps"] if s.get("run") == command
+                        )
+                        step["if"] = condition
+
+                    self.assert_rejected(edit, f"no step running `{command}`")
 
 
 class SbomTests(unittest.TestCase):

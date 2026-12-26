@@ -130,31 +130,47 @@ pub(super) fn load_signing_key(key_file: Option<&str>) -> Result<crypto::Signing
             }
         }
     } else {
-        let entry =
-            match core::credential_store::keyring_entry("omnimon_release", "ed25519_signing_key") {
-                Ok(e) => e,
-                Err(e) => {
-                    eprintln!("Error: cannot access OS keyring: {}", e);
-                    eprintln!(
-                        "Hint: run 'omnimon release generate-keypair' first, or use --key-file"
-                    );
-                    return Err(EXIT_CRYPTO);
-                }
-            };
-        let stored = match entry.get_password() {
-            Ok(s) => s,
-            Err(_) => {
-                eprintln!("Error: no signing key found in OS keyring.");
-                eprintln!("Run 'omnimon release generate-keypair' or provide --key-file");
-                return Err(EXIT_NOT_FOUND);
-            }
-        };
-        match crypto::import_signing_key(&stored) {
-            Ok(k) => Ok(k),
-            Err(e) => {
-                eprintln!("Error: signing key in keyring is corrupted: {}", e);
-                Err(EXIT_CRYPTO)
-            }
+        signing_key_from_keyring(
+            || core::credential_store::keyring_entry("omnimon_release", "ed25519_signing_key"),
+            &mut std::io::stderr(),
+        )
+    }
+}
+
+/// How to create the signing key. No download installs an `omnimon` command,
+/// so the hints name the source build.
+const GENERATE_KEY_HINT: &str = "'cargo run -p cli -- release generate-keypair' from the v4 folder";
+
+/// Reads the Ed25519 signing key from the keyring entry `open` returns and
+/// writes what went wrong, and what to run next, to `err`.
+pub(super) fn signing_key_from_keyring(
+    open: impl FnOnce() -> Result<keyring_core::Entry, keyring_core::Error>,
+    err: &mut impl std::io::Write,
+) -> Result<crypto::SigningKey, i32> {
+    let entry = match open() {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = writeln!(err, "Error: cannot access OS keyring: {}", e);
+            let _ = writeln!(
+                err,
+                "Hint: run {GENERATE_KEY_HINT} first, or use --key-file"
+            );
+            return Err(EXIT_CRYPTO);
+        }
+    };
+    let stored = match entry.get_password() {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = writeln!(err, "Error: no signing key found in OS keyring.");
+            let _ = writeln!(err, "Run {GENERATE_KEY_HINT}, or provide --key-file");
+            return Err(EXIT_NOT_FOUND);
+        }
+    };
+    match crypto::import_signing_key(&stored) {
+        Ok(k) => Ok(k),
+        Err(e) => {
+            let _ = writeln!(err, "Error: signing key in keyring is corrupted: {}", e);
+            Err(EXIT_CRYPTO)
         }
     }
 }
