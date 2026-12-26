@@ -11,6 +11,7 @@ const { mockChartRecords } = vi.hoisted(() => {
     mockChartRecords: [] as Array<{
       fitContent: ReturnType<typeof vi.fn>;
       series: SeriesRecord[];
+      options: Array<Record<string, unknown>>;
     }>,
   };
 });
@@ -22,11 +23,18 @@ vi.mock("lightweight-charts", async () => {
       setData: vi.fn(),
       update: vi.fn(),
     });
-    const record = { fitContent, series: [makeSeries(), makeSeries()] };
+    const record = {
+      fitContent,
+      series: [makeSeries(), makeSeries()],
+      options: [] as Array<Record<string, unknown>>,
+    };
     mockChartRecords.push(record);
     let seriesIndex = 0;
     return {
-      addSeries: () => record.series[seriesIndex++],
+      addSeries: (_type: unknown, options: Record<string, unknown>) => {
+        record.options.push(options);
+        return record.series[seriesIndex++];
+      },
       timeScale: () => ({ fitContent }),
       applyOptions: vi.fn(),
       remove: vi.fn(),
@@ -330,6 +338,31 @@ describe("NetworkMap traffic chart sync (#308)", () => {
     cleanup();
     vi.restoreAllMocks();
     mockChartRecords.length = 0;
+  });
+
+  // lightweight-charts parses these strings: appending a hex alpha to an
+  // rgb() or hsl() theme color produces one it rejects.
+  it("builds the area fills from rgb() and hsl() theme colors (#132)", async () => {
+    const root = document.documentElement;
+    root.style.setProperty("--chart-net-rx", "rgb(10, 20, 30)");
+    root.style.setProperty("--chart-net-tx", "hsl(0, 100%, 50%)");
+    try {
+      mockMetricsHistory.set([snap(1000)]);
+      await renderTrafficTab();
+
+      const [rx, tx] = mockChartRecords[0].options;
+      expect(rx).toMatchObject({
+        topColor: "rgba(10, 20, 30, 0.251)",
+        bottomColor: "rgba(10, 20, 30, 0.020)",
+      });
+      expect(tx).toMatchObject({
+        topColor: "rgba(255, 0, 0, 0.251)",
+        bottomColor: "rgba(255, 0, 0, 0.020)",
+      });
+    } finally {
+      root.style.removeProperty("--chart-net-rx");
+      root.style.removeProperty("--chart-net-tx");
+    }
   });
 
   it("syncs incrementally at the 300-point cap without repeated setData/fitContent", async () => {

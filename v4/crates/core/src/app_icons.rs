@@ -275,9 +275,21 @@ fn resolve_native_icon_data_url(
 /// Largest icon file accepted before it is base64-encoded into IPC payloads.
 const MAX_ICON_BYTES: u64 = 512 * 1024;
 
-/// Longest side, in pixels, of icons exported from macOS `.icns` bundles.
+/// Longest side, in pixels, of icons exported from macOS `.icns` bundles. The
+/// process list draws them at 12px and every metrics update carries them.
 #[cfg(target_os = "macos")]
-const MACOS_ICON_MAX_PX: u32 = 256;
+const MACOS_ICON_MAX_PX: u32 = 64;
+
+/// Icon directories on Linux, relative to `/`, smallest theme size first: the
+/// icon travels base64 encoded with every process that uses it (#160).
+#[cfg(target_os = "linux")]
+const LINUX_ICON_DIRS: [&str; 5] = [
+    "usr/share/icons/hicolor/64x64/apps",
+    "usr/share/icons/hicolor/128x128/apps",
+    "usr/share/icons/hicolor/256x256/apps",
+    "usr/share/pixmaps",
+    "var/lib/flatpak/exports/share/icons/hicolor/256x256/apps",
+];
 
 /// Detect the image type from magic bytes. The file extension is never
 /// trusted, and SVG (script-capable) is intentionally not accepted.
@@ -432,23 +444,20 @@ fn linux_icon_data_url(
         process_name,
     ));
 
-    let dirs = [
-        "/usr/share/icons/hicolor/256x256/apps",
-        "/usr/share/icons/hicolor/128x128/apps",
-        "/usr/share/icons/hicolor/64x64/apps",
-        "/usr/share/pixmaps",
-        "/var/lib/flatpak/exports/share/icons/hicolor/256x256/apps",
-    ];
+    linux_icon_in(Path::new("/"), &candidates)
+}
 
+#[cfg(target_os = "linux")]
+fn linux_icon_in(root: &Path, candidates: &[String]) -> Option<String> {
     for candidate in candidates {
         if candidate.is_empty() {
             continue;
         }
         let variants = [candidate.clone(), candidate.to_ascii_lowercase()];
-        for dir in dirs {
+        for dir in LINUX_ICON_DIRS {
             for variant in &variants {
                 for ext in ["png", "svg", "jpg", "jpeg"] {
-                    let path = Path::new(dir).join(format!("{variant}.{ext}"));
+                    let path = root.join(dir).join(format!("{variant}.{ext}"));
                     if path.exists() {
                         if let Some(data) = file_to_data_url(&path) {
                             return Some(data);
@@ -813,6 +822,31 @@ mod tests {
         {
             assert!(found.starts_with("data:image/"), "{found}");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_icon_lookup_takes_the_smallest_theme_size() {
+        let root = std::env::temp_dir().join(format!("omnimon-icon-sizes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |size: &str, marker: u8| {
+            let dir = root.join(format!("usr/share/icons/hicolor/{size}/apps"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut body = b"\x89PNG\r\n\x1a\n".to_vec();
+            body.push(marker);
+            std::fs::write(dir.join("demo.png"), body).unwrap();
+            dir.join("demo.png")
+        };
+        let large = put("256x256", 3);
+        let names = [String::from("demo")];
+
+        // Only a large icon installed: it is still used.
+        assert_eq!(linux_icon_in(&root, &names), file_to_data_url(&large));
+
+        let small = put("64x64", 1);
+        put("128x128", 2);
+        assert_eq!(linux_icon_in(&root, &names), file_to_data_url(&small));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

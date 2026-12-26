@@ -13,6 +13,7 @@
   import type { NetworkConnection } from "../lib/types";
   import type { Time } from "lightweight-charts";
   import { t } from "../lib/i18n";
+  import { withAlpha } from "../lib/colorAlpha";
   import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, captureUnsupportedHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
   import {
     NETWORK_PANEL_DEFAULT_HEIGHT,
@@ -378,18 +379,20 @@
         },
       });
 
+      const rxColor = getVar("--chart-net-rx") || "#22c55e";
       const rxSeries = chart.addSeries(lc.AreaSeries, {
-        lineColor: getVar("--chart-net-rx") || "#22c55e",
-        topColor: (getVar("--chart-net-rx") || "#22c55e") + "40",
-        bottomColor: (getVar("--chart-net-rx") || "#22c55e") + "05",
+        lineColor: rxColor,
+        topColor: withAlpha(rxColor, 0x40 / 255),
+        bottomColor: withAlpha(rxColor, 0x05 / 255),
         lineWidth: 2,
         title: t("systemMetrics.rx"),
       });
 
+      const txColor = getVar("--chart-net-tx") || "#f97316";
       const txSeries = chart.addSeries(lc.AreaSeries, {
-        lineColor: getVar("--chart-net-tx") || "#f97316",
-        topColor: (getVar("--chart-net-tx") || "#f97316") + "40",
-        bottomColor: (getVar("--chart-net-tx") || "#f97316") + "05",
+        lineColor: txColor,
+        topColor: withAlpha(txColor, 0x40 / 255),
+        bottomColor: withAlpha(txColor, 0x05 / 255),
         lineWidth: 2,
         title: t("systemMetrics.tx"),
       });

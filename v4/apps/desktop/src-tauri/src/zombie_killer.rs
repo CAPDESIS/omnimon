@@ -12,6 +12,7 @@ use tauri_plugin_store::StoreExt;
 
 use crate::{read_ui_locale, UiLocale};
 
+use macmon_core::notification_target::NotificationTarget;
 use macmon_core::zombie_killer::{self, ZombieCandidate, ZombieKillerConfig};
 
 const STORE_FILE: &str = "zombie_killer.json";
@@ -372,6 +373,7 @@ fn run_tick(
                 app,
                 notification_title(locale, is_kill),
                 &notification_body(locale, is_kill, &z.name, z.pid),
+                &NotificationTarget::ZombieKiller,
             );
             notifications_sent += 1;
         }
