@@ -35,12 +35,6 @@
       returnFocusEl = null;
     }
   });
-
-  function handleBackdropClick(e: MouseEvent) {
-    if (e.target === e.currentTarget) {
-      resolveConfirmDialog(false);
-    }
-  }
 </script>
 
 {#if $confirmDialogState.open}

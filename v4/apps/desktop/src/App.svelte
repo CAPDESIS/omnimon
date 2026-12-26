@@ -82,7 +82,6 @@
     browserTabsCollapsedStore,
     aiChatCollapsedStore,
     aiConfigCollapsedStore,
-    layoutModeStore,
     dashboardLayout,
   } from "./stores/preferences";
   import { ipcValidateApiKey, ipcCheckApiKey, ipcGetApiKeyStatus, ipcClearAiCache, ipcGetWindowVisible } from "./lib/ipc";
@@ -1060,16 +1059,6 @@
 
         <div class="settings-divider"></div>
         <div class="settings-section-label">{t("settings.appearance")}</div>
-        <div class="settings-row">
-          <label class="settings-label" for="layout-mode-select">{t("settings.layoutMode")}</label>
-          <div class="settings-field-stack">
-            <select id="layout-mode-select" class="settings-select" value={$layoutModeStore} onchange={(e: Event) => { $layoutModeStore = (e.target as HTMLSelectElement).value as "tabs" | "split"; }}>
-              <option value="tabs">{t("settings.layoutTabs")}</option>
-              <option value="split">{t("settings.layoutSplit")}</option>
-            </select>
-            <span class="settings-hint">{t("settings.layoutModeHelp")}</span>
-          </div>
-        </div>
         <div class="settings-row">
           <label class="settings-label" for="user-mode-select">{t("common.userView")}</label>
           <div class="settings-field-stack">

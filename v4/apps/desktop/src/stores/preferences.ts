@@ -1,7 +1,7 @@
 import { writable, get } from "svelte/store";
 import { t, type LocaleCode } from "../lib/i18n";
 import { logger } from "../lib/logger";
-import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER } from "../lib/constants";
+import { AI_DEFAULT_MODEL, AI_DEFAULT_PROVIDER, NETWORK_PANEL_DEFAULT_HEIGHT } from "../lib/constants";
 import type { CustomThemeOverrides } from "../lib/theme";
 import type { NetworkAlertRule, ProfilePreset } from "../lib/types";
 import { setCustomThemeOverrides } from "../lib/theme";
@@ -71,15 +71,9 @@ const DEFAULT_USER_MODE: UserMode = "pro";
 
 const DEFAULT_LOCALE: LocaleCode = "auto";
 
-const DEFAULT_TAB_PANEL_HEIGHT = 160;
-const MIN_TAB_PANEL_HEIGHT = 40;
-const MAX_TAB_PANEL_HEIGHT = 800;
-const DEFAULT_NETWORK_PANEL_HEIGHT = 280;
+const DEFAULT_NETWORK_PANEL_HEIGHT = NETWORK_PANEL_DEFAULT_HEIGHT;
 const MIN_NETWORK_PANEL_HEIGHT = 140;
 const MAX_NETWORK_PANEL_HEIGHT = 720;
-const DEFAULT_AI_CHAT_HEIGHT = 220;
-const MIN_AI_CHAT_HEIGHT = 140;
-const MAX_AI_CHAT_HEIGHT = 640;
 const DEFAULT_POLL_INTERVAL_MS = 2000;
 const MIN_POLL_INTERVAL_MS = 500;
 const LEGACY_PRESET_POLL_INTERVAL_MS = 500;
@@ -189,14 +183,8 @@ export const aiChatCollapsedStore = writable(false);
 /** Collapse state for AI Command Bar panel. */
 export const aiConfigCollapsedStore = writable(false);
 
-/** Height (in px) of the browser tabs panel at the bottom of the UI. */
-export const tabPanelHeight = writable(DEFAULT_TAB_PANEL_HEIGHT);
-
 /** Height (in px) of the network panel. */
 export const networkPanelHeight = writable(DEFAULT_NETWORK_PANEL_HEIGHT);
-
-/** Height (in px) of the AI chat panel. */
-export const aiChatPanelHeight = writable(DEFAULT_AI_CHAT_HEIGHT);
 
 /** User's preferred locale ("en", "es", or "auto" for system detection). */
 export const localePreference = writable<LocaleCode>(DEFAULT_LOCALE);
@@ -213,7 +201,6 @@ export const networkAlertRules = writable<NetworkAlertRule[]>([...DEFAULT_NETWOR
 export const displayName = writable("");
 export const profilePreset = writable<"minimal" | "balanced" | "power">("balanced");
 export const dashboardLayout = writable<"compact" | "standard" | "expanded">("standard");
-export const layoutModeStore = writable<"tabs" | "split">("tabs");
 
 /** Canonical default polling interval (ms); also what Reset to Defaults restores. */
 export const DEFAULT_REFRESH_INTERVAL_MS = DEFAULT_POLL_INTERVAL_MS;
@@ -634,19 +621,9 @@ export async function loadPreferences(): Promise<void> {
       }
     }
 
-    const savedTabPanelHeight = await store.get("tabPanelHeight");
-    if (typeof savedTabPanelHeight === "number" && savedTabPanelHeight >= MIN_TAB_PANEL_HEIGHT && savedTabPanelHeight <= MAX_TAB_PANEL_HEIGHT) {
-      tabPanelHeight.set(savedTabPanelHeight);
-    }
-
     const savedNetworkPanelHeight = await store.get("networkPanelHeight");
     if (typeof savedNetworkPanelHeight === "number" && savedNetworkPanelHeight >= MIN_NETWORK_PANEL_HEIGHT && savedNetworkPanelHeight <= MAX_NETWORK_PANEL_HEIGHT) {
       networkPanelHeight.set(savedNetworkPanelHeight);
-    }
-
-    const savedAiChatPanelHeight = await store.get("aiChatPanelHeight");
-    if (typeof savedAiChatPanelHeight === "number" && savedAiChatPanelHeight >= MIN_AI_CHAT_HEIGHT && savedAiChatPanelHeight <= MAX_AI_CHAT_HEIGHT) {
-      aiChatPanelHeight.set(savedAiChatPanelHeight);
     }
 
     const savedLocale = await store.get("localePreference");
@@ -682,9 +659,6 @@ export async function loadPreferences(): Promise<void> {
 
     const savedDashboardLayout = await store.get("dashboardLayout");
     if (savedDashboardLayout === "compact" || savedDashboardLayout === "standard" || savedDashboardLayout === "expanded") dashboardLayout.set(savedDashboardLayout);
-
-    const savedLayoutMode = await store.get("layoutMode");
-    if (savedLayoutMode === "tabs" || savedLayoutMode === "split") layoutModeStore.set(savedLayoutMode);
 
     const savedFavoriteProcesses = await store.get("favoriteProcesses");
     if (Array.isArray(savedFavoriteProcesses)) {
@@ -732,9 +706,7 @@ export async function savePreferences(): Promise<void> {
     await store.set("profilePresets", get(profilePresets));
     await store.set("theme", get(theme));
     await store.set("userMode", get(userMode));
-    await store.set("tabPanelHeight", get(tabPanelHeight));
     await store.set("networkPanelHeight", get(networkPanelHeight));
-    await store.set("aiChatPanelHeight", get(aiChatPanelHeight));
     await store.set("localePreference", get(localePreference));
 
     await store.set("aiPrivacyMode", get(aiPrivacyMode));
@@ -759,7 +731,6 @@ export async function savePreferences(): Promise<void> {
     await store.set("displayName", get(displayName));
     await store.set("profilePreset", get(profilePreset));
     await store.set("dashboardLayout", get(dashboardLayout));
-    await store.set("layoutMode", get(layoutModeStore));
         // Actually, Svelte's `get` works with any store that has a `.subscribe` method. 
     // Unified into `pollIntervalMs` (#240); null retires the legacy key.
     await store.set("refreshInterval", null);
@@ -802,16 +773,13 @@ export function initPreferenceSubscriptions(): () => void {
     profilePresets.subscribe(() => debouncedSave()),
     theme.subscribe(() => debouncedSave()),
     userMode.subscribe(() => debouncedSave()),
-    tabPanelHeight.subscribe(() => debouncedSave()),
     networkPanelHeight.subscribe(() => debouncedSave()),
-    aiChatPanelHeight.subscribe(() => debouncedSave()),
     localePreference.subscribe(() => debouncedSave()),
     aiPrivacyMode.subscribe(() => debouncedSave()),
     aiDailyLimit.subscribe(() => debouncedSave()),
     displayName.subscribe(() => debouncedSave()),
     profilePreset.subscribe(() => debouncedSave()),
     dashboardLayout.subscribe(() => debouncedSave()),
-    layoutModeStore.subscribe(() => debouncedSave()),
     favoriteProcesses.subscribe(() => debouncedSave()),
     notificationLevel.subscribe(() => debouncedSave()),
     cloudSyncEnabled.subscribe(() => debouncedSave()),
@@ -913,9 +881,6 @@ export {
   DEFAULT_NETWORK_PANEL_HEIGHT,
   MIN_NETWORK_PANEL_HEIGHT,
   MAX_NETWORK_PANEL_HEIGHT,
-  DEFAULT_AI_CHAT_HEIGHT,
-  MIN_AI_CHAT_HEIGHT,
-  MAX_AI_CHAT_HEIGHT,
   DEFAULT_POLL_INTERVAL_MS,
   MIN_POLL_INTERVAL_MS,
   MAX_POLL_INTERVAL_MS,
