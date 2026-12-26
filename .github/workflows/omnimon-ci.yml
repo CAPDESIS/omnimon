@@ -692,10 +692,15 @@ jobs:
           releaseBody: |
             Automated multiplatform release for OmniMon ${{ inputs.tag || github.ref_name }}
 
-            **macOS note:** If macOS shows "app is damaged", run:
-            ```
-            xattr -cr /Applications/OmniMon.app
-            ```
+            **First launch on macOS**
+
+            These builds are not signed with an Apple Developer ID or notarized yet, so macOS blocks them the first time.
+
+            1. Open OmniMon once and close the warning.
+            2. Open System Settings, then Privacy & Security, and scroll to Security.
+            3. Click **Open Anyway** next to the OmniMon message and confirm with your password.
+
+            If macOS says the app is damaged and shows no **Open Anyway** button, do not disable Gatekeeper or strip the quarantine attribute. Delete the download and [build OmniMon from source](https://github.com/CAPDESIS/omnimon#build-from-source) until a notarized build is published.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
