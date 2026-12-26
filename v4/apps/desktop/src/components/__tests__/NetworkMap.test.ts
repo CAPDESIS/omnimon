@@ -1,4 +1,5 @@
 import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { get } from "svelte/store";
 import type { NetworkConnection } from "../../lib/types";
 import type { MetricsSnapshot } from "../../stores/metricsHistory";
 
@@ -52,6 +53,7 @@ const {
   mockNetworkTelemetryStatus,
   mockMetricsHistory,
   mockTheme,
+  mockNetworkPanelHeight,
 } = vi.hoisted(() => {
   const { writable } = require("svelte/store") as typeof import("svelte/store");
   return {
@@ -67,6 +69,7 @@ const {
     }),
     mockMetricsHistory: writable<MetricsSnapshot[]>([]),
     mockTheme: writable("dark"),
+    mockNetworkPanelHeight: writable(280),
   };
 });
 
@@ -81,6 +84,7 @@ vi.mock("../../stores/metricsHistory", () => ({
 
 vi.mock("../../stores/preferences", () => ({
   theme: mockTheme,
+  networkPanelHeight: mockNetworkPanelHeight,
   networkAlertRules: (() => {
     const { writable } = require("svelte/store") as typeof import("svelte/store");
     return writable([]);
@@ -411,6 +415,30 @@ describe("NetworkMap traffic chart sync (#308)", () => {
     await waitFor(() => expect(rx.update).toHaveBeenCalledTimes(1));
     expect(rx.update).toHaveBeenCalledWith({ time: 991, value: 1 });
     expect(rx.setData).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens at the saved panel height and saves a resize", async () => {
+    mockNetworkPanelHeight.set(400);
+    const { unmount } = render(NetworkMap);
+    const divider = document.querySelector(".netmap-resize-divider")!;
+    expect(divider.getAttribute("aria-valuenow")).toBe("400");
+
+    await fireEvent.keyDown(divider, { key: "ArrowDown" });
+    expect(get(mockNetworkPanelHeight)).toBe(420);
+
+    await fireEvent.mouseDown(divider, { clientY: 100 });
+    await fireEvent.mouseMove(window, { clientY: 130 });
+    await fireEvent.mouseUp(window);
+    expect(get(mockNetworkPanelHeight)).toBe(450);
+    unmount();
+
+    // A hand-edited file can hold a value the panel does not allow.
+    mockNetworkPanelHeight.set(150);
+    render(NetworkMap);
+    expect(
+      document.querySelector(".netmap-resize-divider")!.getAttribute("aria-valuenow"),
+    ).toBe("180");
+    mockNetworkPanelHeight.set(280);
   });
 
   it("removes window drag listeners on unmount during resize", async () => {

@@ -6,7 +6,7 @@
   import { onDestroy, untrack } from "svelte";
   import { networkConnections, networkTelemetryStatus } from "../stores/security";
   import { metricsHistory } from "../stores/metricsHistory";
-  import { theme } from "../stores/preferences";
+  import { networkPanelHeight, theme } from "../stores/preferences";
   import { formatBytes, formatRate, compareStringsNumeric } from "../lib/formatting";
   import { fade } from "svelte/transition";
   import type { MetricsSnapshot } from "../stores/metricsHistory";
@@ -16,7 +16,6 @@
   import { withAlpha } from "../lib/colorAlpha";
   import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, captureUnsupportedHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
   import {
-    NETWORK_PANEL_DEFAULT_HEIGHT,
     NETWORK_SIDE_PANEL_DEFAULT_WIDTH,
     NETWORK_CANVAS_LEFT_MARGIN,
     NETWORK_CANVAS_RIGHT_INSET,
@@ -33,12 +32,12 @@
 
   let collapsed = $state(false);
   let activeTab = $state<"map" | "table" | "traffic">("map");
-  let panelHeight = $state(NETWORK_PANEL_DEFAULT_HEIGHT);
+  let panelHeight = $derived(clampPanelHeight($networkPanelHeight));
   let dragMode = $state<"content" | null>(null);
   let sidePanelWidth = $state(NETWORK_SIDE_PANEL_DEFAULT_WIDTH);
   let sideDragMode = $state<"sidebar" | null>(null);
   let dragStartY = 0;
-  let dragStartHeight = NETWORK_PANEL_DEFAULT_HEIGHT;
+  let dragStartHeight = 0;
   let dragStartX = 0;
   let dragStartWidth = NETWORK_SIDE_PANEL_DEFAULT_WIDTH;
   let chartLoadFailed = $state(false);
@@ -558,10 +557,6 @@
     return Math.max(180, Math.min(value, 720));
   }
 
-  function setPanelSize(delta: number) {
-    panelHeight = clampPanelHeight(panelHeight + delta);
-  }
-
   // If the panel unmounts mid-drag, the window-level mousemove/mouseup
   // listeners registered by startResize/startSideResize must not leak.
   onDestroy(() => {
@@ -611,7 +606,7 @@
 
   function onResizeMove(event: MouseEvent) {
     if (!dragMode) return;
-    panelHeight = clampPanelHeight(dragStartHeight + (event.clientY - dragStartY));
+    networkPanelHeight.set(clampPanelHeight(dragStartHeight + (event.clientY - dragStartY)));
   }
 
   function stopResize() {
@@ -624,10 +619,10 @@
     const step = event.shiftKey ? 40 : 20;
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      panelHeight = clampPanelHeight(panelHeight - step);
+      networkPanelHeight.set(clampPanelHeight(panelHeight - step));
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      panelHeight = clampPanelHeight(panelHeight + step);
+      networkPanelHeight.set(clampPanelHeight(panelHeight + step));
     }
   }
 

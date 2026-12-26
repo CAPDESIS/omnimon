@@ -150,8 +150,6 @@ vi.mock("../stores/preferences", () => {
     ]),
     theme: writable("auto"),
     userMode: writable("pro"),
-    tabPanelHeight: writable(160),
-    aiChatPanelHeight: writable(220),
     networkPanelHeight: writable(280),
     localePreference: writable("en"),
     customTheme: writable(null),
@@ -163,7 +161,6 @@ vi.mock("../stores/preferences", () => {
     aiConfigCollapsedStore: writable(false),
     displayName: writable("User"),
     profilePreset: writable("balanced"),
-    layoutModeStore: writable("tabs"),
     dashboardLayout: writable("standard"),
     refreshInterval: writable(500),
     favoriteProcesses: writable([]),
@@ -417,6 +414,21 @@ describe("App AI Command Bar", () => {
     const stackHintRule =
       source.match(/\.settings-field-stack\s+\.settings-hint\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(stackHintRule).not.toContain("margin-left: 152px");
+  });
+
+  it("offers only appearance options that change the window", async () => {
+    render(App);
+    const settingsButton = document.querySelector(
+      '.toolbar-actions button[title="AI Settings"]',
+    ) as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
+    });
+
+    // "Split" never changed the window: the choice is gone.
+    expect(document.getElementById("layout-mode-select")).toBeNull();
+    expect(document.getElementById("user-mode-select")).not.toBeNull();
   });
 
   it("gives settings column checkboxes accessible names (#366)", async () => {

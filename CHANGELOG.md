@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Remove the "Layout mode" setting from AI Settings: choosing "Split" never changed the window. Preference files that still carry the old value keep loading.
+- Remember the height set with the network panel resize handle.
+
 ## 6.8.2 (2026-11-30, tag `v6.8.2` @ a06daa08)
 
 - Upgrade the Tauri desktop host, API, and CLI to 2.13. Linux builds resolve glib 0.22.11, which addresses GHSA-wrw7-89jp-8q8g.
