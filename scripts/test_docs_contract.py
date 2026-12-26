@@ -402,6 +402,86 @@ class DocumentationContracts(unittest.TestCase):
                 self.assertIn(f"`{extensions[target]}`", notes)
         self.assertNotIn("`.exe`", notes)
 
+    def test_release_notes_claim_only_what_the_build_does(self):
+        notes = generate_release_notes()
+        bundle = json.loads(read("v4/apps/desktop/src-tauri/tauri.conf.json"))["bundle"]
+        workflows = "\n".join(
+            line
+            for path in sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        with self.subTest("every scanner named is run by a workflow"):
+            for tool in ("grype", "trivy", "cargo audit", "bun audit"):
+                if tool in notes.lower():
+                    self.assertIn(tool, workflows)
+            self.assertIn("`cargo audit`", notes)
+            self.assertIn("`bun audit`", notes)
+        with self.subTest("auto-updater"):
+            updater = bool(bundle.get("createUpdaterArtifacts")) or (
+                "tauri-plugin-updater" in read("v4/apps/desktop/src-tauri/Cargo.toml")
+            )
+            self.assertEqual("OmniMon does not update itself" in notes, not updater)
+            if not updater:
+                self.assertNotRegex(notes, r"(?i)auto-?updater|updates securely")
+        with self.subTest("eBPF object"):
+            ships_object = ".bpf.o" in json.dumps(bundle)
+            self.assertEqual("no BPF object is bundled" in notes, not ships_object)
+            self.assertNotIn("parity", notes.lower())
+        with self.subTest("country rules cover only the built-in ranges"):
+            engine = read("v4/crates/core/src/rules_engine.rs")
+            table = engine.split("fn default_geo_db()", 1)[1].split("\n}", 1)[0]
+            built_in = re.findall(
+                r'cidr:\s*"([^"]+)"\.to_string\(\),\s*country_code:\s*"([A-Z]{2})"',
+                table,
+            )
+            self.assertTrue(built_in)
+            # An entry written some other way must not slip past the parser.
+            self.assertEqual(len(built_in), table.count("GeoIpCidr {"))
+            claimed = [
+                (cidr, country)
+                for ranges, country in re.findall(
+                    r"((?:[\d.]+/\d+(?: and )?)+) as ([A-Z]{2})\b", notes
+                )
+                for cidr in re.findall(r"[\d.]+/\d+", ranges)
+            ]
+            self.assertEqual(sorted(claimed), sorted(built_in))
+            self.assertNotRegex(notes, r"(?i)country rules do not match|no GeoIP database")
+        with self.subTest("no full GeoIP database is loaded"):
+            loads_geoip = any(
+                "replace_geoip_db_from_json" in path.read_text(encoding="utf-8", errors="replace")
+                for folder in ("v4/crates/cli/src", "v4/crates/tui/src",
+                               "v4/crates/core/src", "v4/apps/desktop/src-tauri/src")
+                for path in (ROOT / folder).rglob("*.rs")
+                if path.name != "rules_engine.rs"
+            )
+            self.assertEqual("does not load a full GeoIP database" in notes, not loads_geoip)
+        with self.subTest("packet capture on Windows"):
+            manifest = read("v4/apps/desktop/src-tauri/Cargo.toml")
+            section = manifest.split(
+                """[target.'cfg(target_os = "windows")'.dependencies]""", 1
+            )[1].split("\n[", 1)[0]
+            core = re.search(r"^macmon_core\s*=.*$", section, re.M).group(0)
+            self.assertEqual(
+                "Windows: builds ship without packet capture" in notes,
+                "network-capture" not in core,
+            )
+        with self.subTest("build profile"):
+            profile = read("v4/Cargo.toml").split("[profile.release]", 1)[1]
+            level = re.search(r'^opt-level\s*=\s*"?(\w+)', profile, re.M).group(1)
+            self.assertEqual(re.findall(r'opt-level\s*=\s*"?(\w+)', notes), [level])
+        with self.subTest("installers carry no platform code signature"):
+            self.assertNotIn("APPLE_CERTIFICATE", workflows)
+            self.assertNotIn("windows", bundle)
+            self.assertIn("not signed with an Apple Developer ID", notes)
+
+    def test_security_policy_runs_the_cli_from_source(self):
+        security = read("SECURITY.md")
+        self.assertNotRegex(security, r"`omnimon [a-z]")
+        for part in security.split("# Política de Seguridad (Español)", 1):
+            self.assertIn("`cargo run -p cli -- export-backup", part)
+            self.assertIn("`cargo run -p cli -- cloud sync", part)
+
     def test_readme_runs_the_cli_from_source(self):
         readme = read("README.md")
         self.assertNotRegex(readme, r"(?m)^omnimon |`omnimon [a-z-]+ ")
