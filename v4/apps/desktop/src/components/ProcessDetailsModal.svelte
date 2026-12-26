@@ -383,7 +383,7 @@
               checked={selectedTabIds.has(tab.id)}
               aria-label={t("process.selectTab", { title: tab.title })}
               onclick={() => toggleTab(tab.id)}
-              style="margin:0;cursor:pointer;width:13px;height:13px;flex-shrink:0;accent-color:var(--accent);"
+              class="tab-row-check"
             />
             <span
               onclick={() => focusTab(tab)}
@@ -391,12 +391,12 @@
               tabindex="0"
               title={t("process.goToTab", { title: tab.title, url: tab.url })}
               onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); focusTab(tab); } }}
-              style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;color:var(--fg);line-height:1.4;"
+              class="tab-row-title"
             >
               {tab.title || t("common.untitled")}
             </span>
             {#if tab.url}
-              <span title={tab.url} style="flex-shrink:0;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:'SF Mono','Menlo','Consolas',monospace;font-size:calc(var(--base-font-size) * 0.7);color:var(--fg-muted);">{getDomain(tab.url)}</span>
+              <span title={tab.url} class="tab-row-domain">{getDomain(tab.url)}</span>
             {/if}
             <button
               type="button"
@@ -404,7 +404,7 @@
               disabled={closingTabs.has(tab.id)}
               title={t("process.closeThisTab")}
               aria-label={t("processView.closeTabLabel", { title: tab.title || t("common.untitled") })}
-              style="appearance:none;background:none;border:none;width:20px;min-width:20px;height:20px;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--fg-muted);cursor:pointer;font-size:calc(var(--base-font-size) * 0.75);padding:0;border-radius:6px;"
+              class="tab-row-close"
             >&#10005;</button>
           </div>
         {/each}
@@ -613,6 +613,55 @@
     padding: 2px 14px;
     font-size: calc(var(--base-font-size) * 0.7);
     color: var(--fg-dim);
+  }
+
+  .tab-row-check {
+    margin: 0;
+    cursor: pointer;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    accent-color: var(--accent);
+  }
+
+  .tab-row-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    color: var(--fg);
+    line-height: 1.4;
+  }
+
+  .tab-row-domain {
+    flex-shrink: 0;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: "SF Mono", "Menlo", "Consolas", monospace;
+    font-size: calc(var(--base-font-size) * 0.7);
+    color: var(--fg-muted);
+  }
+
+  .tab-row-close {
+    appearance: none;
+    background: none;
+    border: none;
+    width: 20px;
+    min-width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg-muted);
+    cursor: pointer;
+    font-size: calc(var(--base-font-size) * 0.75);
+    padding: 0;
+    border-radius: 6px;
   }
 
   .tab-empty {

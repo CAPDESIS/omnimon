@@ -26,3 +26,8 @@ brew install --cask omnimon   # Desktop app
 ```
 
 Homebrew auto-updates Casks on `brew upgrade`.
+
+The app is not notarized yet, so macOS blocks its first launch. Point users to
+[First launch on macOS](../../README.md#first-launch-on-macos) (System Settings,
+Privacy & Security, Open Anyway). Never tell them to disable Gatekeeper or strip
+the quarantine attribute.

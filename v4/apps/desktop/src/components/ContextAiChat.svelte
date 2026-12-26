@@ -150,7 +150,6 @@
       aria-label={inputAriaLabel}
       disabled={loading}
       onkeydown={(e: KeyboardEvent) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSubmit(); } }}
-      style="resize: none;"
     ></textarea>
     <Button class="context-chat-send" variant="primary" size="sm" onclick={handleSubmit} disabled={loading || !input.trim()}>
       {loading ? t("common.loadingShort") : sendLabel}
@@ -278,6 +277,7 @@
   }
 
   .context-chat-input {
+    resize: none;
     flex: 1;
     min-width: 0;
     border: 1px solid var(--border);

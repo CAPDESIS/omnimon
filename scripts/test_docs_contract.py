@@ -337,6 +337,36 @@ class DocumentationContracts(unittest.TestCase):
                 self.assertIn(pins.pop(), row.group(1))
         self.assertNotIn("setup_22.x", prereqs)
 
+    def test_macos_install_text_keeps_gatekeeper_on(self):
+        """#197: the release and the docs never tell users to bypass Gatekeeper."""
+        workflow = read(".github/workflows/omnimon-ci.yml")
+        release_body = re.search(
+            r"^( +)releaseBody: \|\n((?:\1 +.*\n| *\n)+)", workflow, re.M
+        )
+        self.assertIsNotNone(release_body, "release job no longer sets releaseBody")
+        readme_en, readme_es = read("README.md").split("# OmniMon (Espanol)", 1)
+        tap = read("distribution/homebrew/README.md")
+        texts = {
+            "release body": release_body.group(2),
+            "README (en)": readme_en,
+            "README (es)": readme_es,
+            "tap README": tap,
+            "cask": read("distribution/homebrew/omnimon.rb"),
+        }
+        bypasses = re.compile(
+            r"xattr\s+-\w*[crd]|com\.apple\.quarantine|--no-quarantine|"
+            r"spctl\s+--(master|global)-disable"
+        )
+        for name, text in texts.items():
+            with self.subTest(name):
+                self.assertIsNone(bypasses.search(text), f"{name} bypasses Gatekeeper")
+        self.assertIn("Privacy & Security", texts["release body"])
+        self.assertIn("**Open Anyway**", texts["release body"])
+        self.assertIn("**Privacy & Security**", readme_en)
+        self.assertIn("**Open Anyway**", readme_en)
+        self.assertIn("**Privacidad y seguridad**", readme_es)
+        self.assertIn("**Abrir igualmente**", readme_es)
+
     def test_readme_en_es_section_parity(self):
         readme = read("README.md")
         en_part, es_part = readme.split("# OmniMon (Espanol)", 1)

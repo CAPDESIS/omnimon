@@ -73,6 +73,16 @@ brew install --cask omnimon
 
 After install, open it from **Spotlight** (`Cmd + Space` -> "OmniMon") or in `/Applications/OmniMon.app`.
 
+### First launch on macOS
+
+The macOS builds are not signed with an Apple Developer ID or notarized yet, so Gatekeeper blocks them the first time (both the DMG and the Homebrew install).
+
+1. Open OmniMon once and close the warning.
+2. Open **System Settings**, then **Privacy & Security**, and scroll to **Security**.
+3. Click **Open Anyway** next to the OmniMon message and confirm with your password.
+
+If macOS says the app is damaged and shows no **Open Anyway** button, do not disable Gatekeeper or strip the quarantine attribute. Delete the download and [build from source](#build-from-source) until a notarized build is published.
+
 ### Windows
 
 Download `OmniMon-6.8.2-Windows.msi` from the [latest release](https://github.com/CAPDESIS/omnimon/releases/latest).
@@ -285,6 +295,16 @@ brew install --cask omnimon
 ```
 
 El cask de Homebrew está alineado con el release más reciente (`6.8.2`).
+
+### Primer arranque en macOS
+
+Los builds de macOS todavía no están firmados con un Developer ID de Apple ni notarizados, así que Gatekeeper los bloquea la primera vez (tanto el DMG como la instalación con Homebrew).
+
+1. Abre OmniMon una vez y cierra el aviso.
+2. Abre **Ajustes del Sistema**, luego **Privacidad y seguridad**, y baja hasta **Seguridad**.
+3. Pulsa **Abrir igualmente** junto al mensaje de OmniMon y confirma con tu contraseña.
+
+Si macOS dice que la app está dañada y no aparece **Abrir igualmente**, no desactives Gatekeeper ni quites el atributo de cuarentena. Borra la descarga y [compila desde el código fuente](#compilar-desde-el-codigo-fuente) hasta que se publique un build notarizado.
 
 ### Windows
 

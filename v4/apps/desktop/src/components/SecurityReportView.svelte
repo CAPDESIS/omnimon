@@ -246,19 +246,19 @@
         </div>
         <div class="risk-breakdown">
           <div class="risk-stat">
-            <span class="risk-count" style="color: var(--danger)">{criticalCount}</span>
+            <span class="risk-count tone-danger">{criticalCount}</span>
             <span class="risk-stat-label">{t("securityReport.critical")}</span>
           </div>
           <div class="risk-stat">
-            <span class="risk-count" style="color: var(--danger)">{highCount}</span>
+            <span class="risk-count tone-danger">{highCount}</span>
             <span class="risk-stat-label">{t("securityReport.high")}</span>
           </div>
           <div class="risk-stat">
-            <span class="risk-count" style="color: var(--yellow)">{mediumCount}</span>
+            <span class="risk-count tone-warning">{mediumCount}</span>
             <span class="risk-stat-label">{t("securityReport.medium")}</span>
           </div>
           <div class="risk-stat">
-            <span class="risk-count" style="color: var(--fg-dim)">{lowCount}</span>
+            <span class="risk-count tone-dim">{lowCount}</span>
             <span class="risk-stat-label">{t("securityReport.low")}</span>
           </div>
         </div>
@@ -510,6 +510,10 @@
     font-weight: 700;
     font-family: "SF Mono", "Menlo", monospace;
   }
+
+  .risk-count.tone-danger { color: var(--danger); }
+  .risk-count.tone-warning { color: var(--yellow); }
+  .risk-count.tone-dim { color: var(--fg-dim); }
 
   .risk-stat-label {
     font-size: calc(var(--base-font-size, 12px) * 0.75);

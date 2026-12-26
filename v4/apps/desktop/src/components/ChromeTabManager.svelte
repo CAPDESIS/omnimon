@@ -411,7 +411,7 @@
               </li>
             </ol>
             <p><strong>{t("cdpHelp.macos")}:</strong></p>
-            <p style="color: var(--fg-dim); font-style: italic;">
+            <p class="cdp-macos-note">
               {t("cdpHelp.macosNote")}
             </p>
             <p><strong>{t("cdpHelp.otherBrowsers")}:</strong></p>
@@ -749,6 +749,11 @@
     margin: 8px 0 4px 0;
     font-weight: 600;
     color: var(--fg);
+  }
+
+  .cdp-help-details p.cdp-macos-note {
+    color: var(--fg-dim);
+    font-style: italic;
   }
 
   .cdp-help-details ol,

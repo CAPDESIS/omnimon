@@ -2,11 +2,12 @@
 """Regression guard: the desktop Playwright E2E suite must stay wired in CI.
 
 Fails if .github/workflows/omnimon-ci.yml loses the e2e job, the push
-trigger, the per-SHA push concurrency group, or gains a continue-on-error
-on the e2e main path. Run: python3 scripts/check-e2e-ci.py
+trigger, the per-SHA push concurrency group, one of the Playwright steps
+(run from v4/apps/desktop), or gains a continue-on-error on the job or on
+those steps. Run: python3 scripts/check-e2e-ci.py
 """
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 try:
     import yaml
@@ -32,9 +33,20 @@ if job is None:
 else:
     if "continue-on-error" in job:
         errors.append("jobs.e2e must not set continue-on-error")
-    runs = " ".join(str(s.get("run", "")) for s in job.get("steps", []))
-    if "test:e2e" not in runs:
-        errors.append("jobs.e2e does not run the Playwright suite (test:e2e)")
+    # Exact command per step: "test:e2e" is a substring of "test:e2e:csp", and
+    # package.json only exists in the desktop directory.
+    for command in ("bun run test:e2e", "bun run test:e2e:csp"):
+        if not any(
+            str(step.get("run", "")).strip() == command
+            and PurePosixPath(str(step.get("working-directory", "")))
+            == PurePosixPath("v4/apps/desktop")
+            and "continue-on-error" not in step
+            for step in job.get("steps", [])
+        ):
+            errors.append(
+                f"jobs.e2e has no step running `{command}` in v4/apps/desktop"
+                " without continue-on-error"
+            )
 
 pw = Path(__file__).resolve().parent.parent / "v4/apps/desktop/playwright.config.ts"
 pw_text = pw.read_text() if pw.exists() else ""
@@ -47,4 +59,4 @@ if errors:
     print("E2E CI guard FAILED:")
     [print(f" - {e}") for e in errors]
     sys.exit(1)
-print("E2E CI guard OK: push=main, concurrency per-SHA on push, jobs.e2e runs test:e2e, no continue-on-error, playwright retries/workers pinned")
+print("E2E CI guard OK: push=main, concurrency per-SHA on push, jobs.e2e runs test:e2e and test:e2e:csp in v4/apps/desktop, no continue-on-error, playwright retries/workers pinned")
