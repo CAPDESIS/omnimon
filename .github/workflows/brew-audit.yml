@@ -1,9 +1,10 @@
 name: Brew Audit
 
-# Guards distribution/homebrew/omnimon.rb (#152): the cask version/sha256 are
-# bumped by hand, so audit --strict on every cask change (plus a weekly run to
-# surface upstream style-rule drift) catches cask rule violations. It does not
-# download the DMG, so it does not prove that sha256 matches the release.
+# Guards distribution/homebrew/omnimon.rb (#152): the cask is published by hand
+# from chochy2001/homebrew-omnimon, so every cask change (plus a weekly run to
+# surface a tap-only change or upstream style-rule drift) compares both copies
+# and runs audit --strict. It does not download the DMG, so it does not prove
+# that sha256 matches the release.
 
 on:
   workflow_dispatch:
@@ -46,6 +47,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cask matches the published tap
+        run: |
+          set -euo pipefail
+          published="$RUNNER_TEMP/published-omnimon.rb"
+          curl -fsSL --retry 3 --max-time 30 -o "$published" \
+            https://raw.githubusercontent.com/chochy2001/homebrew-omnimon/main/Casks/omnimon.rb
+          # Only the comment above `cask` belongs to this copy.
+          sed -n '/^cask "omnimon" do$/,$p' distribution/homebrew/omnimon.rb |
+            diff -u "$published" -
 
       - name: Stage cask in a local tap and audit --strict
         run: |
