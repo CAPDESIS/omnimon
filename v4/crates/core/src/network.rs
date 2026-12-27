@@ -802,12 +802,38 @@ mod macos {
 
     fn build_socket_table() -> SocketAttributionTable {
         let mut table = SocketAttributionTable::default();
-        let output = Command::new("lsof")
-            .args(["-nP", "-iTCP", "-iUDP", "-FpnP"])
-            .output();
-
-        let Ok(output) = output else {
+        // Use absolute path to avoid PATH injection, matching platform_unix.rs.
+        let lsof_path = if std::path::Path::new("/usr/sbin/lsof").exists() {
+            "/usr/sbin/lsof"
+        } else if std::path::Path::new("/usr/bin/lsof").exists() {
+            "/usr/bin/lsof"
+        } else {
+            tracing::warn!("lsof not found at /usr/sbin/lsof or /usr/bin/lsof");
             return table;
+        };
+
+        let child = match Command::new(lsof_path)
+            .args(["-nP", "-iTCP", "-iUDP", "-FpnP"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to spawn lsof for socket attribution");
+                return table;
+            }
+        };
+
+        let output = match crate::network_analysis::wait_with_timeout(
+            child,
+            Duration::from_secs(crate::network_analysis::COMMAND_TIMEOUT_SECS),
+        ) {
+            Ok(output) => output,
+            Err(e) => {
+                tracing::warn!(error = %e, "lsof socket attribution timed out or failed");
+                return table;
+            }
         };
         if !output.status.success() {
             return table;
@@ -1277,12 +1303,28 @@ mod windows_collector {
             (TransportProtocol::Tcp, ["-ano", "-p", "tcp"]),
             (TransportProtocol::Udp, ["-ano", "-p", "udp"]),
         ] {
-            let output = Command::new("netstat")
+            let child = match Command::new("netstat")
                 .args(command)
                 .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            let Ok(output) = output else {
-                continue;
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to spawn netstat for socket attribution");
+                    continue;
+                }
+            };
+            let output = match crate::network_analysis::wait_with_timeout(
+                child,
+                Duration::from_secs(crate::network_analysis::COMMAND_TIMEOUT_SECS),
+            ) {
+                Ok(output) => output,
+                Err(e) => {
+                    tracing::warn!(error = %e, "netstat socket attribution timed out or failed");
+                    continue;
+                }
             };
             let text = String::from_utf8_lossy(&output.stdout);
             for line in text.lines() {

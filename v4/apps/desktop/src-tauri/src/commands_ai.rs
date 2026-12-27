@@ -25,12 +25,73 @@ pub(crate) const LEGACY_STORE_FILENAME: &str = "ai_keys.json";
 /// the secret readable on the filesystem.
 ///
 /// Failure modes:
+/// - Plain-text wipe fails after retries → migration is aborted before touching
+///   the OS keyring and an error is returned, so a plain-text copy and a keyring
+///   entry never coexist.
 /// - Keyring save succeeds → key is returned; plain-text is already gone.
 /// - Keyring save fails → the caller still receives the key in memory
 ///   for this session (so the AI call can proceed), but the plain-text
 ///   copy on disk has already been wiped. The user must re-enter the key
 ///   next session if the keyring remains unavailable. There is never a
 ///   state in which the disk copy survives a failed migration.
+pub(crate) fn migrate_legacy_key_with<W, S>(
+    provider: &str,
+    legacy_key: String,
+    mut wipe_store: W,
+    mut save_keyring: S,
+) -> Result<String, String>
+where
+    W: FnMut() -> Result<(), String>,
+    S: FnMut(&str) -> Result<(), String>,
+{
+    // Wipe plain-text from the store and persist the deletion BEFORE we touch
+    // the keyring. Retry up to 3 times (#140): a transient store error must
+    // not leave a plain-text secret on disk. If wiping still fails, abort
+    // before writing to the keyring (#165) so the two copies never coexist.
+    let mut wipe_error: Option<String> = None;
+    for _attempt in 0..3 {
+        match wipe_store() {
+            Ok(()) => {
+                wipe_error = None;
+                break;
+            }
+            Err(e) => wipe_error = Some(e),
+        }
+    }
+    if let Some(e) = wipe_error {
+        tracing::error!(
+            "Failed to persist legacy-store deletion for {} ({}). Aborting keyring migration \
+             so a plain-text copy and keyring entry do not coexist.",
+            provider,
+            e
+        );
+        return Err(format!("error_legacy_key_wipe_failed:{}:{}", provider, e));
+    }
+
+    match save_keyring(&legacy_key) {
+        Ok(()) => {
+            tracing::info!(
+                "Migrated legacy plain-text API key for {} to OS keyring (plain-text wiped)",
+                provider
+            );
+            Ok(legacy_key)
+        }
+        Err(e) => {
+            // Keyring unavailable. The disk copy is already erased (see above),
+            // so there is no persistent plain-text leak. Return the in-memory
+            // copy for this session only; next session the user will be asked
+            // to re-enter the key if the keyring is still broken.
+            tracing::error!(
+                "OS keyring unavailable during migration for {} ({}). Plain-text was wiped from \
+                 disk; user must re-enter the key next session if keyring remains broken.",
+                provider,
+                e
+            );
+            Ok(legacy_key)
+        }
+    }
+}
+
 pub(crate) fn get_api_key_with_fallback(app: &AppHandle, provider: &str) -> Result<String, String> {
     let ai_provider = macmon_core::ai::AiProvider::from_str(provider)?;
 
@@ -54,55 +115,13 @@ pub(crate) fn get_api_key_with_fallback(app: &AppHandle, provider: &str) -> Resu
         None => return Err(format!("error_no_api_key:{}", provider)),
     };
 
-    // Wipe plain-text from the store and persist the deletion BEFORE we touch
-    // the keyring. If the app crashes between here and the save call below,
-    // the worst case is that the user must re-enter the key — the secret is
-    // never left on disk after this function has observed it.
     store.delete(service);
-    // Retry the deletion persist a few times (#140): a transient store
-    // error must not be the reason a plain-text secret survives on disk.
-    // The key itself is already in memory; only the wipe is retried.
-    let mut wipe_error: Option<String> = None;
-    for _attempt in 0..3 {
-        match store.save() {
-            Ok(()) => {
-                wipe_error = None;
-                break;
-            }
-            Err(e) => wipe_error = Some(e.to_string()),
-        }
-    }
-    if let Some(e) = wipe_error {
-        tracing::error!(
-            "Failed to persist legacy-store deletion for {} ({}). Continuing with in-memory key; \
-             the disk copy may survive and must be removed manually if this error repeats.",
-            provider,
-            e
-        );
-    }
-
-    match macmon_core::ai::save_api_key(ai_provider, &legacy_key) {
-        Ok(()) => {
-            tracing::info!(
-                "Migrated legacy plain-text API key for {} to OS keyring (plain-text wiped)",
-                provider
-            );
-            Ok(legacy_key)
-        }
-        Err(e) => {
-            // Keyring unavailable. The disk copy is already erased (see above),
-            // so there is no persistent plain-text leak. Return the in-memory
-            // copy for this session only; next session the user will be asked
-            // to re-enter the key if the keyring is still broken.
-            tracing::error!(
-                "OS keyring unavailable during migration for {} ({}). Plain-text was wiped from \
-                 disk; user must re-enter the key next session if keyring remains broken.",
-                provider,
-                e
-            );
-            Ok(legacy_key)
-        }
-    }
+    migrate_legacy_key_with(
+        provider,
+        legacy_key,
+        || store.save().map_err(|e| e.to_string()),
+        |key| macmon_core::ai::save_api_key(ai_provider, key).map_err(|e| e.to_string()),
+    )
 }
 
 /// IPC: Save AI Configuration — keyring only, no plain-text fallback.
