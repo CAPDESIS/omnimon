@@ -72,3 +72,7 @@ harness = false
 [[bench]]
 name = "ipc_hotpaths"
 harness = false
+
+[[bench]]
+name = "history_dns_crypto"
+harness = false
