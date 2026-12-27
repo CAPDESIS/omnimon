@@ -223,9 +223,8 @@
         <option value="all">{t("profileSettings.notifAll")}</option>
       </select>
       {#if $notificationLevel !== "off"}
-        {#if notificationPermission === "granted"}
-          <p class="help" data-testid="notif-permission-status">{t("profileSettings.notifPermissionGranted")}</p>
-        {:else if notificationPermission === "denied"}
+        <!-- No "granted" message: the desktop plugin always answers granted. -->
+        {#if notificationPermission === "denied"}
           <p class="help" data-testid="notif-permission-status">
             {t("profileSettings.notifPermissionDenied")}
             <button
@@ -237,10 +236,8 @@
               {t("profileSettings.notifRequestPermission")}
             </button>
           </p>
-          <p class="help">{t("profileSettings.notifSystemHelp")}</p>
-        {:else}
-          <p class="help">{t("profileSettings.notifSystemHelp")}</p>
         {/if}
+        <p class="help">{t("profileSettings.notifSystemHelp")}</p>
       {/if}
     </div>
 
