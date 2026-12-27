@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub const DEFAULT_IDLE_THRESHOLD: f64 = 1.0;
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 2000;
@@ -234,6 +235,14 @@ pub fn read_settings() -> Settings {
 const READ_ATTEMPTS: u32 = 10;
 const READ_RETRY_DELAY: Duration = Duration::from_millis(10);
 
+/// Pause between the confirmation re-reads of a file that failed to parse.
+/// A file only appears stable — and is only treated as corrupt — once it has
+/// been seen byte-for-byte identical, metadata included, across every pause;
+/// a writer still writing usually keeps changing the bytes or the mtime,
+/// so its file appears still changing and is left alone.
+const STABLE_CONFIRM_DELAY: Duration = Duration::from_millis(200);
+const STABLE_CONFIRMATIONS: u32 = 2;
+
 /// Stands in for a file that cannot be read and was never read before.
 const PRIVATE_SETTINGS_JSON: &[u8] = br#"{"aiPrivacyMode": true}"#;
 
@@ -244,35 +253,167 @@ static LAST_GOOD: Mutex<BTreeMap<PathBuf, Vec<u8>>> = Mutex::new(BTreeMap::new()
 
 enum ReadFailure {
     Corrupt(serde_json::Error),
+    /// The file appears still changing while it was read, so another writer
+    /// is most likely mid-write — or it disappeared after a failed read
+    /// (`None`: that case has no parse error). Not corruption: it is left
+    /// in place and the last good (or privacy-on) settings are returned.
+    Unstable(Option<serde_json::Error>),
     Unreadable(std::io::Error),
 }
 
-/// `Ok(None)` when there is no file. Any other failure is retried for a short
-/// while.
+/// What one read of the file found. A corrupt read carries a fingerprint of
+/// the bytes seen, so later reads can tell whether the file moved on.
+enum ReadOnce {
+    Good(Box<(Settings, Vec<u8>)>),
+    Missing,
+    Corrupt {
+        error: serde_json::Error,
+        fingerprint: FileFingerprint,
+    },
+    Unreadable(std::io::Error),
+}
+
+/// The identity of one version of a file: its bytes plus when it was last
+/// modified. The mtime is what catches a rewrite of the very same bytes
+/// (for example a writer truncating the file again before writing).
+#[derive(PartialEq)]
+struct FileFingerprint {
+    bytes: Vec<u8>,
+    modified: SystemTime,
+}
+
+fn read_once(path: &Path) -> ReadOnce {
+    // One open handle for bytes and metadata avoids mixing bytes and mtime
+    // across an unlink+rename (a different inode). It does not stop an
+    // in-place truncate+write on the same inode from interleaving between
+    // read_to_end and metadata(); that mismatch is detected as a change on
+    // the next attempt (safe side: Unstable). A metadata failure makes the
+    // read Unreadable (the safe side) rather than a fingerprint with no
+    // mtime that could compare equal by luck.
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ReadOnce::Missing,
+        Err(err) => return ReadOnce::Unreadable(err),
+    };
+    let mut bytes = Vec::new();
+    if let Err(err) = file.read_to_end(&mut bytes) {
+        return if err.kind() == std::io::ErrorKind::NotFound {
+            ReadOnce::Missing
+        } else {
+            ReadOnce::Unreadable(err)
+        };
+    }
+    let modified = match file.metadata().and_then(|meta| meta.modified()) {
+        Ok(modified) => modified,
+        Err(err) => return ReadOnce::Unreadable(err),
+    };
+    match serde_json::from_slice::<Settings>(&bytes) {
+        Ok(parsed) => ReadOnce::Good(Box::new((parsed, bytes))),
+        Err(error) => ReadOnce::Corrupt {
+            error,
+            fingerprint: FileFingerprint { bytes, modified },
+        },
+    }
+}
+
+/// `Ok(None)` only when the file was never seen in this call (the first
+/// read is already Missing, as for a genuinely deleted file). Any other
+/// failure is retried for a short while. A parse failure is only reported
+/// as corruption once the bytes appear to have stopped moving (see
+/// `confirm_stable_corruption`); a file that appears still changing — or
+/// that disappears after a failed read — is reported as `Unstable` so the
+/// caller leaves it in place and keeps the last good settings.
 fn read_with_retry(path: &Path) -> Result<Option<(Settings, Vec<u8>)>, ReadFailure> {
     let mut attempt = 1;
+    let mut last_fingerprint: Option<FileFingerprint> = None;
+    let mut changed_while_reading = false;
+    let mut seen_failure = false;
     loop {
-        let failure = match fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-                Ok(parsed) => return Ok(Some((parsed, bytes))),
-                Err(err) => ReadFailure::Corrupt(err),
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => ReadFailure::Unreadable(err),
-        };
-        if attempt == READ_ATTEMPTS {
-            return Err(failure);
+        match read_once(path) {
+            ReadOnce::Good(good) => return Ok(Some(*good)),
+            ReadOnce::Missing => {
+                // A disappearance after a failed read is not a deletion the
+                // caller asked about: an external delete+create can land
+                // here mid-write. Treating it as `Ok(None)` would clear the
+                // last good settings and return privacy-off defaults.
+                return if seen_failure {
+                    Err(ReadFailure::Unstable(None))
+                } else {
+                    Ok(None)
+                };
+            }
+            ReadOnce::Unreadable(err) => {
+                seen_failure = true;
+                if attempt == READ_ATTEMPTS {
+                    return Err(ReadFailure::Unreadable(err));
+                }
+                // Whatever was there before is no longer what a retry sees.
+                changed_while_reading = true;
+                last_fingerprint = None;
+            }
+            ReadOnce::Corrupt { error, fingerprint } => {
+                seen_failure = true;
+                let changed = changed_while_reading
+                    || last_fingerprint
+                        .as_ref()
+                        .is_some_and(|previous| previous != &fingerprint);
+                if attempt == READ_ATTEMPTS {
+                    return if changed {
+                        Err(ReadFailure::Unstable(Some(error)))
+                    } else {
+                        confirm_stable_corruption(path, fingerprint, error)
+                    };
+                }
+                changed_while_reading = changed;
+                last_fingerprint = Some(fingerprint);
+            }
         }
         attempt += 1;
         std::thread::sleep(READ_RETRY_DELAY);
     }
 }
 
+/// Confirm that a file which failed to parse appears to have stopped
+/// changing before it is called corrupt. It must come back with identical
+/// bytes and mtime after every pause; a successful parse (the writer
+/// finished) ends it as good, while a disappearance after the failed
+/// parses or any change ends it as `Unstable`, and an unreadable read
+/// ends it as `Unreadable` — never as `Ok(None)`, which would clear the
+/// last good settings. Only a file
+/// that appears unchanged at every pause is reported as stable corruption.
+fn confirm_stable_corruption(
+    path: &Path,
+    mut fingerprint: FileFingerprint,
+    mut error: serde_json::Error,
+) -> Result<Option<(Settings, Vec<u8>)>, ReadFailure> {
+    for _ in 0..STABLE_CONFIRMATIONS {
+        std::thread::sleep(STABLE_CONFIRM_DELAY);
+        match read_once(path) {
+            ReadOnce::Good(good) => return Ok(Some(*good)),
+            ReadOnce::Missing => return Err(ReadFailure::Unstable(None)),
+            ReadOnce::Unreadable(err) => return Err(ReadFailure::Unreadable(err)),
+            ReadOnce::Corrupt {
+                error: seen_error,
+                fingerprint: seen,
+            } => {
+                if seen != fingerprint {
+                    return Err(ReadFailure::Unstable(Some(seen_error)));
+                }
+                fingerprint = seen;
+                error = seen_error;
+            }
+        }
+    }
+    Err(ReadFailure::Corrupt(error))
+}
+
 /// Settings to use when `path` cannot be read: its last good content, or the
 /// defaults with AI privacy mode on, so a failed read never turns that mode
 /// off. A corrupt file is moved aside and replaced with the same content, which
 /// keeps the answer after a restart. If the replacement cannot be written, the
-/// corrupt file goes back, so the next read recovers again.
+/// corrupt file goes back, so the next read recovers again. A file that
+/// appears still changing (or that disappeared after a failed read) is
+/// left in place for its writer.
 fn recover_settings(path: &Path, last_good: Option<&[u8]>, failure: ReadFailure) -> Settings {
     let content = last_good.unwrap_or(PRIVATE_SETTINGS_JSON);
     match failure {
@@ -310,6 +451,15 @@ fn recover_settings(path: &Path, last_good: Option<&[u8]>, failure: ReadFailure)
                 "settings file is corrupt and could not be moved aside"
             ),
         },
+        ReadFailure::Unstable(Some(error)) => tracing::warn!(
+            path = %path.display(),
+            error = %error,
+            "settings file is still changing; leaving it in place"
+        ),
+        ReadFailure::Unstable(None) => tracing::warn!(
+            path = %path.display(),
+            "settings file disappeared after a failed read; leaving it in place"
+        ),
         ReadFailure::Unreadable(error) => tracing::warn!(
             path = %path.display(),
             error = %error,
@@ -325,7 +475,8 @@ fn recover_settings(path: &Path, last_good: Option<&[u8]>, failure: ReadFailure)
 /// Read settings from `path`. A missing file yields defaults. A file that
 /// stays unreadable or unparseable yields its last good content, or defaults
 /// with AI privacy mode on. A corrupt file is kept as `*.corrupt-<ts>.bak` so
-/// the user's data is never silently lost.
+/// the user's data is never silently lost. A file that is still being written
+/// is left in place and yields the last good settings.
 pub fn read_settings_from(path: &Path) -> Settings {
     let mut last_good = LAST_GOOD.lock().unwrap_or_else(PoisonError::into_inner);
     let mut settings = match read_with_retry(path) {

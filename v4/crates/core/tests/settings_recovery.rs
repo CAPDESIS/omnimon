@@ -2,7 +2,7 @@
 //! left broken, must not turn AI privacy mode off.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use core::settings::read_settings_from;
@@ -64,6 +64,63 @@ fn a_write_in_progress_is_not_treated_as_corruption() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A writer rewriting (with different bytes every time) while the reader
+/// retries must not be mistaken for stable corruption: no quarantine, the
+/// file stays in place, and the last good settings are returned. Unlike the
+/// race test above, every write is unique and unparseable, so the old
+/// retry-then-quarantine reader failed this deterministically.
+#[test]
+fn a_file_still_changing_is_not_quarantined() {
+    let dir = scratch("changing");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, saved_preferences()).expect("good file");
+    let good = read_settings_from(&path);
+    let stop = AtomicBool::new(false);
+
+    // RAII backstop: if an assert below panics before the explicit
+    // `stop.store(true)`, dropping the guard still stops the writer, so
+    // `thread::scope` cannot hang forever joining it.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let writes = AtomicUsize::new(0);
+    let during = std::thread::scope(|scope| {
+        let _stop_guard = StopOnDrop(&stop);
+        scope.spawn(|| {
+            let mut n = 0usize;
+            while !stop.load(Ordering::SeqCst) {
+                n += 1;
+                let partial = format!("{{\"counter\":{},\"pad\":\"{}", n, "y".repeat(n));
+                std::fs::write(&path, &partial).expect("rewrite");
+                writes.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        // Do not read until the writer has replaced the good file, so the
+        // reader only ever sees its changing, unparseable bytes.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while writes.load(Ordering::SeqCst) < 5 {
+            assert!(
+                Instant::now() < deadline,
+                "writer thread stalled: fewer than 5 writes in 5s (writer may have died)"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let settings = read_settings_from(&path);
+        stop.store(true, Ordering::SeqCst);
+        settings
+    });
+
+    assert_eq!(during, good);
+    assert!(path.exists(), "the writer's file must stay in place");
+    assert_eq!(backups(&dir), Vec::<PathBuf>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_broken_file_never_read_before_keeps_privacy_mode_on() {
     let dir = scratch("first");
@@ -114,6 +171,65 @@ fn an_unreadable_file_keeps_the_last_good_settings_and_stays_in_place() {
 
     assert_eq!(during, good);
     assert!(path.exists());
+    assert_eq!(backups(&dir), Vec::<PathBuf>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file deleted after this same read already saw it corrupt must not
+/// take the `Ok(None)` path: that would clear the last good settings and
+/// return privacy-off defaults. The deleter thread watches
+/// `/proc/self/fd` until this read opens the target file (its first
+/// corrupt read), then deletes it well inside the retry/confirmation
+/// window, so corrupt -> missing happens within one call. A clock-based
+/// deleter cannot be used: the reader first waits for the global
+/// last-good lock, which parallel tests hold for up to ~490 ms, so a
+/// fixed delay can fire before the first read. (Deleting before the
+/// call would be indistinguishable from a genuinely deleted file,
+/// which does go back to the defaults.) The unparseable file is large
+/// and only fails at its tail, so each attempt holds it open long
+/// enough to observe.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_deleted_after_a_failed_read_keeps_the_last_good_settings() {
+    fn file_is_open(target: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
+            return false;
+        };
+        entries
+            .flatten()
+            .any(|entry| std::fs::read_link(entry.path()).is_ok_and(|open| open == target))
+    }
+
+    let dir = scratch("missing-after-corrupt");
+    let path = dir.join("preferences.json");
+    let pad = "x".repeat(2_000_000);
+    let content = format!(r#"{{"aiPrivacyMode":true,"theme":"dark","columns":"{pad}"}}"#);
+    std::fs::write(&path, &content).expect("good file");
+    let good = read_settings_from(&path);
+    let corrupt = format!(r#"{{"columns":"{pad}","aiPrivacyMode":tru}}"#);
+    std::fs::write(&path, corrupt).expect("corrupt file");
+
+    let target = std::fs::canonicalize(&path).expect("canonical path");
+    let during = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if file_is_open(&target) {
+                    std::thread::sleep(Duration::from_millis(20));
+                    let _ = std::fs::remove_file(&path);
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            // Exit quietly on deadline: panicking here would turn a missed
+            // observation into a hang + panic at the scope join. The test
+            // then fails via its assertions instead (file never deleted).
+        });
+        read_settings_from(&path)
+    });
+
+    assert_eq!(during, good);
+    assert!(!path.exists(), "the read must not recreate the file");
     assert_eq!(backups(&dir), Vec::<PathBuf>::new());
     let _ = std::fs::remove_dir_all(&dir);
 }
