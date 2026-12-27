@@ -8,6 +8,8 @@
     "core:event:allow-unlisten",
     "autostart:default",
     "shell:allow-open",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
     {
       "identifier": "store:allow-get",
       "allow": [{ "path": "$APPDATA/omnimon/*" }]
