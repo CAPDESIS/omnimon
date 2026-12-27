@@ -809,7 +809,6 @@
     "notifOff": "Off",
     "notifCritical": "Critical",
     "notifAll": "All",
-    "notifPermissionGranted": "System notification permission is granted.",
     "notifPermissionDenied": "System notification permission is not granted.",
     "notifRequestPermission": "Request permission",
     "notifSystemHelp": "If none appear, allow notifications for OmniMon in your system settings. OmniMon cannot detect when the system blocks them.",

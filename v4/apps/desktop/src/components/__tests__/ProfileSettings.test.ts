@@ -13,6 +13,7 @@ import {
   aiDailyLimit,
 } from "../../stores/preferences";
 import { get } from "svelte/store";
+import { tick } from "svelte";
 
 const mockedInvoke = vi.mocked(invoke);
 const { mockConfirmAction, mockIsPermissionGranted, mockRequestPermission } = vi.hoisted(() => ({
@@ -202,22 +203,20 @@ describe("ProfileSettings", () => {
     });
   });
 
-  it("shows granted status when OS notification permission is allowed", async () => {
+  // The desktop plugin answers "granted" whatever the system settings say (#190).
+  it("does not claim a permission the desktop plugin cannot know", async () => {
     mockIsPermissionGranted.mockResolvedValueOnce(true);
     render(ProfileSettings);
     await waitFor(() => {
       expect(mockIsPermissionGranted).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("notif-permission-status")).toHaveTextContent(
-        /permission is granted/i,
-      );
     });
+    await tick();
+    expect(screen.getByText(/allow notifications for OmniMon in your system settings/i)).toBeInTheDocument();
+    expect(screen.queryByText(/permission is granted/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Request permission/i })).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/allow notifications for OmniMon in your system settings/i),
-    ).not.toBeInTheDocument();
   });
 
-  it("prompts for OS notification permission on click and updates status", async () => {
+  it("prompts for OS notification permission on click and drops the warning", async () => {
     mockIsPermissionGranted.mockResolvedValueOnce(false);
     mockRequestPermission.mockResolvedValueOnce("granted");
     render(ProfileSettings);
@@ -230,9 +229,7 @@ describe("ProfileSettings", () => {
     await fireEvent.click(requestBtn);
     await waitFor(() => {
       expect(mockRequestPermission).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("notif-permission-status")).toHaveTextContent(
-        /permission is granted/i,
-      );
+      expect(screen.queryByTestId("notif-permission-status")).not.toBeInTheDocument();
     });
   });
 
@@ -276,9 +273,7 @@ describe("ProfileSettings", () => {
     expect(get(notificationLevel)).toBe("critical");
     await waitFor(() => {
       expect(mockIsPermissionGranted).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("notif-permission-status")).toHaveTextContent(
-        /permission is granted/i,
-      );
+      expect(screen.queryByTestId("notif-permission-status")).not.toBeInTheDocument();
     });
   });
 });

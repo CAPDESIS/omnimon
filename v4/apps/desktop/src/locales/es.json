@@ -809,7 +809,6 @@
     "notifOff": "Desactivadas",
     "notifCritical": "Críticas",
     "notifAll": "Todas",
-    "notifPermissionGranted": "El permiso de notificaciones del sistema está concedido.",
     "notifPermissionDenied": "El permiso de notificaciones del sistema no está concedido.",
     "notifRequestPermission": "Solicitar permiso",
     "notifSystemHelp": "Si no aparece ninguna, permite las notificaciones de OmniMon en los ajustes del sistema. OmniMon no puede detectar cuándo el sistema las bloquea.",
