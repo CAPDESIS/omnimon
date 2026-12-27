@@ -375,11 +375,15 @@ where
             "messages": msg_array,
             "stream": true
         });
-        let resp =
+        // Shared retry layer (#165 H2): a transient 5xx/timeout before the
+        // first token must not fail the stream outright. The retry only
+        // covers reaching a success status; a mid-stream failure still
+        // errors from the SSE reader (tokens may already have been shown).
+        let resp = send_with_retry(|| {
             add_anthropic_headers(client.post(resolve_api_url(AiProvider::Anthropic)), api_key)
                 .json(&body)
-                .send()
-                .await?;
+        })
+        .await?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp
@@ -404,14 +408,19 @@ where
             "messages": openai_msgs,
             "stream": true
         });
-        let mut req = client.post(resolve_api_url(provider));
-        if provider != AiProvider::Ollama {
-            req = req.header("Authorization", format!("Bearer {}", api_key));
-        }
-        if provider == AiProvider::OpenRouter {
-            req = add_openrouter_headers(req);
-        }
-        let resp = req.json(&body).send().await?;
+        // Same shared retry layer as the Anthropic branch (#165 H2): the
+        // builder is rebuilt per attempt so the body can be resent.
+        let resp = send_with_retry(|| {
+            let mut req = client.post(resolve_api_url(provider));
+            if provider != AiProvider::Ollama {
+                req = req.header("Authorization", format!("Bearer {api_key}"));
+            }
+            if provider == AiProvider::OpenRouter {
+                req = add_openrouter_headers(req);
+            }
+            req.json(&body)
+        })
+        .await?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp
