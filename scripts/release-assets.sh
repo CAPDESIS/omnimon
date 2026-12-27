@@ -76,7 +76,7 @@ check_names() {
   local names missing=0 name ext
   names="$(cat)"
   for ext in dmg AppImage deb rpm msi; do
-    if ! printf '%s\n' "$names" | grep -q "\.${ext}\$"; then
+    if ! grep -q "\.${ext}\$" <<< "$names"; then
       echo "::error::release is missing a .${ext} asset" >&2
       missing=1
     fi
@@ -84,7 +84,7 @@ check_names() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     is_meta "$name" && continue
-    if ! printf '%s\n' "$names" | grep -qxF "${name}.sig.json"; then
+    if ! grep -qxF "${name}.sig.json" <<< "$names"; then
       echo "::error::binary ${name} has no .sig.json" >&2
       missing=1
     fi
@@ -96,7 +96,7 @@ check_names() {
     case "$name" in
       *.sig.json)
         binary="${name%.sig.json}"
-        if ! printf '%s\n' "$names" | grep -qxF "$binary"; then
+        if ! grep -qxF "$binary" <<< "$names"; then
           echo "::error::orphan signature ${name}: binary ${binary} is not in the release" >&2
           missing=1
         fi
@@ -109,7 +109,7 @@ check_names() {
     missing=1
   fi
   for name in SHA256SUMS.txt releases.json; do
-    if ! printf '%s\n' "$names" | grep -qxF "$name"; then
+    if ! grep -qxF "$name" <<< "$names"; then
       echo "::error::release is missing ${name}" >&2
       missing=1
     fi
@@ -382,7 +382,7 @@ case "$cmd" in
   assert-unpublished)
     [ $# -eq 2 ] || die "usage: $0 assert-unpublished <tag>"
     rows="$(releases_for_tag "$2")"
-    if printf '%s\n' "$rows" | grep -q '|false$'; then
+    if grep -q '|false$' <<< "$rows"; then
       die "${2} is already published. Published releases are never rebuilt or re-signed; ship a new version instead."
     fi
     ;;

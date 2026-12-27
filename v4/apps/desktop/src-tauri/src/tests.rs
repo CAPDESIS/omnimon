@@ -1027,3 +1027,75 @@ fn metrics_event_classifies_idle_with_the_saved_threshold() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn migrate_legacy_key_aborts_before_keyring_when_wipe_fails() {
+    let mut wipe_attempts = 0;
+    let mut keyring_called = false;
+    let res = migrate_legacy_key_with(
+        "openai",
+        "sk-test-secret".to_string(),
+        || {
+            wipe_attempts += 1;
+            Err("disk full".to_string())
+        },
+        |_| {
+            keyring_called = true;
+            Ok(())
+        },
+    );
+    assert_eq!(wipe_attempts, 3);
+    assert!(
+        !keyring_called,
+        "keyring must not be written when wipe fails"
+    );
+    let err = res.expect_err("migration must fail when legacy wipe fails");
+    assert!(
+        err.starts_with("error_legacy_key_wipe_failed:openai:"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn migrate_legacy_key_retries_wipe_then_writes_keyring() {
+    let mut wipe_attempts = 0;
+    let mut saved_key = None;
+    let res = migrate_legacy_key_with(
+        "openai",
+        "sk-test-secret".to_string(),
+        || {
+            wipe_attempts += 1;
+            if wipe_attempts < 3 {
+                Err("transient busy".to_string())
+            } else {
+                Ok(())
+            }
+        },
+        |key| {
+            saved_key = Some(key.to_string());
+            Ok(())
+        },
+    );
+    assert_eq!(wipe_attempts, 3);
+    assert_eq!(saved_key.as_deref(), Some("sk-test-secret"));
+    assert_eq!(res.expect("migration succeeds"), "sk-test-secret");
+}
+
+#[test]
+fn migrate_legacy_key_returns_in_memory_key_when_keyring_unavailable_after_wipe() {
+    let mut wipe_attempts = 0;
+    let res = migrate_legacy_key_with(
+        "openai",
+        "sk-test-secret".to_string(),
+        || {
+            wipe_attempts += 1;
+            Ok(())
+        },
+        |_| Err("keyring locked".to_string()),
+    );
+    assert_eq!(wipe_attempts, 1);
+    assert_eq!(
+        res.expect("in-memory fallback preserved after wipe"),
+        "sk-test-secret"
+    );
+}

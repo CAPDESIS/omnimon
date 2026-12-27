@@ -31,12 +31,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Timeout for external commands (`lsof`, `netstat`, etc.) in seconds.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-pub(super) const COMMAND_TIMEOUT_SECS: u64 = 10;
+pub(crate) const COMMAND_TIMEOUT_SECS: u64 = 10;
 
 /// Wait for a child process with a timeout. Kills and reaps the process if it
 /// exceeds the deadline so hung subprocesses never leak.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-pub(super) fn wait_with_timeout(
+pub(crate) fn wait_with_timeout(
     mut child: std::process::Child,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
@@ -78,6 +78,12 @@ pub(super) fn wait_with_timeout(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err(format!("process error: {e}"));
             }
         }
