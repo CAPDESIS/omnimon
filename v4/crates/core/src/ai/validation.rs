@@ -163,12 +163,14 @@ pub(super) fn validate_chat_request(
 }
 
 pub(super) fn is_cache_entry_expired(entry: &CacheEntry) -> bool {
-    let ttl = current_ai_cache_ttl();
-    ttl.is_zero() || entry.inserted_at.elapsed() > ttl
+    // Per-entry TTL (#165 H9): the entry lives for the TTL captured at
+    // insertion. The global setting only decides the TTL for new entries.
+    entry.ttl.is_zero() || entry.inserted_at.elapsed() > entry.ttl
 }
 
 pub(super) fn insert_cache_entry(cache: &mut HashMap<u64, CacheEntry>, key: u64, value: String) {
-    if current_ai_cache_ttl().is_zero() {
+    let ttl = current_ai_cache_ttl();
+    if ttl.is_zero() {
         return;
     }
     cache.retain(|_, entry| !is_cache_entry_expired(entry));
@@ -188,6 +190,7 @@ pub(super) fn insert_cache_entry(cache: &mut HashMap<u64, CacheEntry>, key: u64,
         CacheEntry {
             value,
             inserted_at: Instant::now(),
+            ttl,
         },
     );
 }

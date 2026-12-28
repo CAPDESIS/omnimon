@@ -1025,6 +1025,7 @@ fn ai_cache_zero_ttl_skips_insert() {
         CacheEntry {
             value: "cached".to_string(),
             inserted_at: Instant::now(),
+            ttl: Duration::from_secs(300),
         },
     );
     assert_eq!(cache.len(), 1);
@@ -1043,6 +1044,7 @@ fn ai_cache_clear_empties_global() {
             CacheEntry {
                 value: "to-clear".to_string(),
                 inserted_at: Instant::now(),
+                ttl: Duration::from_secs(300),
             },
         );
     }
@@ -1072,6 +1074,7 @@ async fn chat_with_tools_returns_cached_response_and_tool_call() {
                 value: r#"{"tool":"close_tabs","args":{"pattern":"youtube"},"reason":"cleanup"}"#
                     .to_string(),
                 inserted_at: Instant::now(),
+                ttl: Duration::from_secs(300),
             },
         );
     }
@@ -1090,6 +1093,35 @@ async fn chat_with_tools_returns_cached_response_and_tool_call() {
     assert_eq!(tool_call.expect("tool call").tool, "close_tabs");
 
     get_ai_cache().write().unwrap().clear();
+}
+
+#[test]
+fn ai_cache_entry_expires_by_its_own_ttl_not_a_later_global_change() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Entry inserted with a 0-second TTL: 0 means "no caching" for the
+    // caller that asked for it, so nothing may be stored (#165 H9).
+    set_ai_cache_ttl_minutes(0);
+    let mut cache = HashMap::new();
+    insert_cache_entry(&mut cache, 7, "zero-ttl".to_string());
+    assert!(cache.is_empty(), "a zero TTL must not store the entry");
+
+    // Entry inserted with a generous TTL.
+    set_ai_cache_ttl_minutes(60);
+    let mut cache = HashMap::new();
+    insert_cache_entry(&mut cache, 8, "generous".to_string());
+    let entry = cache.get(&8).expect("entry stored");
+    assert!(!is_cache_entry_expired(entry));
+
+    // A later global change (e.g. a streaming call with cache_ttl_minutes=0
+    // is no longer needed; the same class of bug hits any smaller value)
+    // must not retroactively expire an entry stored under a larger TTL.
+    set_ai_cache_ttl_minutes(0);
+    let entry = cache.get(&8).expect("entry still stored");
+    assert!(
+        !is_cache_entry_expired(entry),
+        "a later global TTL change must not expire an entry stored with its own TTL"
+    );
+    set_ai_cache_ttl_minutes(5);
 }
 
 #[test]
@@ -3211,4 +3243,53 @@ fn validate_tool_call_covers_remaining_argument_rejections() {
         reason: String::new(),
     };
     assert!(validate_tool_call(ok_by_name).is_ok());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn chat_with_tools_streaming_retries_transient_server_error() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _or_url = EnvGuard::set(
+        "OMNIMON_OPENROUTER_API_URL",
+        &format!("{}/api/v1/chat/completions", server.url()),
+    );
+    clear_ai_cache();
+    set_ai_cache_ttl_minutes(5);
+
+    // FIFO sequencing: first request sees a transient 500, the shared
+    // retry layer must retry and hand the 200 SSE body to the stream
+    // reader (#165 H2). Without the retry this errors with status 500.
+    let _transient = server
+        .mock("POST", "/api/v1/chat/completions")
+        .with_status(500)
+        .with_body("internal error")
+        .expect(1)
+        .create_async()
+        .await;
+    let or_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Retried\"}}]}\n\n",
+        "data: [DONE]"
+    );
+    let _ok = server
+        .mock("POST", "/api/v1/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(or_sse)
+        .expect(1)
+        .create_async()
+        .await;
+
+    let (reply, _) = chat_with_tools_streaming(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "sk-or-retry",
+        &[("user".to_string(), "stream retry 165 h2".to_string())],
+        "sys",
+        5,
+        |_| {},
+    )
+    .await
+    .expect("transient 500 on streaming must be retried");
+    assert_eq!(reply, "Retried");
 }
