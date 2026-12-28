@@ -4,10 +4,37 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Instant;
 
 pub const AI_RULES_SCHEMA_VERSION: u32 = 1;
+
+/// CIDRs skipped as invalid while loading rules/GeoIP (#165 H11-core):
+/// previously every malformed entry vanished through `.ok()?` /
+/// `filter_map` with no trace, so a broken AI payload or GeoIP feed
+/// looked like "no rules match". Monotonic for the process; each skip
+/// is also logged with `tracing::warn!`.
+static SKIPPED_INVALID_CIDR: AtomicU64 = AtomicU64::new(0);
+
+/// Number of invalid CIDRs skipped so far (#165 H11-core).
+pub fn skipped_invalid_cidr() -> u64 {
+    SKIPPED_INVALID_CIDR.load(Ordering::SeqCst)
+}
+
+fn note_invalid_cidr(source: &str, cidr: &str) {
+    let total = SKIPPED_INVALID_CIDR.fetch_add(1, Ordering::SeqCst) + 1;
+    // Bound the value ONCE and reuse it for both the structured field
+    // and the message text: an unbounded `{:?}` on the message would
+    // dump an arbitrarily large (attacker/AI-controlled) payload into
+    // the logs even though the field was capped at 200 chars (#165 H11-core).
+    let bounded: String = cidr.chars().take(200).collect();
+    tracing::warn!(
+        invalid_cidr = %bounded,
+        total_skipped = total,
+        "[rules-engine] skipping invalid CIDR from {source}: {bounded:?}"
+    );
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -240,7 +267,18 @@ pub fn upsert_rules_from_ai_json(payload_json: &str) -> Result<usize, String> {
         .iter()
         .map(|rule| {
             if matches!(rule.kind, RuleKind::ProcessCidr) {
-                rule.destination_cidr.as_deref().and_then(ParsedCidr::parse)
+                match rule.destination_cidr.as_deref() {
+                    // #165 H11-core: count + warn instead of vanishing
+                    // through `.and_then(ParsedCidr::parse)`.
+                    Some(cidr) => match ParsedCidr::parse(cidr) {
+                        Some(parsed) => Some(parsed),
+                        None => {
+                            note_invalid_cidr("upsert_rules", cidr);
+                            None
+                        }
+                    },
+                    None => None,
+                }
             } else {
                 None
             }
@@ -257,9 +295,17 @@ pub fn replace_geoip_db_from_json(payload_json: &str) -> Result<usize, String> {
     let rows: Vec<GeoIpCidr> = serde_json::from_str(payload_json)
         .map_err(|e| format!("invalid GeoIP JSON payload: {e}"))?;
 
+    // #165 H11-core: count + warn the rows `filter_map` used to drop
+    // silently instead of letting an invalid GeoIP feed look empty.
     let parsed = rows
         .iter()
-        .filter_map(ParsedGeoCidr::parse)
+        .filter_map(|raw| match ParsedGeoCidr::parse(raw) {
+            Some(parsed) => Some(parsed),
+            None => {
+                note_invalid_cidr("replace_geoip_db", &raw.cidr);
+                None
+            }
+        })
         .collect::<Vec<_>>();
 
     let mut guard = write_or_recover(state());
@@ -564,7 +610,16 @@ fn default_geo_db() -> Vec<ParsedGeoCidr> {
         },
     ]
     .iter()
-    .filter_map(ParsedGeoCidr::parse)
+    .filter_map(|raw| match ParsedGeoCidr::parse(raw) {
+        Some(parsed) => Some(parsed),
+        None => {
+            // Built-in defaults must stay valid; counting here keeps
+            // any future typo visible instead of silently shrinking
+            // the GeoIP DB (#165 H11-core).
+            note_invalid_cidr("default_geo_db", &raw.cidr);
+            None
+        }
+    })
     .collect()
 }
 
@@ -880,6 +935,7 @@ mod tests {
     #[test]
     fn replace_geoip_db_ignores_invalid_cidrs_and_normalizes_country_codes() {
         let _rules_state_guard = RULES_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let skipped_before = skipped_invalid_cidr();
         let original_geo_db = state().read().unwrap().geo_db.clone();
         let geo_json = r#"[
             {"cidr":"100.0.0.0/8","country_code":"ru"},
@@ -888,6 +944,9 @@ mod tests {
         ]"#;
         let count = replace_geoip_db_from_json(geo_json).expect("replace geo db");
         assert_eq!(count, 1);
+        // #165 H11-core: the two malformed rows must be counted, not
+        // silently dropped by filter_map.
+        assert_eq!(skipped_invalid_cidr() - skipped_before, 2);
 
         let payload = r#"{"schema_version":1,"rules":[{"id":"geo-rule","name":"geo rule","enabled":true,"kind":"process_country","process_contains":null,"country_code":"RU","destination_ip":null,"destination_cidr":null,"destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null}]}"#;
         upsert_rules_from_ai_json(payload).expect("load geo rule");
@@ -908,6 +967,27 @@ mod tests {
 
         // Restore the GeoIP DB so later tests in this process are unaffected.
         state().write().unwrap().geo_db = original_geo_db;
+    }
+
+    #[test]
+    fn upsert_rules_counts_invalid_cidr_once_without_counting_valid_or_absent() {
+        // #165 H11-core: a process_cidr rule with a malformed
+        // destination_cidr must bump skipped_invalid_cidr exactly
+        // once; valid CIDRs and rules without a CIDR must not count.
+        let _rules_state_guard = RULES_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let skipped_before = skipped_invalid_cidr();
+        let payload = r#"{"schema_version":1,"rules":[
+            {"id":"bad-cidr","name":"bad","enabled":true,"kind":"process_cidr","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":"999.0.0.0/8","destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null},
+            {"id":"good-cidr","name":"good","enabled":true,"kind":"process_cidr","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":"10.0.0.0/8","destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null},
+            {"id":"no-cidr","name":"absent","enabled":true,"kind":"process_cidr","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":null,"destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null}
+        ]}"#;
+        let count = upsert_rules_from_ai_json(payload).expect("load rules");
+        assert_eq!(count, 3);
+        assert_eq!(
+            skipped_invalid_cidr() - skipped_before,
+            1,
+            "only the malformed CIDR may be counted"
+        );
     }
 
     /// Test double whose first `process_name()` call parks the evaluator
