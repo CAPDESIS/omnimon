@@ -938,6 +938,132 @@ fn dns_cache_retains_fresh_entries() {
 }
 
 #[test]
+fn dns_cache_evict_expired_respects_throttle_within_interval() {
+    // #165 H6: a second evict_expired right after the first must be a
+    // no-op (the entry survives), so enqueue's per-tick call does not
+    // take the write lock every tick. Explicit expired stamps keep
+    // this independent of wall-clock uptime games.
+    let Some(old_ts) = expired_instant(3) else {
+        return;
+    };
+    let Some(aged_anchor) = Instant::now().checked_sub(EVICT_MIN_INTERVAL) else {
+        return; // uptime shorter than the throttle interval (Windows CI)
+    };
+    let mut cache = DnsCache::new();
+    // Start the throttle clock well in the past so the first stamp is
+    // a real non-zero monotonic millis value (an anchor created "now"
+    // would stamp ~0, indistinguishable from "never evicted").
+    cache.anchor = aged_anchor;
+    let first = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 61));
+    let second = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 62));
+    for ip in [first, second] {
+        cache.entries.write().expect("entries lock").insert(
+            ip,
+            DnsCacheEntry {
+                hostname: Some("stale.example".to_string()),
+                resolved_at: old_ts,
+            },
+        );
+    }
+
+    cache.evict_expired(); // first call always runs
+    assert!(
+        !cache.entries.read().expect("entries lock").contains_key(&first),
+        "first evict must run"
+    );
+
+    // Re-insert an expired entry and call again immediately.
+    cache.entries.write().expect("entries lock").insert(
+        second,
+        DnsCacheEntry {
+            hostname: Some("stale2.example".to_string()),
+            resolved_at: old_ts,
+        },
+    );
+    cache.evict_expired();
+    assert!(
+        cache.entries.read().expect("entries lock").contains_key(&second),
+        "throttled call within the interval must skip the retain"
+    );
+}
+
+#[test]
+fn dns_cache_evict_expired_over_cap_bypasses_throttle() {
+    // #165 H6 escape hatch: past DNS_MAX_ENTRIES the throttle yields
+    // even when the last evict is fresh — growth stays bounded.
+    let Some(old_ts) = expired_instant(3) else {
+        return;
+    };
+    let Some(aged_anchor) = Instant::now().checked_sub(EVICT_MIN_INTERVAL) else {
+        return; // uptime shorter than the throttle interval (Windows CI)
+    };
+    let mut cache = DnsCache::new();
+    // Well-aged anchor so the priming evict stamps a non-zero millis
+    // value and the over-cap call below genuinely faces a fresh stamp.
+    cache.anchor = aged_anchor;
+    // Prime the throttle with a first (empty-cache) evict.
+    cache.evict_expired();
+    // Fill past the cap with expired entries directly (insert would
+    // trim on its own; direct writes model a cache that raced past).
+    {
+        let mut entries = cache.entries.write().expect("entries lock");
+        for i in 0..(DNS_MAX_ENTRIES as u32 + 5) {
+            entries.insert(
+                IpAddr::V4(Ipv4Addr::from(11u32 << 24 | i)),
+                DnsCacheEntry {
+                    hostname: Some("stale.example".to_string()),
+                    resolved_at: old_ts,
+                },
+            );
+        }
+    }
+    cache.evict_expired();
+    let entries = cache.entries.read().expect("entries lock");
+    assert!(
+        entries.len() <= DNS_MAX_ENTRIES,
+        "over-cap evict must trim, got {}",
+        entries.len()
+    );
+}
+
+#[test]
+fn try_acquire_dns_slot_never_overshoots_cap_under_contention() {
+    // #165 H6 regression guard (multithread companion to
+    // try_acquire_dns_slot_refuses_at_cap_without_overshoot): 16
+    // threads racing the CAS loop must win exactly DNS_MAX_CONCURRENT
+    // slots and active must never exceed the cap.
+    let _guard = dns_test_guard();
+    DNS_ACTIVE_LOOKUPS.store(0, Ordering::SeqCst);
+    let wins = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let wins = std::sync::Arc::clone(&wins);
+        handles.push(std::thread::spawn(move || loop {
+            if try_acquire_dns_slot() {
+                wins.fetch_add(1, Ordering::SeqCst);
+            } else {
+                break;
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker thread panicked");
+    }
+    assert_eq!(
+        wins.load(Ordering::SeqCst),
+        DNS_MAX_CONCURRENT,
+        "exactly cap-many slots may be won"
+    );
+    assert_eq!(
+        DNS_ACTIVE_LOOKUPS.load(Ordering::SeqCst),
+        DNS_MAX_CONCURRENT,
+        "active must equal the cap, never overshoot"
+    );
+    DNS_ACTIVE_LOOKUPS.store(0, Ordering::SeqCst);
+    clear_dns_cache();
+}
+
+#[test]
 fn dns_cache_insert_is_bounded_by_max_entries() {
     // #140: 10k distinct inserts must not grow the cache past the cap.
     let cache = DnsCache::new();

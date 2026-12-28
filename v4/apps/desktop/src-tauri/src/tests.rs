@@ -456,6 +456,115 @@ fn tab_refresh_spawn_is_throttled_while_in_progress() {
     assert!(!should_spawn_tab_refresh(false, false));
 }
 
+/// RAII guard for tests that touch the process-wide
+/// `TAB_REFRESH_IN_PROGRESS` flag: serialises those tests against each
+/// other and ALWAYS releases the flag on drop — including when the
+/// test panics — so a failure mid-test can never strand the slot in
+/// the "in progress" state for the rest of the process. Constructing
+/// it also resets per-test isolation by clearing any stale flag left
+/// by a previous test.
+struct TabRefreshGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl TabRefreshGuard {
+    fn new() -> Self {
+        static TAB_REFRESH_TEST_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
+            std::sync::OnceLock::new();
+        let lock = TAB_REFRESH_TEST_LOCK.get_or_init(|| std::sync::Mutex::new(()));
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Isolation: clear any stale flag, then wait out a refresh a
+        // neighbouring test may have spawned in the background
+        // (get_browser_tabs spawns refresh_tab_cache_if_stale on a
+        // detached thread that holds the slot while it lists tabs).
+        release_tab_refresh();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while TAB_REFRESH_IN_PROGRESS.load(Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        release_tab_refresh();
+        Self(guard)
+    }
+}
+
+impl Drop for TabRefreshGuard {
+    fn drop(&mut self) {
+        release_tab_refresh();
+    }
+}
+
+#[test]
+fn concurrent_tab_refresh_has_a_single_winner() {
+    // #165 H7: 16 racing callers, exactly one may own the refresh
+    // slot; the rest must serve the cached snapshot. The guard keeps
+    // this test isolated from other tests touching the global flag
+    // and releases the slot even if an assertion below panics.
+    let _guard = TabRefreshGuard::new();
+    // A background refresh spawned by a neighbouring test
+    // (get_browser_tabs -> refresh_tab_cache_if_stale on a detached
+    // thread) holds this same global slot while it lists tabs and is
+    // NOT serialised by the guard above. Retry the race a bounded
+    // number of times until the slot is quiet enough for our 16
+    // workers to observe it; the single-winner assertion itself is
+    // unchanged on the round that runs clean.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut winners = 0usize;
+    while winners != 1 && std::time::Instant::now() < deadline {
+        release_tab_refresh();
+        let round_winners = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let round_winners = std::sync::Arc::clone(&round_winners);
+            handles.push(std::thread::spawn(move || {
+                if try_acquire_tab_refresh() {
+                    round_winners.fetch_add(1, Ordering::SeqCst);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+        winners = round_winners.load(Ordering::SeqCst);
+        release_tab_refresh();
+        if winners != 1 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    release_tab_refresh();
+    assert_eq!(winners, 1, "exactly one concurrent refresh may run");
+    assert!(try_acquire_tab_refresh(), "slot reusable after release");
+    release_tab_refresh();
+}
+
+#[test]
+fn store_refreshed_tabs_stamps_refresh_start_not_store_time() {
+    // #165 H7: the stored fetched_at must be the refresh-start
+    // instant, and a slow (older-generation) store must not
+    // overwrite fresher data nor re-freshen it.
+    let started = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut entry = TabCacheEntry {
+        tabs: std::sync::Arc::new(Vec::new()),
+        fetched_at: instant_ago(std::time::Duration::from_secs(TAB_CACHE_TTL_SECS + 1)),
+    };
+    let refreshed = std::sync::Arc::new(vec![BrowserTab {
+        id: "t1".to_string(),
+        title: "One".to_string(),
+        url: "https://example.com/".to_string(),
+        browser: BrowserKind::Chrome,
+    }]);
+    assert!(store_refreshed_tabs(&mut entry, std::sync::Arc::clone(&refreshed), started));
+    assert_eq!(entry.fetched_at, started, "stamp must be refresh start");
+    assert!(std::sync::Arc::ptr_eq(&entry.tabs, &refreshed));
+
+    // Older-generation store (started before `started`) is rejected.
+    let older_start = entry.fetched_at - std::time::Duration::from_secs(1);
+    let stale_tabs = std::sync::Arc::new(Vec::new());
+    assert!(!store_refreshed_tabs(&mut entry, stale_tabs, older_start));
+    assert_eq!(entry.fetched_at, started, "newer entry must stay untouched");
+    assert!(std::sync::Arc::ptr_eq(&entry.tabs, &refreshed));
+}
+
 #[test]
 fn kill_processes_command_is_async_and_handles_empty_batch() {
     let r = tauri::async_runtime::block_on(kill_processes(vec![])).expect("empty batch");

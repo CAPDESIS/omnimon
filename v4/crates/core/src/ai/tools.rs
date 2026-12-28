@@ -134,7 +134,21 @@ pub(super) fn parse_tool_call(text: &str) -> Option<RawToolCall> {
         }
     }
     let json_str = &text[start..end];
-    let call: RawToolCall = serde_json::from_str(json_str).ok()?;
+    // #165 H11-core: a malformed first JSON object used to vanish
+    // through `.ok()?` with no trace; log a bounded debug snippet
+    // (200 chars) so a broken model reply is diagnosable, while the
+    // `None` contract (no tool call) stays unchanged.
+    let call: RawToolCall = match serde_json::from_str(json_str) {
+        Ok(call) => call,
+        Err(e) => {
+            tracing::debug!(
+                "parse_tool_call: first JSON object failed to parse as a tool call \
+                 ({e}); snippet={:?}",
+                json_str.chars().take(200).collect::<String>()
+            );
+            return None;
+        }
+    };
     validate_tool_call(call).ok()
 }
 

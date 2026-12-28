@@ -5,7 +5,7 @@ use super::wait_with_timeout;
 use super::NetworkConnection;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -36,13 +36,35 @@ pub(super) struct DnsCache {
     /// repeat misses for the same IP reuse the pending lookup instead of
     /// spawning duplicate threads that burn concurrency slots.
     in_flight: RwLock<HashSet<IpAddr>>,
+    /// Monotonic throttle anchor for [`Self::evict_expired`] (#165 H6):
+    /// millis elapsed on `anchor` since construction (0 = "never
+    /// evicted", so the first call always runs). `Instant` is used
+    /// instead of `SystemTime`: a wall-clock step backwards must not
+    /// saturate the elapsed check and freeze eviction throttled
+    /// forever, and an unrepresentable timestamp must not stick at a
+    /// `u64::MAX` sentinel. The `AtomicU64` + strong-CAS loop means a
+    /// racing caller that loses simply skips this round; strong
+    /// `compare_exchange` avoids weak's spurious failure on ARM.
+    last_evict_ms: AtomicU64,
+    /// `Instant` anchor for `last_evict_ms`: captured once at
+    /// construction; every stamp is `anchor.elapsed()` in millis, so
+    /// the throttle is immune to wall-clock changes. `pub(super)` so
+    /// tests can age it deterministically.
+    pub(super) anchor: Instant,
 }
+
+/// Minimum interval between unconditional evictions (#165 H6). Past
+/// [`DNS_MAX_ENTRIES`] inserts still evict immediately (see `insert`).
+/// `pub(super)` so tests can age the throttle anchor by this interval.
+pub(super) const EVICT_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 impl DnsCache {
     pub(super) fn new() -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
             in_flight: RwLock::new(HashSet::new()),
+            last_evict_ms: AtomicU64::new(0),
+            anchor: Instant::now(),
         }
     }
 
@@ -111,25 +133,87 @@ impl DnsCache {
             if entries.len() > DNS_MAX_ENTRIES {
                 // Bound the cache (#140): drop expired entries first, then
                 // evict oldest-by-resolution until back under the cap.
-                entries.retain(|_, entry| entry.resolved_at.elapsed() < DNS_CACHE_TTL * 2);
-                while entries.len() >= DNS_MAX_ENTRIES {
-                    let Some(oldest) = entries
-                        .iter()
-                        .min_by_key(|(_, entry)| entry.resolved_at)
-                        .map(|(key, _)| *key)
-                    else {
-                        break;
-                    };
-                    entries.remove(&oldest);
-                }
+                self.trim_to_cap_locked(&mut entries);
             }
         }
     }
 
     /// Evict expired entries to prevent unbounded growth.
+    ///
+    /// Throttled (#165 H6): `enqueue_dns_resolution` calls this on every
+    /// watcher tick, so the O(n) retain under the write lock runs at
+    /// most once per [`EVICT_MIN_INTERVAL`] — unless the cache is past
+    /// [`DNS_MAX_ENTRIES`], in which case growth must be bounded right
+    /// away (the same escape hatch `insert` already had). The first
+    /// call on a fresh cache always runs (stamp 0).
     pub(super) fn evict_expired(&self) {
+        // Monotonic millis since construction: `Instant` never goes
+        // backwards, so a wall-clock step cannot saturate the elapsed
+        // check and freeze throttling, and there is no `u64::MAX`
+        // sentinel to stick on overflow (millis since boot, not epoch).
+        let now_ms = u64::try_from(self.anchor.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let min_interval_ms = u64::try_from(EVICT_MIN_INTERVAL.as_millis()).unwrap_or(u64::MAX);
+        // Strong CAS in a loop (no compare_exchange_weak: on ARM it may
+        // fail spuriously even without a concurrent writer, which would
+        // silently skip a legitimate evict round). Exactly one racing
+        // caller wins the stamp and runs the retain; the others skip
+        // this round entirely — unless over cap, where bounding growth
+        // wins over the throttle (see below).
+        let mut last = self.last_evict_ms.load(Ordering::SeqCst);
+        let won_stamp = loop {
+            if last != 0 && now_ms.saturating_sub(last) < min_interval_ms {
+                break false; // throttled: someone evicted recently
+            }
+            match self.last_evict_ms.compare_exchange(
+                last,
+                now_ms,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break true,
+                Err(actual) => last = actual,
+            }
+        };
+        if !won_stamp {
+            // Fresh enough — unless the cache exceeded its cap, in
+            // which case bounding growth wins over the throttle.
+            let over_cap = self
+                .entries
+                .read()
+                .map(|entries| entries.len() > DNS_MAX_ENTRIES)
+                .unwrap_or(false);
+            if !over_cap {
+                return;
+            }
+        }
         if let Ok(mut entries) = self.entries.write() {
-            entries.retain(|_, entry| entry.resolved_at.elapsed() < DNS_CACHE_TTL * 2);
+            if entries.len() > DNS_MAX_ENTRIES {
+                // `trim_to_cap_locked` already retains expired
+                // entries before evicting oldest ones, so a separate
+                // retain here would be a duplicate O(n) pass; over-cap
+                // rounds go straight to the trim (#165 H6).
+                self.trim_to_cap_locked(&mut entries);
+            } else {
+                entries.retain(|_, entry| entry.resolved_at.elapsed() < DNS_CACHE_TTL * 2);
+            }
+        }
+    }
+
+    /// Trim `entries` (write lock already held) back under
+    /// [`DNS_MAX_ENTRIES`]: drop expired entries first, then the
+    /// oldest-by-resolution ones (#140). Shared by `insert` and the
+    /// over-cap escape hatch in [`Self::evict_expired`].
+    fn trim_to_cap_locked(&self, entries: &mut HashMap<IpAddr, DnsCacheEntry>) {
+        entries.retain(|_, entry| entry.resolved_at.elapsed() < DNS_CACHE_TTL * 2);
+        while entries.len() >= DNS_MAX_ENTRIES {
+            let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.resolved_at)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            entries.remove(&oldest);
         }
     }
 }
