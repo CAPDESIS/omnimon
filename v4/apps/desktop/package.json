@@ -34,7 +34,7 @@
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/svelte": "^5.4.2",
     "@types/node": "^26.6.11",
-    "@typescript-eslint/types": "^8.72.2",
+    "@typescript-eslint/types": "^8.77.0",
     "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
     "jsdom": "^31.3.0",
