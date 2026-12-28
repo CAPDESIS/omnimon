@@ -345,12 +345,21 @@ describe("captureBackendUnavailableHint (#201)", () => {
     expect(captureBackendUnavailableHint(" eBPF ", false)).toBe(true);
   });
 
+  it("shows unavailable for the honest Unsupported fallback on Linux (#201)", () => {
+    // core make_collector reports Unsupported when the eBPF collector
+    // cannot be constructed; NetworkMap picks the Windows chip only on
+    // Windows, so other platforms show this unavailable hint.
+    expect(captureBackendUnavailableHint("Unsupported", false)).toBe(true);
+    expect(captureBackendUnavailableHint(" unsupported ", false)).toBe(true);
+  });
+
   it("hides it when DPI is active", () => {
     expect(captureBackendUnavailableHint("eBPF", true)).toBe(false);
+    expect(captureBackendUnavailableHint("Unsupported", true)).toBe(false);
   });
 
   it("never shows it for other backends", () => {
-    for (const backend of ["Packet Filter (libpcap)", "WinDivert", "Unsupported", "unknown", "unavailable", "", null, undefined]) {
+    for (const backend of ["Packet Filter (libpcap)", "WinDivert", "unknown", "unavailable", "", null, undefined]) {
       expect(captureBackendUnavailableHint(backend, false)).toBe(false);
     }
   });

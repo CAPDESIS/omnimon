@@ -15,6 +15,7 @@
   import { t } from "../lib/i18n";
   import { withAlpha } from "../lib/colorAlpha";
   import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, captureUnsupportedHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
+  import { detectPlatform } from "../lib/theme";
   import {
     NETWORK_SIDE_PANEL_DEFAULT_WIDTH,
     NETWORK_CANVAS_LEFT_MARGIN,
@@ -936,11 +937,10 @@
                 {#if captureNeedsPrivilegeHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
                   <div class="capture-chip warning" role="status">{t("network.captureNeedsBpf")}</div>
                 {/if}
-                {#if captureBackendUnavailableHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.dpiActive)}
-                  <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
-                {/if}
-                {#if captureUnsupportedHint($networkTelemetryStatus.nativeBackend)}
+                {#if captureUnsupportedHint($networkTelemetryStatus.nativeBackend) && detectPlatform() === "windows"}
                   <div class="capture-chip warning" role="status">{t("network.captureUnsupported")}</div>
+                {:else if captureBackendUnavailableHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.dpiActive)}
+                  <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
                 {/if}
               </div>
 
