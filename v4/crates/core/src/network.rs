@@ -409,8 +409,12 @@ fn make_collector() -> CollectorChoice {
             privileged_path_available: c.is_active(),
             collector: Box::new(c),
         },
+        // A failed construction means no BPF object was loaded (none is
+        // bundled yet, or CAP_BPF/CAP_PERFMON are missing): report the
+        // unavailable capture honestly instead of labeling the fallback
+        // collector as eBPF (#201). The UI hint derives from this backend.
         Err(_) => CollectorChoice {
-            backend: NetworkCaptureBackend::Ebpf,
+            backend: NetworkCaptureBackend::Unsupported,
             privileged_path_available: false,
             collector: Box::new(NoopCollector),
         },
@@ -1568,6 +1572,31 @@ mod tests {
             NetworkCaptureBackend::PacketFilter.as_str(),
             "Packet Filter (libpcap)"
         );
+    }
+
+    /// #201: when the Linux eBPF collector cannot be constructed (no BPF
+    /// object is bundled, or capabilities are missing), the choice must not
+    /// claim the eBPF backend: the sample reports `Unsupported` behind the
+    /// fallback collector instead of an "eBPF" label over empty DPI data.
+    #[cfg(all(target_os = "linux", feature = "network-capture"))]
+    #[test]
+    fn failed_ebpf_construction_reports_unsupported_backend() {
+        // SAFETY of the env mutation: this test runs under `--test-threads=1`
+        // in CI (see omnimon-ci.yml), and no other test reads
+        // OMNIMON_EBPF_OBJECT; the default path is restored afterwards.
+        let previous = std::env::var("OMNIMON_EBPF_OBJECT").ok();
+        std::env::set_var(
+            "OMNIMON_EBPF_OBJECT",
+            "/definitely-not-an-allowed-dir/missing.bpf.o",
+        );
+        let choice = make_collector();
+        match previous {
+            Some(value) => std::env::set_var("OMNIMON_EBPF_OBJECT", value),
+            None => std::env::remove_var("OMNIMON_EBPF_OBJECT"),
+        }
+        assert_eq!(choice.backend, NetworkCaptureBackend::Unsupported);
+        assert!(!choice.privileged_path_available);
+        assert!(!choice.collector.is_active());
     }
 
     #[test]

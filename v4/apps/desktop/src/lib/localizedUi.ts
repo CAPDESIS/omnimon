@@ -68,17 +68,21 @@ export function captureNeedsPrivilegeHint(
 }
 
 /**
- * True when the backend reports eBPF but deep packet inspection is not
- * active (#201): the Linux collector could not load its BPF object (none
- * is bundled yet, or capabilities are missing) and fell back, so the UI must say capture is
- * unavailable instead of presenting the eBPF label as live.
+ * True when deep packet inspection is not active (#201): on Linux the
+ * eBPF collector reports `Unsupported` (no BPF object is bundled and
+ * loading one needs CAP_BPF/CAP_PERFMON), and an `eBPF` label without DPI
+ * still means the load fell back. Either way the UI must say capture is
+ * unavailable instead of presenting fallback data as live capture. The
+ * Windows-specific hint needs the platform, so `NetworkMap` excludes
+ * Windows when choosing between the two chips.
  */
 export function captureBackendUnavailableHint(
   backend: string | null | undefined,
   dpiActive: boolean,
 ): boolean {
   if (dpiActive) return false;
-  return (backend ?? "").trim().toLowerCase() === "ebpf";
+  const normalized = (backend ?? "").trim().toLowerCase();
+  return normalized === "ebpf" || normalized === "unsupported";
 }
 
 /**
