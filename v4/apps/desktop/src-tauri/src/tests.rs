@@ -93,6 +93,26 @@ fn only_one_notification_waits_for_a_click() {
 }
 
 #[test]
+fn macos_notification_click_opens_target_on_default_action() {
+    // #190 (macOS): the plugin's macOS backend reports a body click as
+    // `Default` ("tap"); only that outcome opens the target. A named
+    // action, a reply, or a close must not navigate. This mirrors the
+    // decision Windows already makes in `show_waiting_for_click`.
+    assert!(notification_response_opens_target(
+        &notify_rust::NotificationResponse::Default
+    ));
+    assert!(!notification_response_opens_target(
+        &notify_rust::NotificationResponse::Action("snooze".into())
+    ));
+    assert!(!notification_response_opens_target(
+        &notify_rust::NotificationResponse::Reply("later".into())
+    ));
+    assert!(!notification_response_opens_target(
+        &notify_rust::NotificationResponse::Closed(notify_rust::CloseReason::Dismissed)
+    ));
+}
+
+#[test]
 fn click_slot_is_given_back_on_drop_and_on_panic() {
     let waiters = AtomicUsize::new(0);
     let slot = ClickSlot::acquire(&waiters).expect("free");
