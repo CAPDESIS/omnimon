@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -346,7 +347,7 @@ class E2eGuardTests(unittest.TestCase):
                 edit(doc["jobs"])
                 workflow.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
             return subprocess.run(
-                ["python3", str(root / "scripts" / "check-e2e-ci.py")],
+                [sys.executable, str(root / "scripts" / "check-e2e-ci.py")],
                 capture_output=True,
                 text=True,
                 timeout=30,
