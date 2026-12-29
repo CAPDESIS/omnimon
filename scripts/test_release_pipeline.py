@@ -1292,6 +1292,31 @@ class ManifestGenerationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("orphan signature", result.stderr)
 
+    def test_manifest_declares_cache_policy_h8(self) -> None:
+        # #160 H8: the serving policy for the signed manifest must be
+        # published without breaking published clients. releases.json is
+        # deserialized by released builds with deny_unknown_fields
+        # (crates/core/src/crypto.rs ReleaseManifest), so the policy rides
+        # in a SEPARATE sidecar (releases.cache.json), never inside the
+        # signed manifest. The sidecar must declare: short updater
+        # max-age + stale-while-revalidate (a stale manifest delays every
+        # update), ETag from the manifest content sha256 (unchanged polls
+        # answer 304), and immutable versioned manifest/artifacts.
+        self.write_artifact_with_sig("OmniMon-6.8.0-macOS-Universal.dmg")
+        result = self.run_generator()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.tmp / "releases.json").read_text())
+        self.assertNotIn(
+            "cache_policy", manifest,
+            "signed manifest must stay compatible with published clients",
+        )
+        policy = json.loads((self.tmp / "releases.cache.json").read_text())
+        self.assertEqual(policy["updater_max_age_seconds"], 60)
+        self.assertEqual(policy["updater_stale_while_revalidate_seconds"], 300)
+        self.assertEqual(policy["updater_etag"], "sha256-of-manifest-content")
+        self.assertEqual(policy["manifest_cache"], "immutable-per-version")
+        self.assertEqual(policy["artifact_cache"], "immutable")
+
 
 class ExampleManifestTests(unittest.TestCase):
     """The only committed manifest is an example, and it says so by its name.
