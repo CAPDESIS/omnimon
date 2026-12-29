@@ -65,9 +65,12 @@ list_assets() {
 }
 
 # Meta files that accompany the binaries. Everything else is a binary.
+# releases.cache.json (#160 H8) is an unsigned informational sidecar; it is
+# meta for asset-completeness purposes but NOT required (older releases
+# without it must still publish).
 is_meta() {
   case "$1" in
-    SHA256SUMS*|*.sig.json|releases.json) return 0 ;;
+    SHA256SUMS*|*.sig.json|releases.json|releases.cache.json) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -155,7 +158,12 @@ def unique_object(pairs):
     return obj
 
 def is_meta(name: str) -> bool:
-    return name.startswith("SHA256SUMS") or name.endswith(".sig.json") or name == "releases.json"
+    return (
+        name.startswith("SHA256SUMS")
+        or name.endswith(".sig.json")
+        or name == "releases.json"
+        or name == "releases.cache.json"
+    )
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
