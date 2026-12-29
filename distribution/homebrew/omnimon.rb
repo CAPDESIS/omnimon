@@ -10,6 +10,11 @@ cask "omnimon" do
   desc "Cross-platform system monitor, process manager, and AI assistant"
   homepage "https://github.com/CAPDESIS/omnimon"
 
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
   depends_on macos: :ventura
 
   app "OmniMon.app"
