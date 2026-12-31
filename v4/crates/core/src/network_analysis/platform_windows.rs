@@ -298,15 +298,17 @@ fn tcp_state(value: u32) -> ConnectionState {
 /// Build PID→name map using sysinfo (cross-platform, no subprocess).
 #[cfg(target_os = "windows")]
 fn build_pid_name_map_windows_sysinfo() -> HashMap<u32, String> {
-    use sysinfo::{ProcessRefreshKind, System};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessRefreshKind::new());
+    let Ok(mut system) = System::new() else {
+        return HashMap::new();
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
 
     system
         .processes()
         .iter()
-        .map(|(pid, process)| (pid.as_u32(), process.name().to_string()))
+        .map(|(pid, process)| (pid.as_u32(), process.name().to_string_lossy().into_owned()))
         .collect()
 }
 

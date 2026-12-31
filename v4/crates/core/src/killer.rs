@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use sysinfo::{Pid, ProcessRefreshKind, Signal, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
 
 const DEFAULT_PROTECTED_PROCESSES: &[&str] = &[
     "launchd",
@@ -414,8 +414,12 @@ pub fn kill_process_current(pid: i32, extra_blocklist: &[String]) -> Result<Kill
         return Err(KillError::InvalidPid(pid));
     }
     let pid_u32 = pid as u32;
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessRefreshKind::everything());
+    let mut system = System::new().expect("sysinfo System::new failed");
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::everything(),
+    );
     let Some(process) = system.process(Pid::from_u32(pid_u32)) else {
         return Err(KillError::ProcessNotFound(pid_u32));
     };
@@ -426,7 +430,7 @@ pub fn kill_process_current(pid: i32, extra_blocklist: &[String]) -> Result<Kill
     let expected = KillIdentity {
         pid: pid_u32,
         start_time: Some(start_time),
-        name: Some(process.name().to_string()),
+        name: Some(process.name().to_string_lossy().into_owned()),
         exe_path: process.exe().map(|p| p.to_path_buf()),
     };
     kill_process_identified(expected, extra_blocklist)
@@ -445,13 +449,17 @@ pub fn kill_process_identified(
     }
 
     let pid_u32 = expected.pid;
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessRefreshKind::everything());
+    let mut system = System::new().expect("sysinfo System::new failed");
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::everything(),
+    );
 
     let process_pid = Pid::from_u32(pid_u32);
     let live = system.process(process_pid).map(|process| ProcessSnapshot {
         pid: pid_u32,
-        name: process.name().to_string(),
+        name: process.name().to_string_lossy().into_owned(),
         exe_path: process.exe().map(|p| p.to_path_buf()),
         start_time: process.start_time(),
     });
@@ -518,7 +526,7 @@ pub fn kill_process_identified(
 }
 
 fn process_is_alive(system: &mut System, pid: u32) -> bool {
-    system.refresh_processes_specifics(ProcessRefreshKind::new());
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     system.process(Pid::from_u32(pid)).is_some()
 }
 
@@ -529,7 +537,11 @@ fn identity_matches(
     expected_exe: Option<&Path>,
     expected_start_time: Option<u64>,
 ) -> bool {
-    system.refresh_processes_specifics(ProcessRefreshKind::everything());
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::everything(),
+    );
     let Some(current) = system.process(Pid::from_u32(pid)) else {
         return false;
     };
@@ -542,7 +554,7 @@ fn identity_matches(
         },
         &ProcessSnapshot {
             pid,
-            name: current.name().to_string(),
+            name: current.name().to_string_lossy().into_owned(),
             exe_path: current.exe().map(|p| p.to_path_buf()),
             start_time: current.start_time(),
         },
@@ -597,8 +609,12 @@ mod tests {
             kill_process_current(1, &[]),
             Err(KillError::InvalidPid(1))
         ));
-        let mut system = System::new();
-        system.refresh_processes_specifics(ProcessRefreshKind::new());
+        let mut system = System::new().expect("sysinfo System::new failed");
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
         let mut candidate: u32 = 500_000;
         while system.process(Pid::from_u32(candidate)).is_some() {
             candidate = candidate.saturating_add(1);
@@ -611,8 +627,12 @@ mod tests {
 
     #[test]
     fn non_existent_pid_returns_process_not_found() {
-        let mut system = System::new();
-        system.refresh_processes_specifics(ProcessRefreshKind::new());
+        let mut system = System::new().expect("sysinfo System::new failed");
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
 
         let mut candidate: u32 = 500_000;
         while system.process(Pid::from_u32(candidate)).is_some() {
@@ -924,8 +944,12 @@ mod tests {
 
     #[test]
     fn identity_matches_returns_false_for_missing_process() {
-        let mut system = System::new();
-        system.refresh_processes_specifics(ProcessRefreshKind::everything());
+        let mut system = System::new().expect("sysinfo System::new failed");
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::everything(),
+        );
 
         let mut candidate: u32 = 600_000;
         while system.process(Pid::from_u32(candidate)).is_some() {
@@ -944,13 +968,17 @@ mod tests {
     #[test]
     fn identity_matches_checks_name_and_executable() {
         let current_pid = std::process::id();
-        let mut system = System::new();
-        system.refresh_processes_specifics(ProcessRefreshKind::everything());
+        let mut system = System::new().expect("sysinfo System::new failed");
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::everything(),
+        );
         let process = system
             .process(Pid::from_u32(current_pid))
             .expect("current process should exist");
 
-        let current_name = process.name().to_string();
+        let current_name = process.name().to_string_lossy().into_owned();
         let current_exe = process.exe().map(|p| p.to_path_buf());
 
         assert!(!identity_matches(

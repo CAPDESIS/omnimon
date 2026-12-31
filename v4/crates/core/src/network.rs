@@ -262,7 +262,8 @@ fn pcap_stat_total_drops(ps_drop: u32, ps_ifdrop: u32) -> u64 {
 
 impl NetworkTelemetryEngine {
     pub fn new() -> Self {
-        let networks = Networks::new_with_refreshed_list();
+        let networks = Networks::new_with_refreshed_list()
+            .expect("sysinfo Networks::new_with_refreshed_list failed");
 
         let choice = make_collector();
         let dpi_active = choice
@@ -319,12 +320,12 @@ impl NetworkTelemetryEngine {
             self.pending_capture.merge_from(window);
         }
 
-        // refresh_list (not refresh) so interfaces added after startup
-        // (VPN tunnels, USB ethernet, tethering) are discovered and removed
-        // ones dropped (#314). Per-interface deltas avoid the false spikes
-        // and zeroing that subtracting lifetime totals produced whenever
-        // the interface set changed.
-        self.networks.refresh_list();
+        // refresh(true) so interfaces added after startup (VPN tunnels, USB
+        // ethernet, tethering) are discovered and removed ones dropped (#314).
+        // Per-interface deltas avoid the false spikes and zeroing that
+        // subtracting lifetime totals produced whenever the interface set
+        // changed.
+        self.networks.refresh(true);
         let (rx_delta, tx_delta) = sum_interface_deltas(
             self.networks
                 .values()

@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use sysinfo::{ProcessRefreshKind, System};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 static CACHED_STATE: OnceLock<Arc<RwLock<SystemState>>> = OnceLock::new();
 static NETWORK_HISTORY: OnceLock<Arc<RwLock<crate::network_analysis::SnapshotHistory>>> =
@@ -192,13 +192,15 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
     if native.is_none() {
         system.refresh_memory();
     }
-    system.refresh_cpu();
+    system.refresh_cpu_usage();
     // #307: minimal refresh kind: the tick only reads name, exe, memory,
     // virtual_memory, cpu_usage, disk_usage and start_time. Pulling
     // environ/cmd/cwd/root/user/group for every process every 3 s
     // (ProcessRefreshKind::everything()) was pure overhead.
     system.refresh_processes_specifics(
-        ProcessRefreshKind::new()
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
             .with_memory()
             .with_cpu()
             .with_disk_usage()
@@ -222,7 +224,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
     let used_memory_bytes = native.map(|m| m.used_memory_bytes).unwrap_or(fallback_used);
     let free_percent = native.map(|m| m.free_percent).unwrap_or(fallback_free_pct);
     let swap_used_mb = swap_used_mb_from(native.map(|m| m.swap_used_mb), system.used_swap());
-    let cpu_usage_percent = system.global_cpu_info().cpu_usage();
+    let cpu_usage_percent = system.global_cpu_usage();
     let updated_at_unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -236,7 +238,7 @@ fn collect_state(system: &mut System, buf: &mut WatcherBuffers) -> SystemState {
     }
 
     for (pid, process) in crate::metrics::processes_without_threads(system) {
-        let name = process.name().to_string();
+        let name = process.name().to_string_lossy().into_owned();
         let exe_path = process.exe().map(|e| e.display().to_string());
         let exec_name = process
             .exe()
@@ -337,7 +339,13 @@ pub fn start_watcher() {
             };
 
             runtime.block_on(async move {
-                let mut system = System::new_all();
+                let mut system = match System::new_all() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::error!("[watcher] failed to initialize sysinfo System: {e}");
+                        return;
+                    }
+                };
                 let mut network_engine = crate::network::NetworkTelemetryEngine::new();
                 let mut buffers = WatcherBuffers::new();
                 let net_history = network_history_handle();
@@ -717,7 +725,11 @@ mod tests {
         // On isolated CI runners sysinfo can report 0 for total memory. Only assert the
         // strict non-zero metric when the live reading is actually non-zero, so the test
         // keeps its full strength on real hosts without flaking where sysinfo is blind.
-        if System::new_all().total_memory() > 0 {
+        if System::new_all()
+            .expect("sysinfo System::new_all failed")
+            .total_memory()
+            > 0
+        {
             assert!(
                 state.total_memory_bytes > 0,
                 "watcher should record non-zero total memory when sysinfo can read it"
@@ -727,7 +739,7 @@ mod tests {
 
     #[test]
     fn collect_state_starts_with_empty_network_fields() {
-        let mut system = System::new_all();
+        let mut system = System::new_all().expect("sysinfo System::new_all failed");
         let mut buffers = WatcherBuffers::new();
 
         let state = collect_state(&mut system, &mut buffers);
@@ -744,7 +756,7 @@ mod tests {
         // #307: collect_state must keep filling every consumed field
         // (exe path, memory, virtual memory, disk, start_time) with the
         // minimal ProcessRefreshKind, without ProcessRefreshKind::everything().
-        let mut system = System::new_all();
+        let mut system = System::new_all().expect("sysinfo System::new_all failed");
         let mut buffers = WatcherBuffers::new();
 
         let state = collect_state(&mut system, &mut buffers);
