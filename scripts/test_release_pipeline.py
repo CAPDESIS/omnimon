@@ -98,9 +98,13 @@ class WorkflowGraphTests(unittest.TestCase):
         value = self.jobs[job].get("needs", [])
         return [value] if isinstance(value, str) else list(value)
 
-    def test_push_to_main_runs_validation_and_no_tag_trigger(self) -> None:
+    def test_push_to_main_and_develop_runs_validation_and_no_tag_trigger(self) -> None:
+        # PR #585 intentionally runs this workflow on develop as well as main
+        # (fleet develop rollout); the exact list keeps any further branch
+        # addition a deliberate, reviewed contract change.
         self.assertIn("push", self.triggers)
-        self.assertEqual(self.triggers["push"].get("branches"), ["main"])
+        self.assertEqual(self.triggers["push"].get("branches"), ["main", "develop"])
+        self.assertEqual(self.triggers["pull_request"].get("branches"), ["main", "develop"])
         self.assertNotIn("tags", self.triggers["push"])
 
     def test_push_concurrency_is_isolated_per_sha(self) -> None:
