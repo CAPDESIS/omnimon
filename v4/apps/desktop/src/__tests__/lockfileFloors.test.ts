@@ -30,7 +30,8 @@ const FLOORS: Record<string, Record<number, Triple>> = {
   "source-map-js": { 1: [1, 2, 2] },
   undici: { 6: [6, 28, 1], 7: [7, 29, 1] },
   // GHSA-37g9-w4hg-h9qr (HIGH): ws below 8.23.0, transitive of happy-dom.
-  ws: { 8: [8, 23, 0] },
+  // GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr (HIGH): ws below 8.23.2.
+  ws: { 8: [8, 23, 2] },
 };
 
 function parseVersion(raw: string): Triple | null {
