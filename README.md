@@ -21,7 +21,7 @@ OmniMon is a cross-platform system monitor built with Rust, Tauri, and Svelte. I
 ## Tech Stack
 
 - **Rust workspace (`v4/Cargo.toml`, `6.8.2`)**: Rust edition `2021` (CI toolchain `1.97.1`), `sysinfo 0.30`, `tokio 1`, `reqwest 0.13`, `keyring 3`, `aes-gcm 0.11`, `ed25519-dalek 3`, `pcap 1` (macOS), `aya 0.13` (Linux eBPF), `ratatui 0.30`, `clap 4.5`
-- **Desktop host & UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.1`, Svelte `5.62.0`, TypeScript `6.0.3`, Vite `8.4.6`, Bun `1.4.x` (`1.4.5` in CI), Vitest `5.1.2`, Playwright `1.65.1`
+- **Desktop host & UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.1`, Svelte `5.64.0`, TypeScript `6.0.3`, Vite `8.4.6`, Bun `1.4.x` (`1.4.5` in CI), Vitest `5.1.2`, Playwright `1.65.1`
 - **AI standard**: **OpenRouter** preferred fleet AI standard (direct `api.openai.com` removed; enforced by `scripts/openrouter-only-validate.py`)
 
 ## Highlights
@@ -267,7 +267,7 @@ OmniMon es un monitor de sistema multiplataforma construido con Rust, Tauri y Sv
 ## Stack Tecnologico
 
 - **Workspace Rust (`v4/Cargo.toml`, `6.8.2`)**: Rust edition `2021` (toolchain CI `1.97.1`), `sysinfo 0.30`, `tokio 1`, `reqwest 0.13`, `keyring 3`, `aes-gcm 0.11`, `ed25519-dalek 3`, `pcap 1` (macOS), `aya 0.13` (Linux eBPF), `ratatui 0.30`, `clap 4.5`
-- **Host de escritorio y UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.1`, Svelte `5.62.0`, TypeScript `6.0.3`, Vite `8.4.6`, Bun `1.4.x` (`1.4.5` en CI), Vitest `5.1.2`, Playwright `1.65.1`
+- **Host de escritorio y UI (`v4/apps/desktop/`, `6.8.2`)**: Tauri `2.13.1`, Svelte `5.64.0`, TypeScript `6.0.3`, Vite `8.4.6`, Bun `1.4.x` (`1.4.5` en CI), Vitest `5.1.2`, Playwright `1.65.1`
 - **Estandar de IA**: **OpenRouter** como estandar preferido de producto en la flota (`api.openai.com` directo eliminado; validado por `scripts/openrouter-only-validate.py`)
 
 ## Caracteristicas
