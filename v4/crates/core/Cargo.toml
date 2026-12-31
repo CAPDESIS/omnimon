@@ -10,7 +10,7 @@ network-capture = ["pcap", "aya"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sysinfo = "0.30"
+sysinfo = "0.40"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 futures-util = "0.3"
