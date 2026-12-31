@@ -738,7 +738,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_oversized_bundle_icon_is_downscaled_not_dropped() {
-        use rand::RngCore;
+        use rand::Rng;
         let root =
             std::env::temp_dir().join(format!("omnimon-icon-bundle-{}.app", std::process::id()));
         let res = root.join("Contents/Resources");
@@ -759,7 +759,7 @@ mod tests {
         bmp.extend_from_slice(&24u16.to_le_bytes());
         bmp.extend_from_slice(&[0u8; 24]);
         let mut noise = vec![0u8; pixels];
-        rand::thread_rng().fill_bytes(&mut noise);
+        rand::rng().fill_bytes(&mut noise);
         bmp.extend_from_slice(&noise);
         let bmp_path = root.join("noise.bmp");
         std::fs::write(&bmp_path, &bmp).unwrap();

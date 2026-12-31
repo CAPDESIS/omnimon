@@ -9,7 +9,7 @@ use base64::Engine;
 use ed25519_dalek::{Signature, Signer, Verifier};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 use hkdf::Hkdf;
-use rand::RngCore;
+use rand::{Rng, TryRng};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -59,7 +59,9 @@ pub fn encrypt_bytes(key: &[u8; 32], plaintext: &[u8]) -> Result<EncryptedPayloa
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("invalid key: {e}"))?;
 
     let mut nonce = [0u8; NONCE_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|e| format!("os rng failed: {e}"))?;
 
     let ciphertext = cipher
         .encrypt(&Nonce::from(nonce), plaintext)
@@ -139,7 +141,7 @@ pub struct ReleaseSignature {
 
 pub fn generate_ed25519_keypair() -> (SigningKey, VerifyingKey) {
     let mut seed = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut seed);
+    rand::rng().fill_bytes(&mut seed);
     let signing_key = SigningKey::from_bytes(&seed);
     seed.zeroize();
     let verifying_key = signing_key.verifying_key();
@@ -516,7 +518,7 @@ fn verify_binary_integrity(
 /// intermediate buffer used to fill it is zeroized as well.
 pub fn generate_encryption_key() -> DerivedKey {
     let mut key = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut key);
+    rand::rng().fill_bytes(&mut key);
     let derived = DerivedKey(key);
     key.zeroize();
     derived
