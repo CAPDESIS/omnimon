@@ -50,10 +50,46 @@ describe("NetworkMap capture status from the watcher to the screen", () => {
   });
 
   it("says packet capture is not supported in builds without a collector (#200)", async () => {
-    answerWithoutCapture("Unsupported");
-    await refreshNetworkConnections([], tabs);
-    render(NetworkMap);
-    expect(screen.getByText(/packet capture is not supported in this build/i)).toBeInTheDocument();
+    // detectPlatform reads the UA: pin Windows so the #200 chip shows.
+    const originalUserAgent = navigator.userAgent;
+    Object.defineProperty(window.navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      configurable: true,
+    });
+    try {
+      answerWithoutCapture("Unsupported");
+      await refreshNetworkConnections([], tabs);
+      render(NetworkMap);
+      expect(screen.getByText(/packet capture is not supported in this build/i)).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window.navigator, "userAgent", {
+        value: originalUserAgent,
+        configurable: true,
+      });
+    }
+  });
+
+  it("says eBPF capture is unavailable for the honest Linux fallback (#201)", async () => {
+    // Linux with network-capture but no loadable BPF object: core reports
+    // Unsupported, and the UI must show the #201 unavailable chip, not the
+    // Windows #200 one.
+    const originalUserAgent = navigator.userAgent;
+    Object.defineProperty(window.navigator, "userAgent", {
+      value: "Mozilla/5.0 (X11; Linux x86_64)",
+      configurable: true,
+    });
+    try {
+      answerWithoutCapture("Unsupported");
+      await refreshNetworkConnections([], tabs);
+      render(NetworkMap);
+      expect(screen.getByText(/eBPF capture unavailable/i)).toBeInTheDocument();
+      expect(screen.queryByText(/not supported in this build/i)).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window.navigator, "userAgent", {
+        value: originalUserAgent,
+        configurable: true,
+      });
+    }
   });
 
   it("warns once the watcher answers, after a first read that failed", async () => {

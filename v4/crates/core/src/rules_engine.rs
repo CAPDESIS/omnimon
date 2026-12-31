@@ -4,10 +4,37 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Instant;
 
 pub const AI_RULES_SCHEMA_VERSION: u32 = 1;
+
+/// CIDRs skipped as invalid while loading rules/GeoIP (#165 H11-core):
+/// previously every malformed entry vanished through `.ok()?` /
+/// `filter_map` with no trace, so a broken AI payload or GeoIP feed
+/// looked like "no rules match". Monotonic for the process; each skip
+/// is also logged with `tracing::warn!`.
+static SKIPPED_INVALID_CIDR: AtomicU64 = AtomicU64::new(0);
+
+/// Number of invalid CIDRs skipped so far (#165 H11-core).
+pub fn skipped_invalid_cidr() -> u64 {
+    SKIPPED_INVALID_CIDR.load(Ordering::SeqCst)
+}
+
+fn note_invalid_cidr(source: &str, cidr: &str) {
+    let total = SKIPPED_INVALID_CIDR.fetch_add(1, Ordering::SeqCst) + 1;
+    // Bound the value ONCE and reuse it for both the structured field
+    // and the message text: an unbounded `{:?}` on the message would
+    // dump an arbitrarily large (attacker/AI-controlled) payload into
+    // the logs even though the field was capped at 200 chars (#165 H11-core).
+    let bounded: String = cidr.chars().take(200).collect();
+    tracing::warn!(
+        invalid_cidr = %bounded,
+        total_skipped = total,
+        "[rules-engine] skipping invalid CIDR from {source}: {bounded:?}"
+    );
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -143,17 +170,39 @@ impl ParsedGeoCidr {
 struct RulesState {
     rules: Vec<AlertRule>,
     geo_db: Vec<ParsedGeoCidr>,
-    last_matched: HashMap<String, Instant>,
+    // Pre-parsed CIDR per rule, kept index-aligned with `rules` (#165 H8):
+    // parsed once in upsert instead of on every evaluate call.
+    parsed_cidrs: Vec<Option<ParsedCidr>>,
 }
 
 static RULES_STATE: OnceLock<RwLock<RulesState>> = OnceLock::new();
+
+/// Timestamps behind temporal correlations, split out of `RULES_STATE`
+/// (#165 H8): evaluate updates these in short bursts instead of holding
+/// the rules write lock for a whole scan, so active/upsert/remove no
+/// longer stall behind every events batch.
+static LAST_MATCHED: OnceLock<std::sync::Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+fn last_matched() -> &'static std::sync::Mutex<HashMap<String, Instant>> {
+    LAST_MATCHED.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// Same poison-recovery idiom as the `RULES_STATE` paths (#140/#248):
+/// log, clear the poison flag, and hand back the inner map.
+fn lock_last_matched() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
+    last_matched().lock().unwrap_or_else(|poisoned| {
+        tracing::error!("[rules-engine] last_matched lock poisoned; recovering");
+        last_matched().clear_poison();
+        poisoned.into_inner()
+    })
+}
 
 fn state() -> &'static RwLock<RulesState> {
     RULES_STATE.get_or_init(|| {
         RwLock::new(RulesState {
             rules: Vec::new(),
             geo_db: default_geo_db(),
-            last_matched: HashMap::new(),
+            parsed_cidrs: Vec::new(),
         })
     })
 }
@@ -210,8 +259,35 @@ pub fn upsert_rules_from_ai_json(payload_json: &str) -> Result<usize, String> {
         ));
     }
 
+    // Pre-parse CIDRs here (#165 H8), before taking the lock: evaluate
+    // then reuses them instead of parsing per call. The vector stays
+    // index-aligned with `payload.rules`.
+    let parsed_cidrs: Vec<Option<ParsedCidr>> = payload
+        .rules
+        .iter()
+        .map(|rule| {
+            if matches!(rule.kind, RuleKind::ProcessCidr) {
+                match rule.destination_cidr.as_deref() {
+                    // #165 H11-core: count + warn instead of vanishing
+                    // through `.and_then(ParsedCidr::parse)`.
+                    Some(cidr) => match ParsedCidr::parse(cidr) {
+                        Some(parsed) => Some(parsed),
+                        None => {
+                            note_invalid_cidr("upsert_rules", cidr);
+                            None
+                        }
+                    },
+                    None => None,
+                }
+            } else {
+                None
+            }
+        })
+        .collect();
+
     let mut guard = write_or_recover(state());
     guard.rules = payload.rules;
+    guard.parsed_cidrs = parsed_cidrs;
     Ok(guard.rules.len())
 }
 
@@ -219,9 +295,17 @@ pub fn replace_geoip_db_from_json(payload_json: &str) -> Result<usize, String> {
     let rows: Vec<GeoIpCidr> = serde_json::from_str(payload_json)
         .map_err(|e| format!("invalid GeoIP JSON payload: {e}"))?;
 
+    // #165 H11-core: count + warn the rows `filter_map` used to drop
+    // silently instead of letting an invalid GeoIP feed look empty.
     let parsed = rows
         .iter()
-        .filter_map(ParsedGeoCidr::parse)
+        .filter_map(|raw| match ParsedGeoCidr::parse(raw) {
+            Some(parsed) => Some(parsed),
+            None => {
+                note_invalid_cidr("replace_geoip_db", &raw.cidr);
+                None
+            }
+        })
         .collect::<Vec<_>>();
 
     let mut guard = write_or_recover(state());
@@ -261,7 +345,20 @@ pub fn active_rules() -> Vec<AlertRule> {
 pub fn remove_rule_by_id(id: &str) -> Result<bool, String> {
     let mut guard = write_or_recover(state());
     let before = guard.rules.len();
-    guard.rules.retain(|r| r.id != id);
+    // Drain both aligned vectors together so the index alignment between
+    // rules and parsed_cidrs is preserved for the survivors.
+    let old_rules = std::mem::take(&mut guard.rules);
+    let old_cidrs = std::mem::take(&mut guard.parsed_cidrs);
+    let mut kept_rules = Vec::with_capacity(before);
+    let mut kept_cidrs = Vec::with_capacity(before);
+    for (rule, cidr) in old_rules.into_iter().zip(old_cidrs) {
+        if rule.id != id {
+            kept_rules.push(rule);
+            kept_cidrs.push(cidr);
+        }
+    }
+    guard.rules = kept_rules;
+    guard.parsed_cidrs = kept_cidrs;
     Ok(guard.rules.len() < before)
 }
 
@@ -297,58 +394,50 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
     events: &[crate::network::ProcessConnectionEvent],
     runtime: &[P],
 ) -> Vec<DynamicAlert> {
-    {
+    if events.is_empty() {
+        return Vec::new();
+    }
+
+    // Snapshot under a brief read lock (#165 H8): clone the rules and the
+    // pre-parsed CIDRs (parsed in upsert) plus the GeoIP table, then run
+    // the whole scan lock-free. Writers (active/upsert/remove) no longer
+    // stall behind the scan, and one batch always evaluates against one
+    // consistent rule set even if a writer lands mid-scan.
+    let (rules, parsed_cidrs, geo_db) = {
         let guard = state().read().unwrap_or_else(|poisoned| {
             tracing::error!("[rules-engine] state lock poisoned on read; recovering");
             state().clear_poison();
             poisoned.into_inner()
         });
-        let has_enabled_rule = guard.rules.iter().any(|r| r.enabled);
-        if (events.is_empty() || !has_enabled_rule) && guard.last_matched.is_empty() {
+        if !guard.rules.iter().any(|r| r.enabled) {
             return Vec::new();
         }
-    }
+        (
+            guard.rules.clone(),
+            guard.parsed_cidrs.clone(),
+            guard.geo_db.clone(),
+        )
+    };
+    let rules: &[AlertRule] = &rules;
+    let geo_db: &[ParsedGeoCidr] = &geo_db;
 
-    let mut guard = state().write().unwrap_or_else(|poisoned| {
-        tracing::error!("[rules-engine] state lock poisoned on write; recovering");
-        state().clear_poison();
-        poisoned.into_inner()
-    });
-
-    let RulesState {
-        rules,
-        geo_db,
-        last_matched,
-    } = &mut *guard;
-
-    // Evict stale entries from last_matched to prevent unbounded growth.
-    // Any entry older than 60 seconds is irrelevant for temporal correlation.
-    if !last_matched.is_empty() {
-        last_matched.retain(|_, instant| instant.elapsed().as_secs() < 60);
-    }
-
-    if events.is_empty() || !rules.iter().any(|r| r.enabled) {
-        return Vec::new();
-    }
+    // Evict + snapshot temporal-correlation timestamps under their own
+    // short-lived lock (split out of RULES_STATE, #165 H8). Entries older
+    // than 60 seconds are irrelevant for temporal correlation.
+    let mut matched_before = {
+        let mut matched = lock_last_matched();
+        if !matched.is_empty() {
+            matched.retain(|_, instant| instant.elapsed().as_secs() < 60);
+        }
+        matched.clone()
+    };
+    let mut matched_during_scan: Vec<String> = Vec::new();
 
     let runtime_by_pid = runtime
         .iter()
         .map(|r| (r.pid(), r))
         .collect::<HashMap<u32, &P>>();
 
-    // Parse each ProcessCidr destination once per call (#144): previously
-    // every (event x rule) pair re-parsed the CIDR string. The vector stays
-    // index-aligned with `rules`.
-    let parsed_cidrs: Vec<Option<ParsedCidr>> = rules
-        .iter()
-        .map(|rule| {
-            if matches!(rule.kind, RuleKind::ProcessCidr) {
-                rule.destination_cidr.as_deref().and_then(ParsedCidr::parse)
-            } else {
-                None
-            }
-        })
-        .collect();
     let needs_country = rules
         .iter()
         .any(|r| r.enabled && matches!(r.kind, RuleKind::ProcessCountry));
@@ -416,7 +505,7 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
             }
 
             if let Some(tc) = &rule.temporal_correlation {
-                if let Some(last) = last_matched.get(&tc.rule_id) {
+                if let Some(last) = matched_before.get(&tc.rule_id) {
                     if last.elapsed().as_secs() > tc.within_seconds {
                         continue;
                     }
@@ -425,7 +514,8 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
                 }
             }
 
-            last_matched.insert(rule.id.clone(), Instant::now());
+            matched_before.insert(rule.id.clone(), Instant::now());
+            matched_during_scan.push(rule.id.clone());
 
             alerts.push(DynamicAlert {
                 rule_id: rule.id.clone(),
@@ -444,6 +534,17 @@ pub fn evaluate_events_generic<P: ProcessMetadata>(
                     rule.name, process_name, event.dst_ip, event.dst_port, process_memory_mb
                 ),
             });
+        }
+    }
+
+    // Publish this scan's correlation timestamps under the split lock
+    // (#165 H8): one short critical section after the lock-free scan, so
+    // the next batch sees them and no writer waited on the scan itself.
+    if !matched_during_scan.is_empty() {
+        let mut matched = lock_last_matched();
+        let now = Instant::now();
+        for rule_id in matched_during_scan {
+            matched.insert(rule_id, now);
         }
     }
 
@@ -509,7 +610,16 @@ fn default_geo_db() -> Vec<ParsedGeoCidr> {
         },
     ]
     .iter()
-    .filter_map(ParsedGeoCidr::parse)
+    .filter_map(|raw| match ParsedGeoCidr::parse(raw) {
+        Some(parsed) => Some(parsed),
+        None => {
+            // Built-in defaults must stay valid; counting here keeps
+            // any future typo visible instead of silently shrinking
+            // the GeoIP DB (#165 H11-core).
+            note_invalid_cidr("default_geo_db", &raw.cidr);
+            None
+        }
+    })
     .collect()
 }
 
@@ -545,7 +655,8 @@ mod tests {
                 temporal_correlation: None,
             }],
             geo_db: Vec::new(),
-            last_matched: HashMap::new(),
+            // Keep the fixture index-aligned with `rules` (1 rule above).
+            parsed_cidrs: vec![None],
         });
         std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
@@ -570,7 +681,7 @@ mod tests {
         let lock = RwLock::new(RulesState {
             rules: Vec::new(),
             geo_db: Vec::new(),
-            last_matched: HashMap::new(),
+            parsed_cidrs: Vec::new(),
         });
         std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
@@ -582,12 +693,10 @@ mod tests {
         assert!(lock.write().is_err(), "precondición: lock envenenado");
 
         let mut guard = write_or_recover(&lock);
-        guard
-            .last_matched
-            .insert("probe".to_string(), Instant::now());
+        guard.parsed_cidrs.push(None);
         drop(guard);
         let guard = write_or_recover(&lock);
-        assert!(guard.last_matched.contains_key("probe"));
+        assert_eq!(guard.parsed_cidrs.len(), 1);
     }
 
     #[test]
@@ -826,6 +935,7 @@ mod tests {
     #[test]
     fn replace_geoip_db_ignores_invalid_cidrs_and_normalizes_country_codes() {
         let _rules_state_guard = RULES_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let skipped_before = skipped_invalid_cidr();
         let original_geo_db = state().read().unwrap().geo_db.clone();
         let geo_json = r#"[
             {"cidr":"100.0.0.0/8","country_code":"ru"},
@@ -834,6 +944,9 @@ mod tests {
         ]"#;
         let count = replace_geoip_db_from_json(geo_json).expect("replace geo db");
         assert_eq!(count, 1);
+        // #165 H11-core: the two malformed rows must be counted, not
+        // silently dropped by filter_map.
+        assert_eq!(skipped_invalid_cidr() - skipped_before, 2);
 
         let payload = r#"{"schema_version":1,"rules":[{"id":"geo-rule","name":"geo rule","enabled":true,"kind":"process_country","process_contains":null,"country_code":"RU","destination_ip":null,"destination_cidr":null,"destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null}]}"#;
         upsert_rules_from_ai_json(payload).expect("load geo rule");
@@ -854,5 +967,143 @@ mod tests {
 
         // Restore the GeoIP DB so later tests in this process are unaffected.
         state().write().unwrap().geo_db = original_geo_db;
+    }
+
+    #[test]
+    fn upsert_rules_counts_invalid_cidr_once_without_counting_valid_or_absent() {
+        // #165 H11-core: a process_cidr rule with a malformed
+        // destination_cidr must bump skipped_invalid_cidr exactly
+        // once; valid CIDRs and rules without a CIDR must not count.
+        let _rules_state_guard = RULES_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let skipped_before = skipped_invalid_cidr();
+        let payload = r#"{"schema_version":1,"rules":[
+            {"id":"bad-cidr","name":"bad","enabled":true,"kind":"process_cidr","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":"999.0.0.0/8","destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null},
+            {"id":"good-cidr","name":"good","enabled":true,"kind":"process_cidr","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":"10.0.0.0/8","destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null},
+            {"id":"no-cidr","name":"absent","enabled":true,"kind":"process_cidr","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":null,"destination_port":null,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null}
+        ]}"#;
+        let count = upsert_rules_from_ai_json(payload).expect("load rules");
+        assert_eq!(count, 3);
+        assert_eq!(
+            skipped_invalid_cidr() - skipped_before,
+            1,
+            "only the malformed CIDR may be counted"
+        );
+    }
+
+    /// Test double whose first `process_name()` call parks the evaluator
+    /// thread inside the scan until the test releases it (later calls
+    /// return immediately). `evaluate_events_generic` is public and takes
+    /// any `ProcessMetadata`, so this drives the real public path with a
+    /// deterministic in-scan pause. The release receiver needs interior
+    /// mutability because `process_name` only gets `&self`.
+    struct ParkedProcess {
+        pid: u32,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl ProcessMetadata for ParkedProcess {
+        fn pid(&self) -> u32 {
+            self.pid
+        }
+
+        fn process_name(&self) -> &str {
+            // Park only on the first call: take() leaves None afterwards.
+            let receiver = self
+                .release
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(rx) = receiver {
+                let _ = self.entered.send(());
+                let _ = rx.recv();
+            }
+            "parked-app"
+        }
+
+        fn memory_bytes(&self) -> u64 {
+            10 * 1_048_576
+        }
+    }
+
+    #[test]
+    fn evaluate_does_not_hold_the_write_lock_during_the_scan() {
+        // #165 H8 regression, deterministic: park the evaluator inside the
+        // scan via the public ProcessMetadata hook, then prove a writer
+        // (remove_rule_by_id) completes while the scan is parked. On the
+        // old code evaluate held the RULES_STATE write lock for the whole
+        // scan, so the writer could not finish until released; the
+        // recv_timeout below turns that into a fail instead of a hang.
+        let _rules_state_guard = RULES_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let payload = r#"{"schema_version":1,"rules":[{"id":"h8-park","name":"park","enabled":true,"kind":"process_port","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":null,"destination_port":8080,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":null,"temporal_correlation":null}]}"#;
+        upsert_rules_from_ai_json(payload).expect("load parked rule");
+
+        let events = vec![crate::network::ProcessConnectionEvent {
+            pid: 55,
+            protocol: crate::network::TransportProtocol::Tcp,
+            direction: crate::network::TrafficDirection::Outbound,
+            src_ip: "10.0.0.1".to_string(),
+            dst_ip: "1.2.3.4".to_string(),
+            src_port: 40000,
+            dst_port: 8080,
+            bytes: 10,
+        }];
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let parked = ParkedProcess {
+            pid: 55,
+            entered: entered_tx,
+            release: std::sync::Mutex::new(Some(release_rx)),
+        };
+        let runtime = vec![parked];
+
+        let (alerts_tx, alerts_rx) = std::sync::mpsc::channel();
+        let eval_events = events.clone();
+        let evaluator = std::thread::spawn(move || {
+            let alerts = evaluate_events_generic(&eval_events, &runtime);
+            let _ = alerts_tx.send(alerts.len());
+        });
+
+        // Evaluator is now parked inside the scan (process_name called).
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("evaluator should enter the scan");
+
+        // Writer must complete *while* the evaluator is parked.
+        let (removed_tx, removed_rx) = std::sync::mpsc::channel();
+        let remover = std::thread::spawn(move || {
+            let removed = remove_rule_by_id("h8-park").expect("remove parked rule");
+            let _ = removed_tx.send(removed);
+        });
+        let removed_while_parked = removed_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect(
+                "H8 regression: remove_rule_by_id blocked behind the evaluate \
+                 scan for >2s while the evaluator was parked inside it",
+            );
+        assert!(removed_while_parked, "parked rule should have been removed");
+
+        // Release the scan; the snapshot in flight still yields its alert.
+        let _ = release_tx.send(());
+        let alert_count = alerts_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("evaluator should finish after release");
+        assert_eq!(alert_count, 1);
+        evaluator.join().expect("evaluator thread");
+        remover.join().expect("remover thread");
+
+        // The remove is visible to the next batch.
+        let runtime_plain = vec![ProcessRuntime {
+            pid: 55,
+            process_name: "parked-app".to_string(),
+            memory_bytes: 10 * 1_048_576,
+        }];
+        let alerts_after = evaluate_events(&events, &runtime_plain);
+        assert!(
+            alerts_after.is_empty(),
+            "removed rule must not fire on the next batch, got {} alerts",
+            alerts_after.len()
+        );
     }
 }

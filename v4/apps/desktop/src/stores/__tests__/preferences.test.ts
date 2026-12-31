@@ -14,7 +14,7 @@ import {
   networkAlertRules,
   theme,
   userMode,
-  tabPanelHeight,
+  networkPanelHeight,
   localePreference,
   customTheme,
   moveColumnToIndex,
@@ -91,7 +91,7 @@ beforeEach(() => {
   profilePresets.set([...DEFAULT_PROFILE_PRESETS]);
   networkAlertRules.set([...DEFAULT_NETWORK_ALERT_RULES]);
   theme.set("auto");
-  tabPanelHeight.set(160);
+  networkPanelHeight.set(280);
   localePreference.set(DEFAULT_LOCALE);
   userMode.set(DEFAULT_USER_MODE);
   customTheme.set(null);
@@ -259,7 +259,7 @@ describe("loadPreferences", () => {
     expect(order).not.toContain("invalid-key" as never);
   });
 
-  it("loads idle threshold, theme, and tab panel height when valid", async () => {
+  it("loads idle threshold, theme, and network panel height when valid", async () => {
     mockStore.get.mockImplementation((key: string) => {
       if (key === "idleThreshold") return 2.5;
       if (key === "pollIntervalMs") return 1500;
@@ -268,7 +268,7 @@ describe("loadPreferences", () => {
       if (key === "profilePresets") return DEFAULT_PROFILE_PRESETS;
       if (key === "theme") return "dark";
       if (key === "userMode") return "basic";
-      if (key === "tabPanelHeight") return 240;
+      if (key === "networkPanelHeight") return 240;
       if (key === "aiCacheTtlMinutes") return 15;
       if (key === "networkAlertRules") return DEFAULT_NETWORK_ALERT_RULES;
       return undefined;
@@ -284,7 +284,7 @@ describe("loadPreferences", () => {
     expect(get(networkAlertRules)).toEqual(DEFAULT_NETWORK_ALERT_RULES);
     expect(get(theme)).toBe("dark");
     expect(get(userMode)).toBe("basic");
-    expect(get(tabPanelHeight)).toBe(240);
+    expect(get(networkPanelHeight)).toBe(240);
   });
 
   it("migrates files written before the interval knobs were unified (#240)", async () => {
@@ -334,7 +334,7 @@ describe("loadPreferences", () => {
     mockStore.get.mockImplementation((key: string) => {
       if (key === "idleThreshold") return MAX_IDLE_THRESHOLD + 1;
       if (key === "theme") return "neon";
-      if (key === "tabPanelHeight") return 5;
+      if (key === "networkPanelHeight") return 5;
       if (key === "aiProviderConfig") return { provider: 42, model: null };
       return undefined;
     });
@@ -343,7 +343,7 @@ describe("loadPreferences", () => {
 
     expect(get(idleThreshold)).toBe(DEFAULT_IDLE_THRESHOLD);
     expect(get(theme)).toBe("auto");
-    expect(get(tabPanelHeight)).toBe(160);
+    expect(get(networkPanelHeight)).toBe(280);
     expect(get(aiProviderConfig)).toEqual(DEFAULT_AI_CONFIG);
   });
 
@@ -497,7 +497,6 @@ describe("loadPreferences", () => {
   it("carga alturas y colapsados validos", async () => {
     mockStore.get.mockImplementation((key: string) => {
       if (key === "networkPanelHeight") return 333;
-      if (key === "aiChatPanelHeight") return 444;
       if (key === "localePreference") return "es";
       if (key === "profilesCollapsed") return true;
       if (key === "mainTableCollapsed") return true;
@@ -513,7 +512,6 @@ describe("loadPreferences", () => {
 
     expect(get(prefs.localePreference)).toBe("es");
     expect(get(prefs.networkPanelHeight)).toBe(333);
-    expect(get(prefs.aiChatPanelHeight)).toBe(444);
     expect(get(prefs.profilesCollapsedStore)).toBe(true);
     expect(get(prefs.mainTableCollapsedStore)).toBe(true);
     expect(get(prefs.networkMapCollapsedStore)).toBe(true);
@@ -809,5 +807,44 @@ describe("profile preset helpers", () => {
     expect(get(profilePresets)[0].pollIntervalMs).toBe(10_000);
     expect(get(profilePresets)[0].automationIntervalSecs).toBe(1);
     expect(get(activeProfilePreset)).toBe("custom");
+  });
+});
+
+describe("preference files written by earlier versions", () => {
+  // Keys of options that no longer exist: layout mode and two panel heights.
+  const RETIRED = { layoutMode: "split", tabPanelHeight: 240, aiChatPanelHeight: 444 };
+
+  it("loads them without error and keeps every other preference", async () => {
+    const file = new Map<string, unknown>(Object.entries({
+      ...RETIRED,
+      theme: "light",
+      userMode: "basic",
+      networkPanelHeight: 333,
+      displayName: "Ada",
+    }));
+    mockStore.get.mockImplementation((key: string) => file.get(key));
+    mockStore.set.mockImplementation((key: string, value: unknown) => {
+      file.set(key, value);
+    });
+    vi.resetModules();
+    vi.doMock("@tauri-apps/plugin-store", () => ({ load: vi.fn(async () => mockStore) }));
+    const prefs = await import("../preferences");
+
+    await prefs.loadPreferences();
+    expect(get(prefs.theme)).toBe("light");
+    expect(get(prefs.userMode)).toBe("basic");
+    expect(get(prefs.networkPanelHeight)).toBe(333);
+    expect(get(prefs.displayName)).toBe("Ada");
+
+    await prefs.savePreferences();
+    expect(file.get("theme")).toBe("light");
+    expect(file.get("userMode")).toBe("basic");
+    expect(file.get("networkPanelHeight")).toBe(333);
+    expect(file.get("displayName")).toBe("Ada");
+    // The retired keys are neither read back nor rewritten.
+    for (const key of Object.keys(RETIRED)) {
+      expect(mockStore.get).not.toHaveBeenCalledWith(key);
+      expect(mockStore.set).not.toHaveBeenCalledWith(key, expect.anything());
+    }
   });
 });

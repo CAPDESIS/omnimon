@@ -1024,3 +1024,44 @@ fn plugins_public_api_reexports_remain_accessible() {
     let _ = std::mem::size_of::<crate::plugins::PluginMetric>();
     let _ = (_start, _list, _enable, _remove);
 }
+
+#[test]
+fn set_enabled_leaves_state_unchanged_when_manifest_write_fails() {
+    let root = scratch_root("enable-fail");
+    let engine = PluginEngine::from_root(root.clone()).unwrap();
+    engine
+        .install_plugin("demo.lua".into(), OK_SCRIPT.into())
+        .unwrap();
+
+    // Replace index.json with a directory so persisting fails deterministically.
+    fs::remove_file(&engine.manifest_path).unwrap();
+    fs::create_dir(&engine.manifest_path).unwrap();
+
+    assert!(engine.set_enabled("demo", false).is_err());
+    let listed = engine.list_plugins();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].enabled);
+    assert_ne!(listed[0].status, "disabled");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn remove_plugin_leaves_state_and_script_intact_when_manifest_write_fails() {
+    let root = scratch_root("remove-fail");
+    let engine = PluginEngine::from_root(root.clone()).unwrap();
+    engine
+        .install_plugin("demo.lua".into(), OK_SCRIPT.into())
+        .unwrap();
+    let script_path = engine.scripts_dir.join("demo.lua");
+    assert!(script_path.exists());
+
+    fs::remove_file(&engine.manifest_path).unwrap();
+    fs::create_dir(&engine.manifest_path).unwrap();
+
+    assert!(engine.remove_plugin("demo").is_err());
+    assert_eq!(engine.list_plugins().len(), 1);
+    assert!(script_path.exists());
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -128,21 +128,62 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
+/// One destination candidate for `quarantine_corrupt`: index 0 is the bare
+/// timestamp name, index `n > 0` is its `-n` sibling. Kept in one place so
+/// the reservation loop and the tests agree on the naming scheme.
+fn quarantine_candidate(path: &Path, name: &str, index: u64) -> PathBuf {
+    if index == 0 {
+        path.with_file_name(format!("{name}.corrupt-{}.bak", unix_secs()))
+    } else {
+        path.with_file_name(format!("{name}.corrupt-{}-{index}.bak", unix_secs()))
+    }
+}
+
 /// Move a corrupt file aside as `<name>.corrupt-<unix>.bak` and return the
 /// backup path so callers can report it.
+///
+/// Contract (#553): every `Ok` return owns a backup file holding exactly
+/// the bytes that were at `path` when the winning rename ran, and no
+/// quarantine ever overwrites another quarantine's backup — even when
+/// concurrent callers race on the same source within the same second
+/// (settings recovery is serialized by `LAST_GOOD`, and the automations /
+/// plugin engines construct once via `OnceLock`, but the helper is public
+/// and its callers' single-init guards are not in this crate). The
+/// destination is reserved with `create_new` before the rename, so two
+/// callers can never both believe they own the same backup path; the loser
+/// of a same-source race gets `NotFound` from the rename, never a silent
+/// overwrite. On any failure after reserving, the empty reservation is
+/// removed so a failed quarantine leaves no stray backup behind.
 pub fn quarantine_corrupt(path: &Path) -> io::Result<PathBuf> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
-    let mut bak = path.with_file_name(format!("{name}.corrupt-{}.bak", unix_secs()));
-    let mut n = 1;
-    while bak.exists() {
-        bak = path.with_file_name(format!("{name}.corrupt-{}-{n}.bak", unix_secs()));
-        n += 1;
+    for index in 0.. {
+        let bak = quarantine_candidate(path, &name, index);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&bak) {
+            Ok(reservation) => {
+                drop(reservation);
+                return match fs::rename(path, &bak) {
+                    Ok(()) => Ok(bak),
+                    Err(e) => {
+                        let _ = fs::remove_file(&bak);
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
-    fs::rename(path, &bak)?;
-    Ok(bak)
+    unreachable!("the candidate loop only ends via return")
 }
 
 fn unix_secs() -> u64 {
@@ -263,6 +304,154 @@ mod tests {
         assert!(!f.exists());
         assert_eq!(fs::read(&bak).unwrap(), b"{ truncated");
         assert!(bak.to_string_lossy().contains(".corrupt-"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// #553 contract, written down: concurrent quarantines never lose a
+    /// distinct corrupt payload and never overwrite each other's backup.
+    ///
+    /// Determinism: no sleeps. Distinct paths are quarantined from threads
+    /// released by one barrier in the same wall-clock second, so every
+    /// destination starts from the same-second bare name; same-path racers
+    /// are released by the same barrier so exactly one rename can win.
+    /// Pre-creating the bare and `-1` destinations for the current second
+    /// forces the reservation loop past them deterministically (the serial
+    /// suffix path), which is the branch the old `exists()`+rename skipped
+    /// only when no racer intervened.
+    #[test]
+    fn concurrent_quarantines_never_lose_distinct_payloads() {
+        use std::collections::BTreeMap;
+        use std::sync::Barrier;
+
+        let d = tmpdir("conc-quarantine");
+        // Force the suffix branch deterministically: occupy the bare and
+        // -1 slots for the current and next two seconds on a sentinel
+        // name (covering a second boundary during setup, no sleeps).
+        let now = unix_secs();
+        let sentinel = "sentinel.json";
+        for t in now..now + 3 {
+            for suffix in ["", "-1"] {
+                let name = format!("{sentinel}.corrupt-{t}{suffix}.bak");
+                fs::write(d.join(&name), format!("precreated{suffix}")).unwrap();
+            }
+        }
+        fs::write(d.join(sentinel), b"{ sentinel").unwrap();
+        let sentinel_bak = quarantine_corrupt(&d.join(sentinel)).unwrap();
+        assert!(
+            sentinel_bak.to_string_lossy().contains("-2.bak"),
+            "occupied slots must be skipped, got {sentinel_bak:?}"
+        );
+        assert_eq!(fs::read(&sentinel_bak).unwrap(), b"{ sentinel");
+        for suffix in ["", "-1"] {
+            let name = format!("{sentinel}.corrupt-{now}{suffix}.bak");
+            assert_eq!(
+                fs::read(d.join(name)).unwrap(),
+                format!("precreated{suffix}").into_bytes(),
+                "pre-existing backup must survive quarantine untouched"
+            );
+        }
+
+        // Distinct paths, one barrier, one second: four distinct payloads,
+        // four backups, exact multiset.
+        let payloads: Vec<Vec<u8>> = (0..4u32)
+            .map(|i| {
+                format!(
+                    "{{\"broken\":{i},\"pad\":\"{}\"}}",
+                    "z".repeat(32 + i as usize * 8)
+                )
+                .into_bytes()
+            })
+            .collect();
+        let paths: Vec<PathBuf> = payloads
+            .iter()
+            .enumerate()
+            .map(|(i, bytes)| {
+                let p = d.join(format!("file{i}.json"));
+                fs::write(&p, bytes).unwrap();
+                p
+            })
+            .collect();
+        let barrier = Arc::new(Barrier::new(4));
+        let handles: Vec<_> = paths
+            .iter()
+            .cloned()
+            .map(|p| {
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    quarantine_corrupt(&p)
+                })
+            })
+            .collect();
+        let returned: Vec<PathBuf> = handles
+            .into_iter()
+            .map(|h| h.join().unwrap().expect("distinct-path quarantine"))
+            .collect();
+        assert_eq!(returned.len(), 4);
+        let mut got: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        for bak in &returned {
+            assert!(bak.exists(), "returned backup must exist: {bak:?}");
+            *got.entry(fs::read(bak).unwrap()).or_insert(0) += 1;
+        }
+        let mut want: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        for payload in &payloads {
+            *want.entry(payload.clone()).or_insert(0) += 1;
+        }
+        assert_eq!(got, want, "every distinct payload preserved exactly once");
+
+        // Same path, two racers: exactly one Ok owns the payload; the loser
+        // fails (NotFound) and must not clobber the winner's backup. Repeated
+        // rounds cover both interleavings without any timing assumption.
+        for round in 0..8u32 {
+            let f = d.join("race.json");
+            let payload = format!("{{\"race\":{round}}}").into_bytes();
+            fs::write(&f, &payload).unwrap();
+            let barrier = Arc::new(Barrier::new(2));
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let barrier = Arc::clone(&barrier);
+                    let p = f.clone();
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        quarantine_corrupt(&p)
+                    })
+                })
+                .collect();
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            let oks: Vec<&PathBuf> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+            assert_eq!(
+                oks.len(),
+                1,
+                "round {round}: exactly one winner, results={results:?}"
+            );
+            assert_eq!(
+                fs::read(oks[0]).unwrap(),
+                payload,
+                "round {round}: winner's backup holds the payload"
+            );
+            assert!(
+                results
+                    .iter()
+                    .filter(|r| r.is_err())
+                    .all(|r| { r.as_ref().unwrap_err().kind() == std::io::ErrorKind::NotFound }),
+                "round {round}: loser must fail NotFound, got {results:?}"
+            );
+        }
+        // The loser of every same-source race must leave no empty
+        // reservation behind: no zero-byte `.bak` from a failed quarantine.
+        let leftovers: Vec<PathBuf> = fs::read_dir(&d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.to_string_lossy().contains(".corrupt-")
+                    && fs::metadata(p).map(|m| m.len() == 0).unwrap_or(false)
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "failed quarantines must not leave empty reservations: {leftovers:?}"
+        );
         let _ = fs::remove_dir_all(&d);
     }
 }

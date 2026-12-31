@@ -1,15 +1,28 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { writable, derived, get } from "svelte/store";
+import { tick } from "svelte";
 import App from "../App.svelte";
 import HelpCenterModal from "../components/HelpCenterModal.svelte";
 import { locale } from "../lib/i18n";
 import { ipcAnalyzeContext, ipcCheckApiKey, ipcGetApiKeyStatus, ipcGetWindowVisible } from "../lib/ipc";
+import { toast } from "../stores/toasts";
 import { setWindowHidden, startPolling, stopPolling, metricsError, fetchMetrics, processes } from "../stores/processes";
 import { aiProviderConfig, initPreferenceSubscriptions, loadPreferences } from "../stores/preferences";
 import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+
+const { eventHandlers } = vi.hoisted(() => ({
+  eventHandlers: new Map<string, (event: { payload: unknown }) => void>(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    eventHandlers.set(name, handler);
+    return () => {};
+  }),
+}));
 
 vi.mock("../lib/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/ipc")>();
@@ -137,8 +150,6 @@ vi.mock("../stores/preferences", () => {
     ]),
     theme: writable("auto"),
     userMode: writable("pro"),
-    tabPanelHeight: writable(160),
-    aiChatPanelHeight: writable(220),
     networkPanelHeight: writable(280),
     localePreference: writable("en"),
     customTheme: writable(null),
@@ -150,7 +161,6 @@ vi.mock("../stores/preferences", () => {
     aiConfigCollapsedStore: writable(false),
     displayName: writable("User"),
     profilePreset: writable("balanced"),
-    layoutModeStore: writable("tabs"),
     dashboardLayout: writable("standard"),
     refreshInterval: writable(500),
     favoriteProcesses: writable([]),
@@ -406,6 +416,21 @@ describe("App AI Command Bar", () => {
     expect(stackHintRule).not.toContain("margin-left: 152px");
   });
 
+  it("offers only appearance options that change the window", async () => {
+    render(App);
+    const settingsButton = document.querySelector(
+      '.toolbar-actions button[title="AI Settings"]',
+    ) as HTMLButtonElement;
+    await fireEvent.click(settingsButton);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
+    });
+
+    // "Split" never changed the window: the choice is gone.
+    expect(document.getElementById("layout-mode-select")).toBeNull();
+    expect(document.getElementById("user-mode-select")).not.toBeNull();
+  });
+
   it("gives settings column checkboxes accessible names (#366)", async () => {
     render(App);
     const settingsButton = document.querySelector(
@@ -645,4 +670,109 @@ describe("App AI Command Bar", () => {
       expect(screen.getByRole("heading", { name: "AI Settings" })).toBeInTheDocument();
     });
   });
+});
+
+describe("App clicked OS notification (#190)", () => {
+  async function start() {
+    eventHandlers.clear();
+    render(App);
+    await waitFor(() => expect(eventHandlers.has("notification-opened")).toBe(true));
+  }
+
+  async function click(payload: unknown) {
+    await start();
+    clickAgain(payload);
+  }
+
+  function clickAgain(payload: unknown) {
+    eventHandlers.get("notification-opened")!({ payload });
+  }
+
+  it("opens the details of the process it was about", async () => {
+    await click({ view: "process", pid: 101, name: "Chrome" });
+    expect(await screen.findByRole("dialog", { name: /Chrome/ })).toBeInTheDocument();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("says so when that PID now belongs to another program", async () => {
+    vi.mocked(toast.info).mockClear();
+    await click({ view: "process", pid: 101, name: "worker" });
+    expect(toast.info).toHaveBeenCalledWith("Alerts", "worker (PID 101) is no longer running.");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["automations", "Automations Engine"],
+    ["zombieKiller", "Zombie Killer"],
+  ])("opens the %s panel", async (view, title) => {
+    await click({ view });
+    expect(await screen.findByRole("dialog", { name: title })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["automations", "Automations Engine"],
+    ["zombieKiller", "Zombie Killer"],
+  ])("keeps the %s panel open when it is already the one on screen", async (view, title) => {
+    await click({ view });
+    const panel = await screen.findByRole("dialog", { name: title });
+
+    clickAgain({ view });
+    await tick();
+
+    expect(screen.getByRole("dialog", { name: title })).toBe(panel);
+  });
+
+  it("keeps the open details and their analysis on a second click for the same process", async () => {
+    mockAnalyzeContext.mockReset().mockResolvedValueOnce("Chrome looks idle");
+    await click({ view: "process", pid: 101, name: "Chrome" });
+    await fireEvent.click(await screen.findByRole("button", { name: "Ask AI" }));
+    const answer = await screen.findByText("Chrome looks idle");
+
+    clickAgain({ view: "process", pid: 101, name: "Chrome" });
+    await tick();
+
+    expect(screen.getByText("Chrome looks idle")).toBe(answer);
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  });
+
+  it.each(["already answered", "still running"])(
+    "does not show another process the analysis that was %s when the click arrived",
+    async (state) => {
+      const saved = get(processes);
+      processes.set([...saved, { ...saved[0], pid: 202, name: "worker" }]);
+      let answer: (text: string) => void = () => {};
+      mockAnalyzeContext
+        .mockReset()
+        .mockImplementationOnce(() => new Promise<string>((resolve) => (answer = resolve)));
+      try {
+        await start();
+        const trigger = screen.getByRole("button", { name: /Help Center/i });
+        trigger.focus();
+        clickAgain({ view: "process", pid: 101, name: "Chrome" });
+        await fireEvent.click(await screen.findByRole("button", { name: "Ask AI" }));
+        await waitFor(() => expect(mockAnalyzeContext).toHaveBeenCalledTimes(1));
+        if (state === "already answered") {
+          answer("Chrome looks idle");
+          await screen.findByText("Chrome looks idle");
+        }
+
+        clickAgain({ view: "process", pid: 202, name: "worker" });
+        await waitFor(() => {
+          expect(screen.getAllByRole("dialog")).toHaveLength(1);
+          expect(screen.getByRole("dialog", { name: /worker/ })).toBeInTheDocument();
+        });
+        answer("Chrome looks idle");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(screen.queryByText("Chrome looks idle")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Ask AI" })).toBeEnabled();
+
+        await fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        expect(document.activeElement).toBe(trigger);
+      } finally {
+        processes.set(saved);
+      }
+    },
+  );
 });

@@ -20,7 +20,7 @@
   import ThemeSelector from "./components/ThemeSelector.svelte";
   import { totalFindings } from "./stores/security";
   import { initSecurityAlertListener } from "./stores/alerts";
-  import type { ProcessEntry } from "./lib/types";
+  import type { NotificationTarget, ProcessEntry } from "./lib/types";
   import { AI_PROVIDERS, providerRequiresApiKey, type AiProviderKind } from "./lib/types";
   import { detectPlatform, applyThemeTokens, type ThemeId } from "./lib/theme";
   import {
@@ -61,7 +61,6 @@
     automationIntervalSecs,
     aiCacheTtlMinutes,
     theme,
-    tabPanelHeight as tabPanelHeightStore,
     localePreference,
     loadPreferences,
     initPreferenceSubscriptions,
@@ -83,7 +82,6 @@
     browserTabsCollapsedStore,
     aiChatCollapsedStore,
     aiConfigCollapsedStore,
-    layoutModeStore,
     dashboardLayout,
   } from "./stores/preferences";
   import { ipcValidateApiKey, ipcCheckApiKey, ipcGetApiKeyStatus, ipcClearAiCache, ipcGetWindowVisible } from "./lib/ipc";
@@ -203,30 +201,6 @@
     event.stopPropagation();
   }
 
-  // Resizable tab panel (backed by store for persistence)
-  let tabPanelHeight = $state($tabPanelHeightStore);
-  let dragging = $state(false);
-  let dragStartY = 0;
-  let dragStartHeight = 0;
-  let aiChatPanelHeight = $state(220);
-  let aiChatDragging = $state(false);
-  let aiChatDragStartY = 0;
-  let aiChatDragStartHeight = 0;
-
-  // Section resize heights
-  let networkMapExtraHeight = $state(0);
-  let aiChatExtraHeight = $state(0);
-
-  function resizeSection(section: "tabs" | "network" | "aichat", delta: number) {
-    if (section === "tabs") {
-      tabPanelHeight = Math.max(80, Math.min(tabPanelHeight + delta, 800));
-    } else if (section === "network") {
-      networkMapExtraHeight = Math.max(-200, Math.min(networkMapExtraHeight + delta, 400));
-    } else if (section === "aichat") {
-      aiChatExtraHeight = Math.max(-100, Math.min(aiChatExtraHeight + delta, 400));
-    }
-  }
-
   // Platform detection for OS-specific styles
   let platform = $state<"macos" | "windows" | "linux">("macos");
 
@@ -257,17 +231,6 @@
     }
   });
 
-  // Sync local to store when resizing
-  $effect(() => {
-    const h = tabPanelHeight;
-    if (h !== untrack(() => $tabPanelHeightStore)) $tabPanelHeightStore = h;
-  });
-  // Sync store to local on load
-  $effect(() => {
-    const h = $tabPanelHeightStore;
-    if (h !== untrack(() => tabPanelHeight)) tabPanelHeight = h;
-  });
-
   // Heavy tab modules (and their polling) load only once their tab is opened.
   $effect(() => {
     if (activeTab === "browser") untrack(loadChromeTabManager);
@@ -277,67 +240,6 @@
       untrack(loadAIConfigPanel);
     }
   });
-  function onDividerMousedown(e: MouseEvent) {
-    e.preventDefault();
-    dragging = true;
-    dragStartY = e.clientY;
-    dragStartHeight = tabPanelHeight;
-    window.addEventListener("mousemove", onDividerMousemove);
-    window.addEventListener("mouseup", onDividerMouseup);
-  }
-
-  function onDividerMousemove(e: MouseEvent) {
-    const delta = e.clientY - dragStartY;
-    tabPanelHeight = Math.max(40, Math.min(dragStartHeight + delta, window.innerHeight - 200));
-  }
-
-  function onDividerMouseup() {
-    dragging = false;
-    window.removeEventListener("mousemove", onDividerMousemove);
-    window.removeEventListener("mouseup", onDividerMouseup);
-  }
-
-  function onDividerKeydown(event: KeyboardEvent) {
-    const step = event.shiftKey ? 40 : 20;
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      tabPanelHeight = Math.max(40, tabPanelHeight - step);
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      tabPanelHeight = Math.min(window.innerHeight - 200, tabPanelHeight + step);
-    }
-  }
-
-  function onAiChatDividerMousedown(e: MouseEvent) {
-    e.preventDefault();
-    aiChatDragging = true;
-    aiChatDragStartY = e.clientY;
-    aiChatDragStartHeight = aiChatPanelHeight;
-    window.addEventListener("mousemove", onAiChatDividerMousemove);
-    window.addEventListener("mouseup", onAiChatDividerMouseup);
-  }
-
-  function onAiChatDividerMousemove(e: MouseEvent) {
-    const delta = e.clientY - aiChatDragStartY;
-    aiChatPanelHeight = Math.max(140, Math.min(aiChatDragStartHeight + delta, 640));
-  }
-
-  function onAiChatDividerMouseup() {
-    aiChatDragging = false;
-    window.removeEventListener("mousemove", onAiChatDividerMousemove);
-    window.removeEventListener("mouseup", onAiChatDividerMouseup);
-  }
-
-  function onAiChatDividerKeydown(event: KeyboardEvent) {
-    const step = event.shiftKey ? 40 : 20;
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      aiChatPanelHeight = Math.max(140, aiChatPanelHeight - step);
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      aiChatPanelHeight = Math.min(640, aiChatPanelHeight + step);
-    }
-  }
 
   // AI settings modal state
   let showSettings = $state(false);
@@ -622,6 +524,12 @@
     );
 
     registerUnlistener(
+      listen<NotificationTarget>("notification-opened", (event) => {
+        openNotificationTarget(event.payload);
+      }),
+    );
+
+    registerUnlistener(
       listen("hidden-to-tray", () => {
         toast.info(t("tray.stillRunningTitle"), t("tray.stillRunningBody"), 8000);
       }),
@@ -644,10 +552,6 @@
       window.removeEventListener("focus", onWindowFocus);
       stopPolling();
       clearTimeout(debounceTimer);
-      window.removeEventListener("mousemove", onDividerMousemove);
-      window.removeEventListener("mouseup", onDividerMouseup);
-      window.removeEventListener("mousemove", onAiChatDividerMousemove);
-      window.removeEventListener("mouseup", onAiChatDividerMouseup);
       unsubPrefs?.();
       unsubLocale();
       unsubInterval?.();
@@ -784,6 +688,21 @@
     closeAllModals();
     loadZombieKiller();
     showZombieKiller = true;
+  }
+
+  /** A click on an OS notification opens what it was about (#190). */
+  function openNotificationTarget(target: NotificationTarget) {
+    if (target.view === "automations") {
+      showAutomations = false;
+      toggleAutomations();
+    } else if (target.view === "zombieKiller") {
+      showZombieKiller = false;
+      toggleZombieKiller();
+    } else {
+      const proc = get(processes).find((p) => p.pid === target.pid && p.name === target.name);
+      if (proc) inspectProcess(proc);
+      else toast.info(t("alerts.title"), t("alerts.notificationProcessGone", { name: target.name, pid: target.pid }));
+    }
   }
 
   function openPlugins() {
@@ -1140,16 +1059,6 @@
 
         <div class="settings-divider"></div>
         <div class="settings-section-label">{t("settings.appearance")}</div>
-        <div class="settings-row">
-          <label class="settings-label" for="layout-mode-select">{t("settings.layoutMode")}</label>
-          <div class="settings-field-stack">
-            <select id="layout-mode-select" class="settings-select" value={$layoutModeStore} onchange={(e: Event) => { $layoutModeStore = (e.target as HTMLSelectElement).value as "tabs" | "split"; }}>
-              <option value="tabs">{t("settings.layoutTabs")}</option>
-              <option value="split">{t("settings.layoutSplit")}</option>
-            </select>
-            <span class="settings-hint">{t("settings.layoutModeHelp")}</span>
-          </div>
-        </div>
         <div class="settings-row">
           <label class="settings-label" for="user-mode-select">{t("common.userView")}</label>
           <div class="settings-field-stack">

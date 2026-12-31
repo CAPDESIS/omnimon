@@ -1,4 +1,5 @@
 import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { get } from "svelte/store";
 import type { NetworkConnection } from "../../lib/types";
 import type { MetricsSnapshot } from "../../stores/metricsHistory";
 
@@ -11,6 +12,7 @@ const { mockChartRecords } = vi.hoisted(() => {
     mockChartRecords: [] as Array<{
       fitContent: ReturnType<typeof vi.fn>;
       series: SeriesRecord[];
+      options: Array<Record<string, unknown>>;
     }>,
   };
 });
@@ -22,11 +24,18 @@ vi.mock("lightweight-charts", async () => {
       setData: vi.fn(),
       update: vi.fn(),
     });
-    const record = { fitContent, series: [makeSeries(), makeSeries()] };
+    const record = {
+      fitContent,
+      series: [makeSeries(), makeSeries()],
+      options: [] as Array<Record<string, unknown>>,
+    };
     mockChartRecords.push(record);
     let seriesIndex = 0;
     return {
-      addSeries: () => record.series[seriesIndex++],
+      addSeries: (_type: unknown, options: Record<string, unknown>) => {
+        record.options.push(options);
+        return record.series[seriesIndex++];
+      },
       timeScale: () => ({ fitContent }),
       applyOptions: vi.fn(),
       remove: vi.fn(),
@@ -44,6 +53,7 @@ const {
   mockNetworkTelemetryStatus,
   mockMetricsHistory,
   mockTheme,
+  mockNetworkPanelHeight,
 } = vi.hoisted(() => {
   const { writable } = require("svelte/store") as typeof import("svelte/store");
   return {
@@ -59,6 +69,7 @@ const {
     }),
     mockMetricsHistory: writable<MetricsSnapshot[]>([]),
     mockTheme: writable("dark"),
+    mockNetworkPanelHeight: writable(280),
   };
 });
 
@@ -73,6 +84,7 @@ vi.mock("../../stores/metricsHistory", () => ({
 
 vi.mock("../../stores/preferences", () => ({
   theme: mockTheme,
+  networkPanelHeight: mockNetworkPanelHeight,
   networkAlertRules: (() => {
     const { writable } = require("svelte/store") as typeof import("svelte/store");
     return writable([]);
@@ -332,6 +344,31 @@ describe("NetworkMap traffic chart sync (#308)", () => {
     mockChartRecords.length = 0;
   });
 
+  // lightweight-charts parses these strings: appending a hex alpha to an
+  // rgb() or hsl() theme color produces one it rejects.
+  it("builds the area fills from rgb() and hsl() theme colors (#132)", async () => {
+    const root = document.documentElement;
+    root.style.setProperty("--chart-net-rx", "rgb(10, 20, 30)");
+    root.style.setProperty("--chart-net-tx", "hsl(0, 100%, 50%)");
+    try {
+      mockMetricsHistory.set([snap(1000)]);
+      await renderTrafficTab();
+
+      const [rx, tx] = mockChartRecords[0].options;
+      expect(rx).toMatchObject({
+        topColor: "rgba(10, 20, 30, 0.251)",
+        bottomColor: "rgba(10, 20, 30, 0.020)",
+      });
+      expect(tx).toMatchObject({
+        topColor: "rgba(255, 0, 0, 0.251)",
+        bottomColor: "rgba(255, 0, 0, 0.020)",
+      });
+    } finally {
+      root.style.removeProperty("--chart-net-rx");
+      root.style.removeProperty("--chart-net-tx");
+    }
+  });
+
   it("syncs incrementally at the 300-point cap without repeated setData/fitContent", async () => {
     mockMetricsHistory.set(Array.from({ length: 300 }, (_, i) => snap(1000 + i)));
     mockChartRecords.length = 0;
@@ -378,6 +415,30 @@ describe("NetworkMap traffic chart sync (#308)", () => {
     await waitFor(() => expect(rx.update).toHaveBeenCalledTimes(1));
     expect(rx.update).toHaveBeenCalledWith({ time: 991, value: 1 });
     expect(rx.setData).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens at the saved panel height and saves a resize", async () => {
+    mockNetworkPanelHeight.set(400);
+    const { unmount } = render(NetworkMap);
+    const divider = document.querySelector(".netmap-resize-divider")!;
+    expect(divider.getAttribute("aria-valuenow")).toBe("400");
+
+    await fireEvent.keyDown(divider, { key: "ArrowDown" });
+    expect(get(mockNetworkPanelHeight)).toBe(420);
+
+    await fireEvent.mouseDown(divider, { clientY: 100 });
+    await fireEvent.mouseMove(window, { clientY: 130 });
+    await fireEvent.mouseUp(window);
+    expect(get(mockNetworkPanelHeight)).toBe(450);
+    unmount();
+
+    // A hand-edited file can hold a value the panel does not allow.
+    mockNetworkPanelHeight.set(150);
+    render(NetworkMap);
+    expect(
+      document.querySelector(".netmap-resize-divider")!.getAttribute("aria-valuenow"),
+    ).toBe("180");
+    mockNetworkPanelHeight.set(280);
   });
 
   it("removes window drag listeners on unmount during resize", async () => {

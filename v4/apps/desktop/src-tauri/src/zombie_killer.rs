@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
@@ -12,6 +12,7 @@ use tauri_plugin_store::StoreExt;
 
 use crate::{read_ui_locale, UiLocale};
 
+use macmon_core::notification_target::NotificationTarget;
 use macmon_core::zombie_killer::{self, ZombieCandidate, ZombieKillerConfig};
 
 const STORE_FILE: &str = "zombie_killer.json";
@@ -28,6 +29,10 @@ const _: () = assert!(MAX_NOTIFICATIONS_PER_TICK <= 10);
 
 static CONFIG: OnceLock<Arc<RwLock<ZombieKillerConfig>>> = OnceLock::new();
 static CURRENT_ZOMBIES: OnceLock<Arc<RwLock<Vec<ZombieCandidate>>>> = OnceLock::new();
+/// `(pid, start_time)` pairs killed by user IPC (`kill_zombie`/`kill_all_zombies`)
+/// since the last tick snapshot finished promotion. Always locked *after*
+/// `CURRENT_ZOMBIES` so lock ordering stays fixed.
+static RECENTLY_KILLED: OnceLock<Mutex<HashSet<ProcessKey>>> = OnceLock::new();
 static CONFIG_LOADED: OnceLock<Arc<RwLock<bool>>> = OnceLock::new();
 /// Reentry guard: calling `start_engine` twice (e.g. on setup re-run) is a no-op.
 static ENGINE_STARTED: AtomicBool = AtomicBool::new(false);
@@ -48,6 +53,55 @@ fn zombies_handle() -> Arc<RwLock<Vec<ZombieCandidate>>> {
     CURRENT_ZOMBIES
         .get_or_init(|| Arc::new(RwLock::new(Vec::new())))
         .clone()
+}
+
+fn recently_killed_handle() -> &'static Mutex<HashSet<ProcessKey>> {
+    RECENTLY_KILLED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn record_killed_and_retain(
+    zombies_lock: &RwLock<Vec<ZombieCandidate>>,
+    killed_lock: &Mutex<HashSet<ProcessKey>>,
+    killed_keys: &HashSet<ProcessKey>,
+) {
+    if killed_keys.is_empty() {
+        return;
+    }
+    let mut zombies = write_lock_or_recover(zombies_lock);
+    let mut recently_killed = killed_lock.lock().unwrap_or_else(|e| {
+        killed_lock.clear_poison();
+        e.into_inner()
+    });
+    recently_killed.extend(killed_keys.iter().copied());
+    zombies.retain(|z| !killed_keys.contains(&(z.pid, z.start_time)));
+}
+
+/// Replace the published zombie list with `confirmed`, excluding any process
+/// killed during this tick (either by auto-kill or by a concurrent user kill).
+/// Prunes `recently_killed` to keys present in the raw `confirmed` snapshot so
+/// the set cannot grow unbounded across ticks.
+fn apply_confirmed_zombies(
+    zombies_lock: &RwLock<Vec<ZombieCandidate>>,
+    killed_lock: &Mutex<HashSet<ProcessKey>>,
+    confirmed: Vec<ZombieCandidate>,
+    auto_killed: &HashSet<ProcessKey>,
+) -> Vec<ZombieCandidate> {
+    let mut zombies = write_lock_or_recover(zombies_lock);
+    let mut recently_killed = killed_lock.lock().unwrap_or_else(|e| {
+        killed_lock.clear_poison();
+        e.into_inner()
+    });
+    let raw_keys: HashSet<ProcessKey> = confirmed.iter().map(|z| (z.pid, z.start_time)).collect();
+    let visible: Vec<ZombieCandidate> = confirmed
+        .into_iter()
+        .filter(|z| {
+            let key = (z.pid, z.start_time);
+            !auto_killed.contains(&key) && !recently_killed.contains(&key)
+        })
+        .collect();
+    recently_killed.retain(|key| raw_keys.contains(key) && !auto_killed.contains(key));
+    *zombies = visible.clone();
+    visible
 }
 
 fn write_lock_or_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
@@ -89,22 +143,36 @@ fn load_config_once(app: &AppHandle) {
     *loaded = true;
 }
 
-fn save_config(app: &AppHandle, config: &ZombieKillerConfig) {
-    match app.store(STORE_FILE) {
-        Ok(store) => {
-            match serde_json::to_value(config) {
-                Ok(value) => store.set(CONFIG_KEY, value),
-                Err(e) => {
-                    tracing::error!("[zombie_killer] serialize config failed: {e}");
-                    return;
-                }
-            }
-            if let Err(e) = store.save() {
-                tracing::error!("[zombie_killer] store save failed: {e}");
-            }
-        }
-        Err(e) => tracing::error!("[zombie_killer] store open failed on save: {e}"),
-    }
+fn save_config(app: &AppHandle, config: &ZombieKillerConfig) -> Result<(), String> {
+    let store = app.store(STORE_FILE).map_err(|e| {
+        tracing::error!("[zombie_killer] store open failed on save: {e}");
+        format!("failed to open zombie killer store: {e}")
+    })?;
+    let value = serde_json::to_value(config).map_err(|e| {
+        tracing::error!("[zombie_killer] serialize config failed: {e}");
+        format!("failed to serialize zombie killer config: {e}")
+    })?;
+    store.set(CONFIG_KEY, value);
+    store.save().map_err(|e| {
+        tracing::error!("[zombie_killer] store save failed: {e}");
+        format!("failed to save zombie killer store: {e}")
+    })
+}
+
+fn set_config_with_persist<F>(
+    config_lock: &RwLock<ZombieKillerConfig>,
+    config: ZombieKillerConfig,
+    persist: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&ZombieKillerConfig) -> Result<(), String>,
+{
+    let sanitized = zombie_killer::sanitize_config(config);
+    // Persist before updating in-memory state so a failed write never leaves
+    // runtime config silently diverged from disk (#165).
+    persist(&sanitized)?;
+    *write_lock_or_recover(config_lock) = sanitized;
+    Ok(())
 }
 
 fn notification_title(locale: UiLocale, killed: bool) -> &'static str {
@@ -150,10 +218,10 @@ pub fn set_zombie_killer_config(app: AppHandle, config: ZombieKillerConfig) -> R
         &macmon_core::rate_limit::profiles::CONFIG,
     )?;
     load_config_once(&app);
-    let sanitized = zombie_killer::sanitize_config(config);
-    *write_lock_or_recover(&config_handle()) = sanitized.clone();
-    save_config(&app, &sanitized);
-    Ok(())
+    let config_arc = config_handle();
+    set_config_with_persist(&config_arc, config, |sanitized| {
+        save_config(&app, sanitized)
+    })
 }
 
 #[tauri::command]
@@ -192,8 +260,8 @@ pub fn kill_zombie(pid: u32, start_time: u64) -> Result<macmon_core::killer::Kil
     let result = macmon_core::killer::kill_process_identified(expected, &never_kill)
         .map_err(|e| e.to_string())?;
     let zombies_arc = zombies_handle();
-    let mut zombies = write_lock_or_recover(&zombies_arc);
-    zombies.retain(|z| !(z.pid == pid && z.start_time == start_time));
+    let killed_keys: HashSet<ProcessKey> = [(pid, start_time)].into_iter().collect();
+    record_killed_and_retain(&zombies_arc, recently_killed_handle(), &killed_keys);
     Ok(result)
 }
 
@@ -251,8 +319,7 @@ pub fn kill_all_zombies(
     }
     if !killed_keys.is_empty() {
         let zombies_arc = zombies_handle();
-        let mut current = write_lock_or_recover(&zombies_arc);
-        current.retain(|z| !killed_keys.contains(&(z.pid, z.start_time)));
+        record_killed_and_retain(&zombies_arc, recently_killed_handle(), &killed_keys);
     }
     Ok(results)
 }
@@ -349,6 +416,7 @@ fn run_tick(
     });
 
     let mut notifications_sent = 0usize;
+    let mut auto_killed: HashSet<ProcessKey> = HashSet::new();
     for z in &confirmed {
         let key: ProcessKey = (z.pid, z.start_time);
         if notified.contains(&key) {
@@ -362,6 +430,7 @@ fn run_tick(
                 // Leave it un-notified so we try again next tick.
                 continue;
             }
+            auto_killed.insert(key);
         }
 
         if notifications_sent < MAX_NOTIFICATIONS_PER_TICK
@@ -372,18 +441,21 @@ fn run_tick(
                 app,
                 notification_title(locale, is_kill),
                 &notification_body(locale, is_kill, &z.name, z.pid),
+                &NotificationTarget::ZombieKiller,
             );
             notifications_sent += 1;
         }
         notified.insert(key);
     }
 
-    {
-        let zombies_arc = zombies_handle();
-        let mut zombies = write_lock_or_recover(&zombies_arc);
-        *zombies = confirmed.clone();
-    }
-    if let Err(e) = app.emit(EVENT_ZOMBIES_UPDATED, &confirmed) {
+    let zombies_arc = zombies_handle();
+    let visible = apply_confirmed_zombies(
+        &zombies_arc,
+        recently_killed_handle(),
+        confirmed,
+        &auto_killed,
+    );
+    if let Err(e) = app.emit(EVENT_ZOMBIES_UPDATED, &visible) {
         tracing::warn!("[zombie_killer] emit update failed: {e}");
     }
 }
@@ -648,5 +720,93 @@ mod tests {
         );
         let keys: Vec<(u32, u64)> = full.iter().map(|z| (z.pid, z.start_time)).collect();
         assert_eq!(keys, vec![(100, 1000), (200, 2000)]);
+    }
+
+    #[test]
+    fn set_config_with_persist_keeps_previous_config_on_error() {
+        let initial = ZombieKillerConfig::default();
+        let lock = RwLock::new(initial.clone());
+        let updated = ZombieKillerConfig {
+            enabled: !initial.enabled,
+            sustained_secs: initial.sustained_secs + 30,
+            ..initial.clone()
+        };
+
+        let err = set_config_with_persist(&lock, updated, |_| Err("disk full".to_string()))
+            .expect_err("failed persist must return Err");
+        assert!(err.contains("disk full"));
+        assert_eq!(read_lock_or_recover(&lock).enabled, initial.enabled);
+        assert_eq!(
+            read_lock_or_recover(&lock).sustained_secs,
+            initial.sustained_secs
+        );
+    }
+
+    #[test]
+    fn set_config_with_persist_updates_config_on_success() {
+        let initial = ZombieKillerConfig::default();
+        let lock = RwLock::new(initial.clone());
+        let updated = ZombieKillerConfig {
+            enabled: !initial.enabled,
+            sustained_secs: initial.sustained_secs + 60,
+            ..initial.clone()
+        };
+
+        let mut persisted_secs = None;
+        set_config_with_persist(&lock, updated, |cfg| {
+            persisted_secs = Some(cfg.sustained_secs);
+            Ok(())
+        })
+        .expect("successful persist returns Ok");
+        assert_eq!(persisted_secs, Some(initial.sustained_secs + 60));
+        assert_eq!(read_lock_or_recover(&lock).enabled, !initial.enabled);
+    }
+
+    #[test]
+    fn apply_confirmed_zombies_does_not_resurrect_killed_process() {
+        fn zombie(pid: u32, start_time: u64) -> ZombieCandidate {
+            ZombieCandidate {
+                pid,
+                name: format!("p{pid}"),
+                exec_name: format!("p{pid}"),
+                exe_path: None,
+                cpu_pct: 95.0,
+                memory_bytes: 1024,
+                age_secs: 120,
+                reason: macmon_core::zombie_killer::ZombieReason::CpuSustained,
+                start_time,
+            }
+        }
+
+        let zombies_lock = RwLock::new(vec![zombie(10, 100), zombie(20, 200)]);
+        let killed_lock = Mutex::new(HashSet::new());
+
+        // Simulate user killing (10, 100) while a tick snapshot containing both
+        // (10, 100) and (20, 200) is already in flight, and auto-kill terminating (20, 200).
+        let user_killed: HashSet<ProcessKey> = [(10, 100)].into_iter().collect();
+        record_killed_and_retain(&zombies_lock, &killed_lock, &user_killed);
+
+        let auto_killed: HashSet<ProcessKey> = [(20, 200)].into_iter().collect();
+        let confirmed = vec![zombie(10, 100), zombie(20, 200), zombie(30, 300)];
+        let visible = apply_confirmed_zombies(&zombies_lock, &killed_lock, confirmed, &auto_killed);
+
+        let keys: Vec<ProcessKey> = visible.iter().map(|z| (z.pid, z.start_time)).collect();
+        assert_eq!(keys, vec![(30, 300)]);
+        assert_eq!(
+            read_lock_or_recover(&zombies_lock)
+                .iter()
+                .map(|z| (z.pid, z.start_time))
+                .collect::<Vec<_>>(),
+            vec![(30, 300)]
+        );
+        // On a subsequent tick where (10, 100) is gone from `confirmed`, the
+        // tombstone is pruned so memory does not grow unbounded.
+        let _ = apply_confirmed_zombies(
+            &zombies_lock,
+            &killed_lock,
+            vec![zombie(30, 300)],
+            &HashSet::new(),
+        );
+        assert!(killed_lock.lock().unwrap().is_empty());
     }
 }

@@ -9,7 +9,16 @@ use std::time::Instant;
 
 /// Cached browser tabs — refreshed in background, served instantly.
 /// Wrapped in Arc so concurrent reads clone the Arc (O(1)) instead of the Vec.
-pub(crate) static TAB_CACHE: OnceLock<Mutex<(Arc<Vec<BrowserTab>>, Instant)>> = OnceLock::new();
+///
+/// The stamp is `fetched_at`: when the refresh that produced the
+/// current tabs STARTED (not when it finished storing, #165 H7), so a
+/// slow AppleScript/CDP round-trip cannot make old data look fresh.
+pub(crate) struct TabCacheEntry {
+    pub(crate) tabs: Arc<Vec<BrowserTab>>,
+    pub(crate) fetched_at: Instant,
+}
+
+pub(crate) static TAB_CACHE: OnceLock<Mutex<TabCacheEntry>> = OnceLock::new();
 
 /// How often to actually run AppleScript/CDP (seconds).
 pub(crate) const TAB_CACHE_TTL_SECS: u64 = 5;
@@ -19,23 +28,52 @@ pub(crate) fn instant_ago(d: std::time::Duration) -> Instant {
     Instant::now().checked_sub(d).unwrap_or_else(Instant::now)
 }
 
-pub(crate) fn tab_cache() -> &'static Mutex<(Arc<Vec<BrowserTab>>, Instant)> {
+pub(crate) fn tab_cache() -> &'static Mutex<TabCacheEntry> {
     TAB_CACHE.get_or_init(|| {
-        Mutex::new((
-            Arc::new(Vec::new()),
-            instant_ago(std::time::Duration::from_secs(TAB_CACHE_TTL_SECS + 1)),
-        ))
+        Mutex::new(TabCacheEntry {
+            tabs: Arc::new(Vec::new()),
+            fetched_at: instant_ago(std::time::Duration::from_secs(TAB_CACHE_TTL_SECS + 1)),
+        })
     })
 }
 
 #[inline]
-pub(crate) fn acquire_tab_cache() -> std::sync::MutexGuard<'static, (Arc<Vec<BrowserTab>>, Instant)>
-{
+pub(crate) fn acquire_tab_cache() -> std::sync::MutexGuard<'static, TabCacheEntry> {
     tab_cache().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Prevents multiple concurrent tab refreshes.
 pub(crate) static TAB_REFRESH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// Try to become the single in-flight tab refresh (#165 H7). Returns
+/// true only for the first caller; everyone else must serve the
+/// cached snapshot. Extracted so the single-winner contract is
+/// testable without driving real AppleScript/CDP refreshes.
+pub(crate) fn try_acquire_tab_refresh() -> bool {
+    !TAB_REFRESH_IN_PROGRESS.swap(true, Ordering::SeqCst)
+}
+
+/// Release the single-flight refresh slot (#165 H7).
+pub(crate) fn release_tab_refresh() {
+    TAB_REFRESH_IN_PROGRESS.store(false, Ordering::SeqCst);
+}
+
+/// Store a refreshed snapshot stamped with its refresh-START instant
+/// (#165 H7). Returns false (and does not touch the cache) when a
+/// newer generation already stored fresher data, so a slow refresh
+/// can neither regress the tabs nor re-freshen them.
+pub(crate) fn store_refreshed_tabs(
+    cache: &mut TabCacheEntry,
+    refreshed: Arc<Vec<BrowserTab>>,
+    refresh_started_at: Instant,
+) -> bool {
+    if cache.fetched_at > refresh_started_at {
+        return false;
+    }
+    cache.tabs = refreshed;
+    cache.fetched_at = refresh_started_at;
+    true
+}
 
 /// Browsers a tab refresh asks. Only macOS narrows the list: its provider runs
 /// one `osascript` per browser, while the others ask a debugging port that
@@ -54,17 +92,23 @@ pub(crate) fn refresh_tab_cache_if_stale() -> Arc<Vec<BrowserTab>> {
     // Check staleness under lock, then drop lock before expensive work.
     {
         let cache = acquire_tab_cache();
-        if cache.1.elapsed().as_secs() < TAB_CACHE_TTL_SECS {
-            return Arc::clone(&cache.0);
+        if cache.fetched_at.elapsed().as_secs() < TAB_CACHE_TTL_SECS {
+            return Arc::clone(&cache.tabs);
         }
     }
 
     // Prevent multiple concurrent refreshes — if another thread is already
     // refreshing, return the (stale) cached data instead of blocking.
-    if TAB_REFRESH_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+    if !try_acquire_tab_refresh() {
         let cache = acquire_tab_cache();
-        return Arc::clone(&cache.0);
+        return Arc::clone(&cache.tabs);
     }
+
+    // The refresh generation starts NOW (#165 H7): the stamp stored
+    // with the result is this start instant, never `Instant::now()`
+    // at store time — a multi-second AppleScript/CDP round-trip must
+    // not make its (already aged) data look freshly fetched.
+    let refresh_started_at = Instant::now();
 
     // Expensive AppleScript/CDP work happens outside the Mutex.
     // Wrapped in catch_unwind so a panic here resets the flag instead of
@@ -89,22 +133,30 @@ pub(crate) fn refresh_tab_cache_if_stale() -> Arc<Vec<BrowserTab>> {
         Ok(t) => t,
         Err(_) => {
             tracing::error!("[tab-cache] panic during tab refresh — returning stale cache");
-            TAB_REFRESH_IN_PROGRESS.store(false, Ordering::SeqCst);
+            release_tab_refresh();
             let cache = acquire_tab_cache();
-            return Arc::clone(&cache.0);
+            return Arc::clone(&cache.tabs);
         }
     };
 
     let arc_tabs = Arc::new(tabs);
 
-    // Re-acquire lock to update cache.
+    // Re-acquire lock to update cache. Only stamp it fresh if no
+    // other refresh stored newer data while this one ran (#165 H7):
+    // a slow refresh must not overwrite/refresh a newer entry.
     {
         let mut cache = acquire_tab_cache();
-        cache.0 = Arc::clone(&arc_tabs);
-        cache.1 = Instant::now();
+        if !store_refreshed_tabs(&mut cache, Arc::clone(&arc_tabs), refresh_started_at) {
+            // A concurrent refresh already stored fresher data; serve
+            // that instead of ours so callers never regress.
+            let fresh = Arc::clone(&cache.tabs);
+            drop(cache);
+            release_tab_refresh();
+            return fresh;
+        }
     }
 
-    TAB_REFRESH_IN_PROGRESS.store(false, Ordering::SeqCst);
+    release_tab_refresh();
     arc_tabs
 }
 
@@ -113,13 +165,18 @@ pub(crate) fn should_spawn_tab_refresh(stale: bool, in_progress: bool) -> bool {
 }
 
 /// IPC: List open browser tabs — returns from cache, refreshes in background if stale.
+///
+/// Returns `Arc<Vec<BrowserTab>>` (#165 H7): Tauri serializes the
+/// `Arc` transparently at IPC time, so callers pay no O(n) Vec clone
+/// on every poll (the old `try_unwrap` + clone fallback cloned the
+/// whole tab list whenever a background refresh held a reference).
 #[tauri::command]
 #[tracing::instrument(skip_all)]
-pub(crate) fn get_browser_tabs() -> Result<Vec<BrowserTab>, String> {
+pub(crate) fn get_browser_tabs() -> Result<Arc<Vec<BrowserTab>>, String> {
     // Return cached data instantly — Arc clone is O(1)
     let cache = acquire_tab_cache();
-    let tabs = Arc::clone(&cache.0);
-    let stale = cache.1.elapsed().as_secs() >= TAB_CACHE_TTL_SECS;
+    let tabs = Arc::clone(&cache.tabs);
+    let stale = cache.fetched_at.elapsed().as_secs() >= TAB_CACHE_TTL_SECS;
     drop(cache);
 
     // If stale, refresh in background thread (don't block IPC). Skip the spawn
@@ -131,8 +188,7 @@ pub(crate) fn get_browser_tabs() -> Result<Vec<BrowserTab>, String> {
         });
     }
 
-    // Unwrap Arc: if we're the sole owner, avoid clone; otherwise clone the Vec
-    Ok(Arc::try_unwrap(tabs).unwrap_or_else(|arc| (*arc).clone()))
+    Ok(tabs)
 }
 
 /// Validates and prepares a browser tab for IPC operations.

@@ -14,7 +14,10 @@ from pathlib import Path, PurePosixPath
 try:
     import yaml
 except ImportError:
-    sys.exit("PyYAML required: python3 -c 'import yaml' failed")
+    sys.exit(
+        "PyYAML required: install it (`pip install pyyaml` in a venv, or "
+        "`apt-get install python3-yaml`) and re-run with the same interpreter"
+    )
 
 # The one condition that may skip a job: pull requests opened from forks.
 FORK_GUARD = (

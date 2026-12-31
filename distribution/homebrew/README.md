@@ -8,6 +8,16 @@ The Homebrew tap repo is [`chochy2001/homebrew-omnimon`](https://github.com/choc
 
 - `Casks/omnimon.rb` — Desktop app Cask (v4 Tauri app)
 
+> Canonical-org note (#141): the app repo is `CAPDESIS/omnimon`, but the tap
+> lives in the personal account on purpose — there is no
+> `CAPDESIS/homebrew-omnimon`. The `brew tap chochy2001/omnimon` line below
+> (and in `README.md`) is therefore **not** a divergent-org typo and must not
+> be "fixed" to CAPDESIS without first migrating the tap. The livecheck in
+> `omnimon.rb` already points at `CAPDESIS/omnimon` releases. Migrating the
+> tap to the org is an operator task (create `CAPDESIS/homebrew-omnimon`,
+> move the cask, repoint the Brew Audit workflow). This PR does not close
+> #141: the tap migration stays open there.
+
 ## Releasing a New Version
 
 When publishing a new release:

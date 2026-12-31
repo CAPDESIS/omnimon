@@ -13,10 +13,18 @@ import {
   aiDailyLimit,
 } from "../../stores/preferences";
 import { get } from "svelte/store";
+import { tick } from "svelte";
 
 const mockedInvoke = vi.mocked(invoke);
-const { mockConfirmAction } = vi.hoisted(() => ({
+const { mockConfirmAction, mockIsPermissionGranted, mockRequestPermission } = vi.hoisted(() => ({
   mockConfirmAction: vi.fn(async () => true),
+  mockIsPermissionGranted: vi.fn(async () => false),
+  mockRequestPermission: vi.fn(async () => "denied" as NotificationPermission),
+}));
+
+vi.mock("@tauri-apps/plugin-notification", () => ({
+  isPermissionGranted: mockIsPermissionGranted,
+  requestPermission: mockRequestPermission,
 }));
 
 vi.mock("../../lib/confirm", () => ({
@@ -37,6 +45,10 @@ describe("ProfileSettings", () => {
     mockedInvoke.mockResolvedValue([0, 200]);
     mockConfirmAction.mockReset();
     mockConfirmAction.mockResolvedValue(true);
+    mockIsPermissionGranted.mockReset();
+    mockIsPermissionGranted.mockResolvedValue(false);
+    mockRequestPermission.mockReset();
+    mockRequestPermission.mockResolvedValue("denied");
   });
 
   it("renders all controls", () => {
@@ -188,6 +200,80 @@ describe("ProfileSettings", () => {
     expect(() => render(ProfileSettings)).not.toThrow();
     await waitFor(() => {
       expect(mockedInvoke).toHaveBeenCalledWith("get_ai_daily_usage");
+    });
+  });
+
+  // The desktop plugin answers "granted" whatever the system settings say (#190).
+  it("does not claim a permission the desktop plugin cannot know", async () => {
+    mockIsPermissionGranted.mockResolvedValueOnce(true);
+    render(ProfileSettings);
+    await waitFor(() => {
+      expect(mockIsPermissionGranted).toHaveBeenCalledTimes(1);
+    });
+    await tick();
+    expect(screen.getByText(/allow notifications for OmniMon in your system settings/i)).toBeInTheDocument();
+    expect(screen.queryByText(/permission is granted/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Request permission/i })).not.toBeInTheDocument();
+  });
+
+  it("prompts for OS notification permission on click and drops the warning", async () => {
+    mockIsPermissionGranted.mockResolvedValueOnce(false);
+    mockRequestPermission.mockResolvedValueOnce("granted");
+    render(ProfileSettings);
+
+    const requestBtn = await screen.findByRole("button", { name: /Request permission/i });
+    expect(screen.getByTestId("notif-permission-status")).toHaveTextContent(
+      /permission is not granted/i,
+    );
+
+    await fireEvent.click(requestBtn);
+    await waitFor(() => {
+      expect(mockRequestPermission).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("notif-permission-status")).not.toBeInTheDocument();
+    });
+  });
+
+  it("keeps denied status when permission request is declined", async () => {
+    mockIsPermissionGranted.mockResolvedValueOnce(false);
+    mockRequestPermission.mockResolvedValueOnce("denied");
+    render(ProfileSettings);
+
+    const requestBtn = await screen.findByRole("button", { name: /Request permission/i });
+    await fireEvent.click(requestBtn);
+    await waitFor(() => {
+      expect(mockRequestPermission).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("notif-permission-status")).toHaveTextContent(
+        /permission is not granted/i,
+      );
+    });
+    expect(
+      screen.getByText(/allow notifications for OmniMon in your system settings/i),
+    ).toBeInTheDocument();
+  });
+
+  it("falls back to system help when isPermissionGranted fails", async () => {
+    mockIsPermissionGranted.mockRejectedValueOnce(new Error("plugin unavailable"));
+    expect(() => render(ProfileSettings)).not.toThrow();
+    await waitFor(() => {
+      expect(mockIsPermissionGranted).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      screen.getByText(/allow notifications for OmniMon in your system settings/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("notif-permission-status")).not.toBeInTheDocument();
+  });
+
+  it("checks OS notification permission when switched from off to critical", async () => {
+    notificationLevel.set("off");
+    mockIsPermissionGranted.mockResolvedValueOnce(true);
+    render(ProfileSettings);
+    expect(mockIsPermissionGranted).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByText("Power"));
+    expect(get(notificationLevel)).toBe("critical");
+    await waitFor(() => {
+      expect(mockIsPermissionGranted).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("notif-permission-status")).not.toBeInTheDocument();
     });
   });
 });

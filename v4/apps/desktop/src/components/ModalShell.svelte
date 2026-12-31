@@ -14,6 +14,8 @@
     closeOnBackdrop?: boolean;
     closeOnEscape?: boolean;
     manageFocus?: boolean;
+    /** Changes when the same dialog is opened again. */
+    opening?: number;
     children?: Snippet;
   }
 
@@ -29,11 +31,14 @@
     closeOnBackdrop = true,
     closeOnEscape = true,
     manageFocus = true,
+    opening = 0,
     children,
   }: Props = $props();
 
   let panelEl = $state<HTMLDivElement | undefined>();
-  let hasClosed = false;
+  // One close per opening. A dialog reopened while it is still fading out
+  // keeps this instance, so the latch cannot last as long as the instance.
+  let closedOpening: number | undefined;
 
   // Move focus into the dialog on open and return it to the trigger on
   // close (#344), matching ProcessDetailsModal's use of the same helpers.
@@ -54,8 +59,8 @@
   });
 
   function triggerClose() {
-    if (hasClosed) return;
-    hasClosed = true;
+    if (closedOpening === opening) return;
+    closedOpening = opening;
     onclose?.();
   }
 

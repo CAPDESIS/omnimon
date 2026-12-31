@@ -1,20 +1,18 @@
 <!-- fleet-develop:start -->
 ## Integración de cambios
 
-Comprueba `gh variable get FLEET_DEVELOP --repo CAPDESIS/omnimon` y las ramas remotas.
-En modo `active`, crea tu rama desde `origin/develop` y dirige allí cada PR ordinario.
-Prueba localmente el cambio y la regresión. Adjunta comandos y resultados al PR.
-Espera el job `Verify integration diff` correcto para la base y cabecera vigentes.
-Usa `safe-merge.sh` con squash para entrar a develop. Nunca despliegues desde esa rama.
-
-El supervisor forma un lote diario o al reunir diez cambios. Reserva
-`fleet-release/` para el supervisor. La promoción requiere la suite completa sobre
-el candidato, merge con historial, CI del push exacto y comprobación de la entrega.
-Corrige en develop con una regresión. Ante un fallo persistente detén la promoción.
-No relajes pruebas, no compres capacidad y no publiques en tiendas por este flujo.
-
-Durante el piloto conserva la ruta de entrega anterior para el trabajo ordinario.
-Si el estado es desconocido o contradictorio, consulta al supervisor antes de integrar.
+Todo cambio va por PR a `develop`, con la rama creada desde `origin/develop`. `main`
+solo recibe la tanda diaria `develop` -> `main`, donde corre toda la CI, cobertura y
+despliegue. No lances CI pesada para develop: prueba en local y adjunta comandos y
+resultados al PR.
+Comando local: los que corre `.github/workflows/` para la parte que cambias.
+Espera `Verify integration diff` y fusiona con `safe-merge.sh` y squash. Nunca
+despliegues desde develop. Las ramas `fleet-release/` son del supervisor.
+Hotfix directo a main: solo urgencias de producción, con toda la batería; después
+lleva el mismo cambio a develop.
+Alta pendiente: si `gh variable get FLEET_DEVELOP --repo CAPDESIS/omnimon` no existe, la
+admisión de develop falla y nadie promueve. Hasta el alta, el PR va a main con su
+CI completa; no acumules cambios en develop.
 <!-- fleet-develop:end -->
 
 # OmniMon macmon Agent Guide
