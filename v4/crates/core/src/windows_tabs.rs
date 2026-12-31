@@ -268,7 +268,7 @@ fn uia_list_tabs(windows: &[BrowserWindow]) -> Result<Vec<BrowserTab>, String> {
                             if let Ok(item) = items.GetElement(i) {
                                 let name = item
                                     .CurrentName()
-                                    .map(|n| n.to_string())
+                                    .map(|n| n.display().to_string())
                                     .unwrap_or_default();
 
                                 if name.is_empty() {
