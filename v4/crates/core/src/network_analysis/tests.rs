@@ -968,7 +968,11 @@ fn dns_cache_evict_expired_respects_throttle_within_interval() {
 
     cache.evict_expired(); // first call always runs
     assert!(
-        !cache.entries.read().expect("entries lock").contains_key(&first),
+        !cache
+            .entries
+            .read()
+            .expect("entries lock")
+            .contains_key(&first),
         "first evict must run"
     );
 
@@ -982,7 +986,11 @@ fn dns_cache_evict_expired_respects_throttle_within_interval() {
     );
     cache.evict_expired();
     assert!(
-        cache.entries.read().expect("entries lock").contains_key(&second),
+        cache
+            .entries
+            .read()
+            .expect("entries lock")
+            .contains_key(&second),
         "throttled call within the interval must skip the retain"
     );
 }
