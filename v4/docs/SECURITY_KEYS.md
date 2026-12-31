@@ -1,6 +1,11 @@
 # Generación de claves de firma para auto-update (Tauri Updater)
 
-OmniMon usa el Tauri Updater para distribuir actualizaciones firmadas con claves minisign. Esta clave es independiente de la clave Ed25519 que verifica los artefactos de release.
+> **Estado (issues #196, #229):** el auto-update **no está habilitado actualmente**
+> (sin `tauri-plugin-updater`, sin `createUpdaterArtifacts` y sin el secreto
+> `TAURI_SIGNING_PRIVATE_KEY` provisionado en Actions). Este documento aplica
+> cuando se decida activar el updater.
+
+OmniMon reserva la configuración del Tauri Updater para distribuir actualizaciones firmadas con claves minisign. Esta clave es independiente de la clave Ed25519 que verifica los artefactos de release.
 
 ## Generar par de claves
 

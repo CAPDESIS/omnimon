@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,9 +98,13 @@ class WorkflowGraphTests(unittest.TestCase):
         value = self.jobs[job].get("needs", [])
         return [value] if isinstance(value, str) else list(value)
 
-    def test_push_to_main_runs_validation_and_no_tag_trigger(self) -> None:
+    def test_push_to_main_and_develop_runs_validation_and_no_tag_trigger(self) -> None:
+        # PR #585 intentionally runs this workflow on develop as well as main
+        # (fleet develop rollout); the exact list keeps any further branch
+        # addition a deliberate, reviewed contract change.
         self.assertIn("push", self.triggers)
-        self.assertEqual(self.triggers["push"].get("branches"), ["main"])
+        self.assertEqual(self.triggers["push"].get("branches"), ["main", "develop"])
+        self.assertEqual(self.triggers["pull_request"].get("branches"), ["main", "develop"])
         self.assertNotIn("tags", self.triggers["push"])
 
     def test_push_concurrency_is_isolated_per_sha(self) -> None:
@@ -346,7 +351,7 @@ class E2eGuardTests(unittest.TestCase):
                 edit(doc["jobs"])
                 workflow.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
             return subprocess.run(
-                ["python3", str(root / "scripts" / "check-e2e-ci.py")],
+                [sys.executable, str(root / "scripts" / "check-e2e-ci.py")],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -1290,6 +1295,31 @@ class ManifestGenerationTests(unittest.TestCase):
         result = self.run_generator()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("orphan signature", result.stderr)
+
+    def test_manifest_declares_cache_policy_h8(self) -> None:
+        # #160 H8: the serving policy for the signed manifest must be
+        # published without breaking published clients. releases.json is
+        # deserialized by released builds with deny_unknown_fields
+        # (crates/core/src/crypto.rs ReleaseManifest), so the policy rides
+        # in a SEPARATE sidecar (releases.cache.json), never inside the
+        # signed manifest. The sidecar must declare: short updater
+        # max-age + stale-while-revalidate (a stale manifest delays every
+        # update), ETag from the manifest content sha256 (unchanged polls
+        # answer 304), and immutable versioned manifest/artifacts.
+        self.write_artifact_with_sig("OmniMon-6.8.0-macOS-Universal.dmg")
+        result = self.run_generator()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.tmp / "releases.json").read_text())
+        self.assertNotIn(
+            "cache_policy", manifest,
+            "signed manifest must stay compatible with published clients",
+        )
+        policy = json.loads((self.tmp / "releases.cache.json").read_text())
+        self.assertEqual(policy["updater_max_age_seconds"], 60)
+        self.assertEqual(policy["updater_stale_while_revalidate_seconds"], 300)
+        self.assertEqual(policy["updater_etag"], "sha256-of-manifest-content")
+        self.assertEqual(policy["manifest_cache"], "immutable-per-version")
+        self.assertEqual(policy["artifact_cache"], "immutable")
 
 
 class ExampleManifestTests(unittest.TestCase):

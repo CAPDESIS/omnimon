@@ -27,11 +27,15 @@ tracing = "0.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 macmon_core = { package = "core", path = "../../../crates/core" }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 # Backend of tauri-plugin-notification, for the bounded click listener.
-notify-rust = "4.18"
+notify-rust = "4.19"
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 macmon_core = { package = "core", path = "../../../crates/core", features = ["network-capture"] }
 
 [dev-dependencies]
 regex = "1"
+# Response types for the click-dispatch decision, on every target.
+notify-rust = "4.19"

@@ -15,6 +15,7 @@ pub mod metrics;
 pub mod network;
 pub mod network_alerts;
 pub mod network_analysis;
+pub mod notification_target;
 mod os_native;
 pub mod process_identity;
 pub mod rate_limit;

@@ -2,16 +2,11 @@
 # omnimon es publico: lo escanea capdesis-ci-nodes a diario, no fleet-gates.
 # Cada entrada caduca: al vencer, el escaneo falla y hay que migrar o renovar
 # la excepcion con un motivo nuevo.
-- ruta: v4/crates/core/src/ai.rs
-  motivo: >-
-    App de escritorio en Rust que llama al proveedor de IA con la clave del
-    propio usuario, guardada en su llavero. capdesis-ai solo tiene Go y
-    TypeScript, y no hay otro consumidor Rust que justifique un eje nuevo.
+- ruta: v4/crates/core/src/ai/
+  motivo: "App de escritorio en Rust que llama al proveedor de IA con la clave del propio usuario, guardada en su llavero. capdesis-ai solo tiene Go y TypeScript, y no hay otro consumidor Rust que justifique un eje nuevo. (Actualizado tras el refactor #518, que partio ai.rs en este modulo; la ruta anterior v4/crates/core/src/ai.rs ya no existe.)"
   issue: "capdesis-fleet-modularization#1378"
   caduca: "2027-06-30"
 - ruta: scripts/openrouter-only-validate.py
-  motivo: >-
-    El propio control de politica: nombra el host para comprobar que nadie
-    use otro proveedor. No hace peticiones.
+  motivo: "El propio control de politica: nombra el host para comprobar que nadie use otro proveedor. No hace peticiones."
   issue: "capdesis-fleet-modularization#1378"
   caduca: "2027-06-30"

@@ -224,6 +224,36 @@ fn cdp_unanswered(err: &reqwest::Error) -> bool {
     err.is_timeout() && !err.is_connect()
 }
 
+/// True when nothing is listening on the CDP port: the OS refused the
+/// loopback connection (or the connect itself timed out, which on
+/// loopback means the same "no browser there" — #165 H3). Only this
+/// outcome keeps the historical best-effort mapping to an empty tab
+/// list / `false`, so a closed browser never looks like an error.
+/// Any other transport failure (reset mid-response, undecodable body,
+/// ...) means something answered but could not be read, and is
+/// reported as `error_cdp_unavailable` instead of silently empty.
+fn cdp_no_browser_listening(err: &reqwest::Error) -> bool {
+    if err.is_connect() && err.is_timeout() {
+        return true;
+    }
+    // Connection-refused may sit several layers down (reqwest -> hyper
+    // -> tokio io): walk the source chain for the io error kind.
+    // Only a ConnectionRefused io error proves "nothing listening";
+    // any other io error kind (reset, broken pipe, ...) means deeper
+    // sources may still hold the refused signal, so keep walking
+    // instead of returning on the first io::Error (#165 H3).
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(current) = source {
+        if let Some(io_err) = current.downcast_ref::<std::io::Error>() {
+            if io_err.kind() == std::io::ErrorKind::ConnectionRefused {
+                return true;
+            }
+        }
+        source = current.source();
+    }
+    false
+}
+
 /// Client for CDP endpoints, which [`validate_cdp_url`] restricts to
 /// loopback. `.no_proxy()` keeps the request direct even when the
 /// environment defines HTTP(S)_PROXY (#361): loopback traffic must never
@@ -290,36 +320,95 @@ pub fn cdp_is_available(base_url: &str) -> bool {
     })
 }
 
+/// Outcome of one CDP HTTP attempt (#165 H3): a non-2xx status keeps its
+/// code so unanswered/out-of-band answers never collapse into "no tabs".
+enum CdpAttempt<T> {
+    Ok(T),
+    HttpStatus(u16),
+    Transport(reqwest::Error),
+}
+
 async fn cdp_list_attempt(
     client: &reqwest::Client,
     base_url: &str,
-) -> Result<Vec<CdpTabTarget>, reqwest::Error> {
+) -> Result<CdpAttempt<Vec<CdpTabTarget>>, reqwest::Error> {
     let response = client
         .get(format!("{}/json/list", base_url))
         .timeout(Duration::from_secs(2))
         .send()
         .await?;
 
-    if !response.status().is_success() {
-        return Ok(Vec::new());
+    let status = response.status();
+    if !status.is_success() {
+        return Ok(CdpAttempt::HttpStatus(status.as_u16()));
     }
 
     let parsed = response.json::<Vec<CdpTabTarget>>().await?;
-    Ok(parsed)
+    Ok(CdpAttempt::Ok(parsed))
 }
 
 async fn cdp_close_attempt(
     client: &reqwest::Client,
     base_url: &str,
     tab_id: &str,
-) -> Result<bool, reqwest::Error> {
+) -> Result<CdpAttempt<bool>, reqwest::Error> {
     let endpoint = format!("{}/json/close/{}", base_url, tab_id);
     let response = client
         .get(endpoint)
         .timeout(Duration::from_secs(2))
         .send()
         .await?;
-    Ok(response.status().is_success())
+    let status = response.status();
+    if status.is_success() {
+        return Ok(CdpAttempt::Ok(true));
+    }
+    // 404 is the only non-2xx that means "tab already gone" (false).
+    // Every other status propagates as a typed error (#165 H3).
+    if status.as_u16() == 404 {
+        return Ok(CdpAttempt::Ok(false));
+    }
+    Ok(CdpAttempt::HttpStatus(status.as_u16()))
+}
+
+/// Maps one attempt outcome to the public CDP errors (#165 H3): an
+/// unanswered (timed-out) probe reports `error_cdp_timeout`, a non-2xx
+/// status reports `error_cdp_http_status:<code>`, and a transport
+/// failure that is not "nothing is listening" reports
+/// `error_cdp_unavailable`. Connection-refused keeps the historical
+/// best-effort `None` marker (empty list / `false`).
+fn cdp_attempt_error<T>(attempt: &CdpAttempt<T>) -> Option<String> {
+    match attempt {
+        CdpAttempt::Ok(_) => None,
+        CdpAttempt::HttpStatus(code) => Some(format!("error_cdp_http_status:{code}")),
+        CdpAttempt::Transport(e) if cdp_unanswered(e) => Some("error_cdp_timeout".to_string()),
+        CdpAttempt::Transport(e) if cdp_no_browser_listening(e) => None,
+        CdpAttempt::Transport(_) => Some("error_cdp_unavailable".to_string()),
+    }
+}
+
+/// Runs one list attempt, capturing transport failures as data so the
+/// caller can retry on timeout and map the rest (#165 H3).
+async fn cdp_list_attempt_captured(
+    client: &reqwest::Client,
+    base_url: &str,
+) -> CdpAttempt<Vec<CdpTabTarget>> {
+    match cdp_list_attempt(client, base_url).await {
+        Ok(attempt) => attempt,
+        Err(e) => CdpAttempt::Transport(e),
+    }
+}
+
+/// Runs one close attempt, capturing transport failures as data so the
+/// caller can retry on timeout and map the rest (#165 H3).
+async fn cdp_close_attempt_captured(
+    client: &reqwest::Client,
+    base_url: &str,
+    tab_id: &str,
+) -> CdpAttempt<bool> {
+    match cdp_close_attempt(client, base_url, tab_id).await {
+        Ok(attempt) => attempt,
+        Err(e) => CdpAttempt::Transport(e),
+    }
 }
 
 /// Lists open tabs via the Chrome DevTools Protocol, defaulting to [`BrowserKind::Chrome`].
@@ -334,23 +423,26 @@ pub fn cdp_list_tabs_for(base_url: &str, browser: BrowserKind) -> Result<Vec<Bro
     let client = shared_loopback_client()?;
     // One retry on timeout (#165 H3): a timed-out probe must not be
     // reported as "no tabs". Connection-refused keeps the historical
-    // empty-list result (status/truthy errors stay best-effort).
-    let targets_result = runtime.block_on(cdp_list_attempt(client, base_url));
-    let targets_result = match targets_result {
-        Err(e) if cdp_unanswered(&e) => {
+    // empty-list result; a non-2xx status or any other transport
+    // failure is a typed error (#165 H3).
+    let first = runtime.block_on(cdp_list_attempt_captured(client, base_url));
+    let attempt = match &first {
+        CdpAttempt::Transport(e) if cdp_unanswered(e) => {
             std::thread::sleep(Duration::from_millis(200));
-            runtime.block_on(cdp_list_attempt(client, base_url))
+            runtime.block_on(cdp_list_attempt_captured(client, base_url))
         }
-        other => other,
+        _ => first,
     };
 
-    let targets = match targets_result {
-        Ok(v) => v,
-        Err(e) if cdp_unanswered(&e) => return Err("error_cdp_timeout".to_string()),
-        Err(_) => return Ok(Vec::new()),
-    };
-
-    Ok(map_cdp_targets_to_tabs(targets, browser))
+    if let Some(err) = cdp_attempt_error(&attempt) {
+        return Err(err);
+    }
+    match attempt {
+        CdpAttempt::Ok(targets) => Ok(map_cdp_targets_to_tabs(targets, browser)),
+        // Connection-refused: nothing is listening on the port.
+        CdpAttempt::Transport(_) => Ok(Vec::new()),
+        CdpAttempt::HttpStatus(_) => unreachable!("status mapped to an error above"),
+    }
 }
 
 /// Closes a browser tab by its CDP target ID. Returns `true` if the tab was successfully closed.
@@ -368,23 +460,32 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
     // One retry on timeout (#165 H3): target ids are never reused, so
-    // closing twice cannot close another tab.
-    let first = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
-    let (close_result, retried) = match first {
-        Err(e) if cdp_unanswered(&e) => {
+    // closing twice cannot close another tab. Connection-refused keeps
+    // the historical `false`; 404 means "already gone" (`false`); every
+    // other status / transport failure is a typed error (#165 H3).
+    let first = runtime.block_on(cdp_close_attempt_captured(client, base_url, tab_id));
+    let (close_result, retried) = match &first {
+        CdpAttempt::Transport(e) if cdp_unanswered(e) => {
             std::thread::sleep(Duration::from_millis(200));
-            let second = runtime.block_on(cdp_close_attempt(client, base_url, tab_id));
-            (second, true)
+            (
+                runtime.block_on(cdp_close_attempt_captured(client, base_url, tab_id)),
+                true,
+            )
         }
-        other => (other, false),
+        _ => (first, false),
     };
 
     match close_result {
-        Ok(true) => Ok(true),
-        // The timed-out request may have closed the tab, in which case the
-        // retry gets a 404: the outcome is unknown, not "could not close".
+        CdpAttempt::Ok(true) => Ok(true),
+        // The timed-out request may have closed the tab (retry gets
+        // 404/gone): the outcome is unknown, not "could not close".
         _ if retried => Err("error_cdp_timeout".to_string()),
-        Ok(false) | Err(_) => Ok(false),
+        CdpAttempt::Ok(false) => Ok(false),
+        attempt => match cdp_attempt_error(&attempt) {
+            Some(err) => Err(err),
+            // Connection-refused: nothing is listening on the port.
+            None => Ok(false),
+        },
     }
 }
 
@@ -922,8 +1023,76 @@ mod tests {
             .with_body("oops")
             .create();
 
-        let tabs = cdp_list_tabs(&server.url()).expect("non-success should be empty list");
-        assert!(tabs.is_empty());
+        // #165 H3: a non-2xx status from a listening endpoint is a
+        // typed error, never a silent empty tab list.
+        let err = cdp_list_tabs(&server.url()).expect_err("500 must error, not empty");
+        assert_eq!(err, "error_cdp_http_status:500");
+    }
+
+    #[test]
+    fn cdp_list_tabs_reports_http_status_as_typed_error() {
+        for status in [404u16, 500] {
+            let mut server = Server::new();
+            let _mock = server
+                .mock("GET", "/json/list")
+                .with_status(status as usize)
+                .with_body("nope")
+                .create();
+            let err = cdp_list_tabs(&server.url()).expect_err("non-2xx must error");
+            assert_eq!(err, format!("error_cdp_http_status:{status}"));
+        }
+    }
+
+    #[test]
+    fn cdp_close_tab_maps_404_to_false_and_500_to_typed_error() {
+        // #165 H3: 404 means "tab already gone" (Ok(false)); every
+        // other non-2xx status is a typed error carrying its code.
+        let mut server = Server::new();
+        let _close_404 = server
+            .mock("GET", "/json/close/tab-gone")
+            .with_status(404)
+            .create();
+        let _close_500 = server
+            .mock("GET", "/json/close/tab-broken")
+            .with_status(500)
+            .create();
+
+        assert_eq!(
+            cdp_close_tab(&server.url(), "tab-gone"),
+            Ok(false),
+            "404 must map to Ok(false)"
+        );
+        assert_eq!(
+            cdp_close_tab(&server.url(), "tab-broken"),
+            Err("error_cdp_http_status:500".to_string()),
+            "500 must surface as a typed error"
+        );
+    }
+
+    #[test]
+    fn cdp_close_tab_maps_non_refused_transport_to_unavailable() {
+        // #165 H3: a transport failure that is NOT connection-refused
+        // (something answered but the reply could not be read — here a
+        // raw socket that answers with non-HTTP garbage, which mockito
+        // cannot express) must surface as error_cdp_unavailable,
+        // never as a silent Ok(false).
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("local addr"));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.read(&mut buf);
+                // RST-ish close: drop the socket with unread data so the
+                // client sees a reset/EOF instead of a clean response.
+                let _ = stream.write_all(b"garbage-not-http\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+        assert_eq!(
+            cdp_close_tab(&base, "tab-any"),
+            Err("error_cdp_unavailable".to_string())
+        );
     }
 
     #[test]
@@ -1322,8 +1491,10 @@ mod tests {
             .with_body("this is not valid json {{{")
             .create();
 
-        let tabs = cdp_list_tabs(&server.url()).expect("malformed JSON should return empty vec");
-        assert!(tabs.is_empty());
+        // #165 H3: something answered but could not be decoded — a
+        // transport/decode failure, not "no tabs".
+        let err = cdp_list_tabs(&server.url()).expect_err("malformed JSON must error");
+        assert_eq!(err, "error_cdp_unavailable");
     }
 
     #[test]
@@ -1513,9 +1684,11 @@ mod tests {
             .with_body("unavailable")
             .create();
 
-        let tabs = cdp_list_tabs_for(&server.url(), BrowserKind::Arc)
-            .expect("non-success should map to empty vec");
-        assert!(tabs.is_empty());
+        // #165 H3: renamed by contract — the error replaces the old
+        // silent empty-vec mapping; only connection-refused is empty.
+        let err = cdp_list_tabs_for(&server.url(), BrowserKind::Arc)
+            .expect_err("non-2xx must be a typed error");
+        assert_eq!(err, "error_cdp_http_status:503");
     }
 
     #[test]

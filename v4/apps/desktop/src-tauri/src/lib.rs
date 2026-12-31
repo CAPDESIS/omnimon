@@ -61,10 +61,10 @@ pub fn run() {
             #[cfg(all(unix, not(target_os = "macos")))]
             {
                 let handle = app.handle().clone();
-                if let Err(e) = app
-                    .notification()
-                    .on_action(move |_| tray::show_main_window(&handle))
-                {
+                if let Err(e) = app.notification().on_action(move |performed| {
+                    let target = tray::clicked_target(performed);
+                    tray::open_notification_target(&handle, target.as_ref())
+                }) {
                     tracing::warn!(error = %e, "notification click listener not registered");
                 }
             }

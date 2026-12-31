@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
   import {
     displayName,
     profilePreset,
@@ -30,6 +31,10 @@
   );
   let aiDailyUsed = $state<number>(0);
   let aiDailyLimitEffective = $state<number>(0);
+  let notificationPermission = $state<"unknown" | "granted" | "denied">("unknown");
+  let requestingPermission = $state(false);
+  let permissionCheckSeq = 0;
+  let prevNotificationLevel = $notificationLevel;
 
   $effect(() => {
     // Keep the text field in sync when the store changes externally.
@@ -61,8 +66,52 @@
     }
   }
 
+  async function refreshNotificationPermission() {
+    const seq = ++permissionCheckSeq;
+    try {
+      const granted = await isPermissionGranted();
+      if (seq !== permissionCheckSeq) return;
+      notificationPermission = granted ? "granted" : "denied";
+    } catch (e) {
+      if (seq !== permissionCheckSeq) return;
+      console.warn("[ProfileSettings] isPermissionGranted failed:", e);
+      notificationPermission = "unknown";
+    }
+  }
+
+  async function onRequestNotificationPermission() {
+    if (requestingPermission) return;
+    requestingPermission = true;
+    const seq = ++permissionCheckSeq;
+    try {
+      const result = await requestPermission();
+      if (seq !== permissionCheckSeq) return;
+      notificationPermission = result === "granted" ? "granted" : "denied";
+    } catch (e) {
+      if (seq !== permissionCheckSeq) return;
+      console.warn("[ProfileSettings] requestPermission failed:", e);
+      notificationPermission = "unknown";
+    } finally {
+      requestingPermission = false;
+    }
+  }
+
+  $effect(() => {
+    const current = $notificationLevel;
+    if (current !== prevNotificationLevel && current !== "off") {
+      refreshNotificationPermission();
+    }
+    prevNotificationLevel = current;
+  });
+
   onMount(() => {
     refreshDailyUsage();
+    if ($notificationLevel !== "off") {
+      refreshNotificationPermission();
+    }
+    return () => {
+      permissionCheckSeq += 1;
+    };
   });
 
   const DEFAULT_DISPLAY_NAME = "";
@@ -174,6 +223,20 @@
         <option value="all">{t("profileSettings.notifAll")}</option>
       </select>
       {#if $notificationLevel !== "off"}
+        <!-- No "granted" message: the desktop plugin always answers granted. -->
+        {#if notificationPermission === "denied"}
+          <p class="help" data-testid="notif-permission-status">
+            {t("profileSettings.notifPermissionDenied")}
+            <button
+              type="button"
+              class="link-btn"
+              disabled={requestingPermission}
+              onclick={onRequestNotificationPermission}
+            >
+              {t("profileSettings.notifRequestPermission")}
+            </button>
+          </p>
+        {/if}
         <p class="help">{t("profileSettings.notifSystemHelp")}</p>
       {/if}
     </div>

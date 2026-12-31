@@ -6,16 +6,17 @@
   import { onDestroy, untrack } from "svelte";
   import { networkConnections, networkTelemetryStatus } from "../stores/security";
   import { metricsHistory } from "../stores/metricsHistory";
-  import { theme } from "../stores/preferences";
+  import { networkPanelHeight, theme } from "../stores/preferences";
   import { formatBytes, formatRate, compareStringsNumeric } from "../lib/formatting";
   import { fade } from "svelte/transition";
   import type { MetricsSnapshot } from "../stores/metricsHistory";
   import type { NetworkConnection } from "../lib/types";
   import type { Time } from "lightweight-charts";
   import { t } from "../lib/i18n";
+  import { withAlpha } from "../lib/colorAlpha";
   import { captureBackendUnavailableHint, captureNeedsPrivilegeHint, captureUnsupportedHint, formatCaptureBackendLabel, formatConnectionState, formatDirectionLabel } from "../lib/localizedUi";
+  import { detectPlatform } from "../lib/theme";
   import {
-    NETWORK_PANEL_DEFAULT_HEIGHT,
     NETWORK_SIDE_PANEL_DEFAULT_WIDTH,
     NETWORK_CANVAS_LEFT_MARGIN,
     NETWORK_CANVAS_RIGHT_INSET,
@@ -32,12 +33,12 @@
 
   let collapsed = $state(false);
   let activeTab = $state<"map" | "table" | "traffic">("map");
-  let panelHeight = $state(NETWORK_PANEL_DEFAULT_HEIGHT);
+  let panelHeight = $derived(clampPanelHeight($networkPanelHeight));
   let dragMode = $state<"content" | null>(null);
   let sidePanelWidth = $state(NETWORK_SIDE_PANEL_DEFAULT_WIDTH);
   let sideDragMode = $state<"sidebar" | null>(null);
   let dragStartY = 0;
-  let dragStartHeight = NETWORK_PANEL_DEFAULT_HEIGHT;
+  let dragStartHeight = 0;
   let dragStartX = 0;
   let dragStartWidth = NETWORK_SIDE_PANEL_DEFAULT_WIDTH;
   let chartLoadFailed = $state(false);
@@ -378,18 +379,20 @@
         },
       });
 
+      const rxColor = getVar("--chart-net-rx") || "#22c55e";
       const rxSeries = chart.addSeries(lc.AreaSeries, {
-        lineColor: getVar("--chart-net-rx") || "#22c55e",
-        topColor: (getVar("--chart-net-rx") || "#22c55e") + "40",
-        bottomColor: (getVar("--chart-net-rx") || "#22c55e") + "05",
+        lineColor: rxColor,
+        topColor: withAlpha(rxColor, 0x40 / 255),
+        bottomColor: withAlpha(rxColor, 0x05 / 255),
         lineWidth: 2,
         title: t("systemMetrics.rx"),
       });
 
+      const txColor = getVar("--chart-net-tx") || "#f97316";
       const txSeries = chart.addSeries(lc.AreaSeries, {
-        lineColor: getVar("--chart-net-tx") || "#f97316",
-        topColor: (getVar("--chart-net-tx") || "#f97316") + "40",
-        bottomColor: (getVar("--chart-net-tx") || "#f97316") + "05",
+        lineColor: txColor,
+        topColor: withAlpha(txColor, 0x40 / 255),
+        bottomColor: withAlpha(txColor, 0x05 / 255),
         lineWidth: 2,
         title: t("systemMetrics.tx"),
       });
@@ -555,10 +558,6 @@
     return Math.max(180, Math.min(value, 720));
   }
 
-  function setPanelSize(delta: number) {
-    panelHeight = clampPanelHeight(panelHeight + delta);
-  }
-
   // If the panel unmounts mid-drag, the window-level mousemove/mouseup
   // listeners registered by startResize/startSideResize must not leak.
   onDestroy(() => {
@@ -608,7 +607,7 @@
 
   function onResizeMove(event: MouseEvent) {
     if (!dragMode) return;
-    panelHeight = clampPanelHeight(dragStartHeight + (event.clientY - dragStartY));
+    networkPanelHeight.set(clampPanelHeight(dragStartHeight + (event.clientY - dragStartY)));
   }
 
   function stopResize() {
@@ -621,10 +620,10 @@
     const step = event.shiftKey ? 40 : 20;
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      panelHeight = clampPanelHeight(panelHeight - step);
+      networkPanelHeight.set(clampPanelHeight(panelHeight - step));
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      panelHeight = clampPanelHeight(panelHeight + step);
+      networkPanelHeight.set(clampPanelHeight(panelHeight + step));
     }
   }
 
@@ -938,11 +937,10 @@
                 {#if captureNeedsPrivilegeHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.privilegedPathAvailable, $networkTelemetryStatus.dpiActive)}
                   <div class="capture-chip warning" role="status">{t("network.captureNeedsBpf")}</div>
                 {/if}
-                {#if captureBackendUnavailableHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.dpiActive)}
-                  <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
-                {/if}
-                {#if captureUnsupportedHint($networkTelemetryStatus.nativeBackend)}
+                {#if captureUnsupportedHint($networkTelemetryStatus.nativeBackend) && detectPlatform() === "windows"}
                   <div class="capture-chip warning" role="status">{t("network.captureUnsupported")}</div>
+                {:else if captureBackendUnavailableHint($networkTelemetryStatus.nativeBackend, $networkTelemetryStatus.dpiActive)}
+                  <div class="capture-chip warning" role="status">{t("network.captureBackendUnavailable")}</div>
                 {/if}
               </div>
 

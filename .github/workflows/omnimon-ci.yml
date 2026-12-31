@@ -17,12 +17,12 @@ on:
         type: string
 
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
   # Validation on the exact SHA that lands on main. Release and signing jobs
   # never run from a branch push: they need a tag or workflow_dispatch input.
   push:
-    branches: [main]
+    branches: [main, develop]
 
   schedule:
     # Local-first policy: PR/push validation runs on the developer machine.
@@ -502,7 +502,7 @@ jobs:
 
       - name: Secret Scanning (TruffleHog)
         if: github.event_name == 'pull_request'
-        uses: trufflesecurity/trufflehog@bb97c3e212902236e5e55e19338664673d94f45a # main
+        uses: trufflesecurity/trufflehog@de08ba546b29b41af0a67d8eb5e2e85f60182a3c # main
         with:
           path: ./
           base: ${{ github.event.pull_request.base.sha }}
@@ -511,7 +511,7 @@ jobs:
 
       - name: Secret Scanning (TruffleHog on push)
         if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
-        uses: trufflesecurity/trufflehog@bb97c3e212902236e5e55e19338664673d94f45a # main
+        uses: trufflesecurity/trufflehog@de08ba546b29b41af0a67d8eb5e2e85f60182a3c # main
         with:
           path: ./
           base: ${{ github.event.before }}
@@ -944,6 +944,26 @@ jobs:
           }
           with open("releases.json", "w") as f:
               json.dump(manifest, f, indent=2)
+          # #160 H8: serving policy for the CDN/updater, published as a
+          # SEPARATE sidecar (releases.cache.json). It cannot live inside
+          # releases.json: published clients deserialize that manifest
+          # with deny_unknown_fields (crypto.rs ReleaseManifest), so a new
+          # top-level field would break already-released builds. The
+          # sidecar declares: poll the updater manifest with a short
+          # max-age + stale-while-revalidate (new releases propagate in
+          # ~60s without hammering origin), ETag = sha256 of the manifest
+          # content (unchanged polls answer 304); the signed manifest at
+          # its versioned release URL and the versioned artifacts are
+          # immutable.
+          cache_policy = {
+              "updater_max_age_seconds": 60,
+              "updater_stale_while_revalidate_seconds": 300,
+              "updater_etag": "sha256-of-manifest-content",
+              "manifest_cache": "immutable-per-version",
+              "artifact_cache": "immutable",
+          }
+          with open("releases.cache.json", "w") as f:
+              json.dump(cache_policy, f, indent=2)
           print(f"Generated releases.json with {len(artifacts)} artifacts")
           PY
           bash "$GITHUB_WORKSPACE/scripts/sign-release.sh" --manifest releases.json
@@ -974,7 +994,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/release"
           bash "$GITHUB_WORKSPACE/scripts/release-assets.sh" upload "$TAG" SHA256SUMS.txt
-          for f in *.cdx.json *.sig.json releases.json; do
+          for f in *.cdx.json *.sig.json releases.json releases.cache.json; do
             [ -f "$f" ] || continue
             bash "$GITHUB_WORKSPACE/scripts/release-assets.sh" upload "$TAG" "$f"
           done
