@@ -497,8 +497,7 @@ impl TabRefreshGuard {
         // detached thread that holds the slot while it lists tabs).
         release_tab_refresh();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while TAB_REFRESH_IN_PROGRESS.load(Ordering::SeqCst)
-            && std::time::Instant::now() < deadline
+        while TAB_REFRESH_IN_PROGRESS.load(Ordering::SeqCst) && std::time::Instant::now() < deadline
         {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -573,7 +572,11 @@ fn store_refreshed_tabs_stamps_refresh_start_not_store_time() {
         url: "https://example.com/".to_string(),
         browser: BrowserKind::Chrome,
     }]);
-    assert!(store_refreshed_tabs(&mut entry, std::sync::Arc::clone(&refreshed), started));
+    assert!(store_refreshed_tabs(
+        &mut entry,
+        std::sync::Arc::clone(&refreshed),
+        started
+    ));
     assert_eq!(entry.fetched_at, started, "stamp must be refresh start");
     assert!(std::sync::Arc::ptr_eq(&entry.tabs, &refreshed));
 

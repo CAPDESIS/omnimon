@@ -380,9 +380,7 @@ fn cdp_attempt_error<T>(attempt: &CdpAttempt<T>) -> Option<String> {
     match attempt {
         CdpAttempt::Ok(_) => None,
         CdpAttempt::HttpStatus(code) => Some(format!("error_cdp_http_status:{code}")),
-        CdpAttempt::Transport(e) if cdp_unanswered(e) => {
-            Some("error_cdp_timeout".to_string())
-        }
+        CdpAttempt::Transport(e) if cdp_unanswered(e) => Some("error_cdp_timeout".to_string()),
         CdpAttempt::Transport(e) if cdp_no_browser_listening(e) => None,
         CdpAttempt::Transport(_) => Some("error_cdp_unavailable".to_string()),
     }
@@ -1040,8 +1038,7 @@ mod tests {
                 .with_status(status as usize)
                 .with_body("nope")
                 .create();
-            let err = cdp_list_tabs(&server.url())
-                .expect_err("non-2xx must error");
+            let err = cdp_list_tabs(&server.url()).expect_err("non-2xx must error");
             assert_eq!(err, format!("error_cdp_http_status:{status}"));
         }
     }
