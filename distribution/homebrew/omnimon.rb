@@ -1,6 +1,3 @@
-# Copy of the published cask: chochy2001/homebrew-omnimon, Casks/omnimon.rb
-# (v6.8.2 Universal DMG). Change it there first, then copy it here: Brew Audit
-# fails when anything from the `cask` line down differs.
 cask "omnimon" do
   version "6.8.2"
   sha256 "e9df28b6e3b8f5810111d72133119b1c9571bb579f757b589ce171958fa10936"
