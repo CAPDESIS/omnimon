@@ -414,12 +414,10 @@ pub(crate) fn cloud_key_present(
 #[tracing::instrument(skip_all)]
 #[allow(dead_code)]
 pub(crate) fn has_cloud_key() -> Result<bool, String> {
-    let entry = macmon_core::credential_store::keyring_entry(
+    cloud_key_present(macmon_core::credential_store::get_password(
         macmon_core::cloud::CN_KEYRING_SERVICE,
         macmon_core::cloud::CN_KEYRING_ACCOUNT,
-    )
-    .map_err(|e| e.to_string())?;
-    cloud_key_present(entry.get_password())
+    ))
 }
 
 /// IPC: Encrypt and upload a telemetry snapshot using the key saved by
