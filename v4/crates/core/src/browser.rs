@@ -275,18 +275,18 @@ fn shared_loopback_client() -> Result<&'static reqwest::Client, String> {
     }
 }
 
-/// Validates that a CDP base URL points to localhost (prevents SSRF).
+/// Validates that a CDP base URL is HTTP(S) loopback with no userinfo (prevents SSRF).
 fn validate_cdp_url(base_url: &str) -> Result<(), String> {
-    let lower = base_url.to_lowercase();
-    // Strip scheme to extract host
-    let after_scheme = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"))
-        .unwrap_or(&lower);
-    let host = after_scheme.split('/').next().unwrap_or("");
-    let host_no_port = host.split(':').next().unwrap_or("");
-    match host_no_port {
-        "localhost" | "127.0.0.1" | "[::1]" | "::1" => Ok(()),
+    let parsed =
+        reqwest::Url::parse(base_url).map_err(|_| "error_cdp_not_localhost".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("error_cdp_not_localhost".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("error_cdp_not_localhost".to_string());
+    }
+    match parsed.host_str() {
+        Some("localhost") | Some("127.0.0.1") | Some("[::1]") | Some("::1") => Ok(()),
         _ => Err("error_cdp_not_localhost".to_string()),
     }
 }
@@ -347,12 +347,13 @@ async fn cdp_list_attempt(
     Ok(CdpAttempt::Ok(parsed))
 }
 
-async fn cdp_close_attempt(
+async fn cdp_tab_action_attempt(
     client: &reqwest::Client,
     base_url: &str,
+    action: &str,
     tab_id: &str,
 ) -> Result<CdpAttempt<bool>, reqwest::Error> {
-    let endpoint = format!("{}/json/close/{}", base_url, tab_id);
+    let endpoint = format!("{}/json/{}/{}", base_url, action, tab_id);
     let response = client
         .get(endpoint)
         .timeout(Duration::from_secs(2))
@@ -398,14 +399,15 @@ async fn cdp_list_attempt_captured(
     }
 }
 
-/// Runs one close attempt, capturing transport failures as data so the
-/// caller can retry on timeout and map the rest (#165 H3).
-async fn cdp_close_attempt_captured(
+/// Runs one tab action attempt (`close` or `activate`), capturing transport
+/// failures as data so the caller can retry on timeout and map the rest (#165 H3).
+async fn cdp_tab_action_attempt_captured(
     client: &reqwest::Client,
     base_url: &str,
+    action: &str,
     tab_id: &str,
 ) -> CdpAttempt<bool> {
-    match cdp_close_attempt(client, base_url, tab_id).await {
+    match cdp_tab_action_attempt(client, base_url, action, tab_id).await {
         Ok(attempt) => attempt,
         Err(e) => CdpAttempt::Transport(e),
     }
@@ -463,12 +465,16 @@ pub fn cdp_close_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     // closing twice cannot close another tab. Connection-refused keeps
     // the historical `false`; 404 means "already gone" (`false`); every
     // other status / transport failure is a typed error (#165 H3).
-    let first = runtime.block_on(cdp_close_attempt_captured(client, base_url, tab_id));
+    let first = runtime.block_on(cdp_tab_action_attempt_captured(
+        client, base_url, "close", tab_id,
+    ));
     let (close_result, retried) = match &first {
         CdpAttempt::Transport(e) if cdp_unanswered(e) => {
             std::thread::sleep(Duration::from_millis(200));
             (
-                runtime.block_on(cdp_close_attempt_captured(client, base_url, tab_id)),
+                runtime.block_on(cdp_tab_action_attempt_captured(
+                    client, base_url, "close", tab_id,
+                )),
                 true,
             )
         }
@@ -684,6 +690,32 @@ pub fn macos_running_browsers(processes: &[CachedProcessInfo]) -> Vec<BrowserKin
         .collect()
 }
 
+/// Maximum bytes retained per osascript stream while continuing to drain to EOF.
+#[cfg(any(target_os = "macos", test))]
+const OSASCRIPT_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Reads a pipe to EOF so the child never deadlocks on a full pipe buffer,
+/// while retaining at most `max_bytes` to bound memory usage (#165 H4).
+#[cfg(any(target_os = "macos", test))]
+fn read_pipe_bounded<R: std::io::Read>(mut pipe: R, max_bytes: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                if remaining > 0 {
+                    buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    buf
+}
+
 #[cfg(target_os = "macos")]
 pub struct NativeTabProvider;
 
@@ -692,8 +724,22 @@ impl NativeTabProvider {
     /// Timeout for a single osascript invocation (prevents indefinite hangs).
     const OSASCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+    fn terminate_and_join(
+        mut child: std::process::Child,
+        stdout_handle: Option<std::thread::JoinHandle<Vec<u8>>>,
+        stderr_handle: Option<std::thread::JoinHandle<Vec<u8>>>,
+    ) {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+    }
+
     fn run_osascript(script: &str, args: &[&str]) -> Result<String, String> {
-        use std::io::Read;
         use std::process::{Command, Stdio};
 
         let mut child = Command::new("osascript")
@@ -708,20 +754,13 @@ impl NativeTabProvider {
         // Drain both pipes concurrently (#165 H4): with many tabs the
         // output exceeds the 64 KiB pipe buffer, and a parent that only
         // polls try_wait deadlocks the child until the timeout fires,
-        // losing all output. Reader threads collect while we wait.
-        let stdout_handle = child.stdout.take().map(|mut pipe| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
+        // losing all output. Bounded reader threads collect up to
+        // OSASCRIPT_MAX_OUTPUT_BYTES while draining any excess to EOF.
+        let stdout_handle = child.stdout.take().map(|pipe| {
+            std::thread::spawn(move || read_pipe_bounded(pipe, OSASCRIPT_MAX_OUTPUT_BYTES))
         });
-        let stderr_handle = child.stderr.take().map(|mut pipe| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
+        let stderr_handle = child.stderr.take().map(|pipe| {
+            std::thread::spawn(move || read_pipe_bounded(pipe, OSASCRIPT_MAX_OUTPUT_BYTES))
         });
         let drain = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| -> String {
             let bytes = handle.and_then(|h| h.join().ok()).unwrap_or_default();
@@ -748,15 +787,15 @@ impl NativeTabProvider {
                 }
                 Ok(None) => {
                     if std::time::Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        let _ = drain(stdout_handle);
-                        let _ = drain(stderr_handle);
+                        Self::terminate_and_join(child, stdout_handle, stderr_handle);
                         return Err("osascript timed out (5s)".to_string());
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                Err(e) => return Err(format!("osascript wait failed: {e}")),
+                Err(e) => {
+                    Self::terminate_and_join(child, stdout_handle, stderr_handle);
+                    return Err(format!("osascript wait failed: {e}"));
+                }
             }
         }
     }
@@ -956,7 +995,7 @@ impl TabProvider for NativeTabProvider {
     }
 }
 
-/// Activate a tab via CDP WebSocket (send Page.bringToFront).
+/// Activate a tab via CDP HTTP endpoint.
 pub fn cdp_activate_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     if tab_id.trim().is_empty() {
         return Ok(false);
@@ -965,18 +1004,31 @@ pub fn cdp_activate_tab(base_url: &str, tab_id: &str) -> Result<bool, String> {
     validate_cdp_url(base_url)?;
     let runtime = shared_runtime()?;
     let client = shared_loopback_client()?;
-    let result = runtime.block_on(async {
-        let endpoint = format!("{}/json/activate/{}", base_url, tab_id);
-        let response = client
-            .get(endpoint)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await?;
-        Ok::<bool, reqwest::Error>(response.status().is_success())
-    });
-    match result {
-        Ok(ok) => Ok(ok),
-        Err(_) => Ok(false),
+    // One bounded retry on timeout (#165 H3): activating a tab is
+    // idempotent. Connection-refused and 404 map to Ok(false); other
+    // non-2xx statuses, persistent timeouts, and non-refused transport
+    // failures propagate as typed errors instead of silent Ok(false).
+    let first = runtime.block_on(cdp_tab_action_attempt_captured(
+        client, base_url, "activate", tab_id,
+    ));
+    let attempt = match &first {
+        CdpAttempt::Transport(e) if cdp_unanswered(e) => {
+            std::thread::sleep(Duration::from_millis(200));
+            runtime.block_on(cdp_tab_action_attempt_captured(
+                client, base_url, "activate", tab_id,
+            ))
+        }
+        _ => first,
+    };
+
+    if let Some(err) = cdp_attempt_error(&attempt) {
+        return Err(err);
+    }
+    match attempt {
+        CdpAttempt::Ok(ok) => Ok(ok),
+        // Connection-refused: nothing is listening on the port.
+        CdpAttempt::Transport(_) => Ok(false),
+        CdpAttempt::HttpStatus(_) => unreachable!("status mapped to an error above"),
     }
 }
 
@@ -1689,6 +1741,142 @@ mod tests {
         let err = cdp_list_tabs_for(&server.url(), BrowserKind::Arc)
             .expect_err("non-2xx must be a typed error");
         assert_eq!(err, "error_cdp_http_status:503");
+    }
+
+    #[test]
+    fn validate_cdp_url_allows_loopback_and_blocks_ssrf_bypasses() {
+        assert!(validate_cdp_url("http://localhost:9222").is_ok());
+        assert!(validate_cdp_url("http://127.0.0.1:9222").is_ok());
+        assert!(validate_cdp_url("https://[::1]:9222").is_ok());
+
+        for bad in [
+            "http://example.com:9222",
+            "http://127.0.0.1:80@evil.com",
+            "http://localhost@evil.com",
+            "http://user:pass@127.0.0.1:9222",
+            "ftp://127.0.0.1:9222",
+            "127.0.0.1:9222",
+        ] {
+            assert_eq!(
+                validate_cdp_url(bad),
+                Err("error_cdp_not_localhost".to_string()),
+                "must reject {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn cdp_list_tabs_retries_once_on_timeout_and_succeeds() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("local addr"));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            // First request: accept and stay silent until the 2s client timeout.
+            let (mut silent, _) = listener.accept().expect("first attempt");
+            let _ = silent.read(&mut buf);
+            // Retry: respond with one page target.
+            let (mut retry, _) = listener.accept().expect("retry");
+            let _ = retry.read(&mut buf);
+            let body = r#"[{"id":"r1","type":"page","title":"Recovered","url":"https://ok.test"}]"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = retry.write_all(resp.as_bytes());
+        });
+
+        let tabs = cdp_list_tabs(&base).expect("single timeout must recover on retry");
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, "r1");
+    }
+
+    #[test]
+    fn cdp_activate_tab_distinguishes_timeout_http_status_unavailable_and_404() {
+        use std::io::{Read, Write};
+
+        let mut server = Server::new();
+        let _activate_404 = server
+            .mock("GET", "/json/activate/tab-gone")
+            .with_status(404)
+            .create();
+        let _activate_500 = server
+            .mock("GET", "/json/activate/tab-broken")
+            .with_status(500)
+            .create();
+        assert_eq!(cdp_activate_tab(&server.url(), "tab-gone"), Ok(false));
+        assert_eq!(
+            cdp_activate_tab(&server.url(), "tab-broken"),
+            Err("error_cdp_http_status:500".to_string())
+        );
+
+        let silent = start_silent_server();
+        assert_eq!(
+            cdp_activate_tab(&silent, "tab-slow"),
+            Err("error_cdp_timeout".to_string())
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let garbage_base = format!("http://{}", listener.local_addr().expect("local addr"));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"not-http\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+        assert_eq!(
+            cdp_activate_tab(&garbage_base, "tab-bad"),
+            Err("error_cdp_unavailable".to_string())
+        );
+    }
+
+    #[test]
+    fn cdp_activate_tab_retries_once_on_timeout_and_succeeds() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("local addr"));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (mut silent, _) = listener.accept().expect("first attempt");
+            let _ = silent.read(&mut buf);
+            let (mut retry, _) = listener.accept().expect("retry");
+            let _ = retry.read(&mut buf);
+            let _ = retry
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        });
+        assert_eq!(cdp_activate_tab(&base, "tab-retry"), Ok(true));
+    }
+
+    #[test]
+    fn read_pipe_bounded_drains_all_bytes_while_capping_retention() {
+        let total = 200_000usize;
+        let payload = vec![b'x'; total];
+        struct CountingReader {
+            remaining: usize,
+            read_total: usize,
+        }
+        impl std::io::Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.remaining.min(buf.len());
+                buf[..n].fill(b'x');
+                self.remaining -= n;
+                self.read_total += n;
+                Ok(n)
+            }
+        }
+        let mut reader = CountingReader {
+            remaining: payload.len(),
+            read_total: 0,
+        };
+        let kept = read_pipe_bounded(&mut reader, 65_536);
+        assert_eq!(kept.len(), 65_536);
+        assert_eq!(
+            reader.read_total, total,
+            "reader must drain past cap so child pipe never blocks"
+        );
     }
 
     #[test]
