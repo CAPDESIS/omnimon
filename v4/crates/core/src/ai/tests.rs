@@ -1126,6 +1126,7 @@ fn ai_cache_entry_expires_by_its_own_ttl_not_a_later_global_change() {
 
 #[test]
 fn ai_cache_insert_evicts_oldest_entries() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // Ensure TTL is non-zero so insert_cache_entry actually inserts
     set_ai_cache_ttl_minutes(5);
     let mut cache = HashMap::new();
@@ -3320,4 +3321,226 @@ async fn chat_with_tools_streaming_retries_transient_server_error() {
     .await
     .expect("transient 500 on streaming must be retried");
     assert_eq!(reply, "Retried");
+}
+
+#[test]
+fn ai_cache_explicit_ttls_are_independent_without_mutating_global_default() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ai_cache_ttl_minutes(5);
+    assert_eq!(get_ai_cache_ttl_minutes(), 5);
+
+    let mut cache = HashMap::new();
+    insert_cache_entry_with_ttl(&mut cache, 1, "short".to_string(), Duration::from_secs(10));
+    insert_cache_entry_with_ttl(&mut cache, 2, "long".to_string(), Duration::from_secs(600));
+    insert_cache_entry_with_ttl(&mut cache, 3, "skip".to_string(), Duration::ZERO);
+
+    assert_eq!(
+        get_ai_cache_ttl_minutes(),
+        5,
+        "explicit per-entry TTL inserts must not clobber the global default TTL"
+    );
+    assert!(!cache.contains_key(&3), "zero TTL must not insert an entry");
+
+    let base = cache.get(&1).expect("short entry").inserted_at;
+    let short_ttl = cache.get(&1).expect("short entry").ttl;
+    let long_ttl = cache.get(&2).expect("long entry").ttl;
+    assert_eq!(short_ttl, Duration::from_secs(10));
+    assert_eq!(long_ttl, Duration::from_secs(600));
+
+    // At +5s both entries are live.
+    let t5 = base + Duration::from_secs(5);
+    assert_eq!(
+        lookup_cache_entry_with_ttl(&cache, 1, None, t5).as_deref(),
+        Some("short")
+    );
+    assert_eq!(
+        lookup_cache_entry_with_ttl(&cache, 2, None, t5).as_deref(),
+        Some("long")
+    );
+
+    // At +15s the short entry is expired while the long entry stays live.
+    let t15 = base + Duration::from_secs(15);
+    assert!(lookup_cache_entry_with_ttl(&cache, 1, None, t15).is_none());
+    assert_eq!(
+        lookup_cache_entry_with_ttl(&cache, 2, None, t15).as_deref(),
+        Some("long")
+    );
+
+    // A caller with a tighter TTL rejects the older entry without expiring it
+    // for callers using the entry's own TTL or a looser cap.
+    let t31 = base + Duration::from_secs(31);
+    assert!(lookup_cache_entry_with_ttl(&cache, 2, Some(Duration::from_secs(30)), t31).is_none());
+    assert_eq!(
+        lookup_cache_entry_with_ttl(&cache, 2, None, t31).as_deref(),
+        Some("long")
+    );
+
+    // A caller asking for TTL=0 bypasses even a live cached entry.
+    assert!(lookup_cache_entry_with_ttl(&cache, 2, Some(Duration::ZERO), t5).is_none());
+
+    // At +601s the long entry expires too.
+    let t601 = base + Duration::from_secs(601);
+    assert!(lookup_cache_entry_with_ttl(&cache, 2, None, t601).is_none());
+}
+
+#[test]
+fn ai_cache_insert_updates_existing_key_at_capacity_without_evicting_other() {
+    let mut cache = HashMap::new();
+    for index in 0..AI_CACHE_MAX_ENTRIES {
+        insert_cache_entry_with_ttl(
+            &mut cache,
+            index as u64,
+            format!("value-{index}"),
+            Duration::from_secs(300),
+        );
+    }
+    insert_cache_entry_with_ttl(
+        &mut cache,
+        5,
+        "updated-5".to_string(),
+        Duration::from_secs(600),
+    );
+
+    assert_eq!(cache.len(), AI_CACHE_MAX_ENTRIES);
+    assert!(
+        cache.contains_key(&0),
+        "updating an existing key at capacity must not evict another live entry"
+    );
+    assert_eq!(cache.get(&5).map(|e| e.value.as_str()), Some("updated-5"));
+    assert_eq!(cache.get(&5).map(|e| e.ttl), Some(Duration::from_secs(600)));
+}
+
+#[test]
+fn ai_cache_insert_purges_expired_entries_before_evicting_live_entry() {
+    let mut cache = HashMap::new();
+    let expired_at = Instant::now() - Duration::from_secs(60);
+    cache.insert(
+        4242,
+        CacheEntry {
+            value: "expired".to_string(),
+            inserted_at: expired_at,
+            ttl: Duration::from_secs(1),
+        },
+    );
+    for index in 0..(AI_CACHE_MAX_ENTRIES - 1) {
+        insert_cache_entry_with_ttl(
+            &mut cache,
+            index as u64,
+            format!("live-{index}"),
+            Duration::from_secs(300),
+        );
+    }
+    insert_cache_entry_with_ttl(
+        &mut cache,
+        9999,
+        "fresh".to_string(),
+        Duration::from_secs(300),
+    );
+
+    assert_eq!(cache.len(), AI_CACHE_MAX_ENTRIES);
+    assert!(
+        !cache.contains_key(&4242),
+        "expired entries must be purged before live entries"
+    );
+    assert!(cache.contains_key(&0), "oldest live entry must stay cached");
+    assert!(cache.contains_key(&9999));
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn chat_with_tools_streaming_does_not_clobber_global_ttl() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _or_url = EnvGuard::set(
+        "OMNIMON_OPENROUTER_API_URL",
+        &format!("{}/api/v1/chat/completions", server.url()),
+    );
+    clear_ai_cache();
+    set_ai_cache_ttl_minutes(5);
+
+    let or_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"NoCache\"}}]}\n\n",
+        "data: [DONE]"
+    );
+    let _zero_mock = server
+        .mock("POST", "/api/v1/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(or_sse)
+        .expect(1)
+        .create_async()
+        .await;
+
+    let zero_msgs = vec![("user".to_string(), "stream zero ttl 165 h9".to_string())];
+    let (reply_zero, _) = chat_with_tools_streaming(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "sk-or-ttl",
+        &zero_msgs,
+        "sys",
+        0,
+        |_| {},
+    )
+    .await
+    .expect("streaming with ttl=0 succeeds");
+    assert_eq!(reply_zero, "NoCache");
+    assert_eq!(
+        get_ai_cache_ttl_minutes(),
+        5,
+        "streaming call with ttl=0 must not clobber global default TTL"
+    );
+    let zero_key = calculate_hash(&(
+        AiProvider::OpenRouter as u8,
+        "openai/gpt-4o-mini",
+        &zero_msgs,
+        "sys",
+    ));
+    assert!(
+        !get_ai_cache().read().unwrap().contains_key(&zero_key),
+        "streaming call with ttl=0 must not store cache entry"
+    );
+
+    let or_sse_long = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"LongCache\"}}]}\n\n",
+        "data: [DONE]"
+    );
+    let _long_mock = server
+        .mock("POST", "/api/v1/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(or_sse_long)
+        .expect(1)
+        .create_async()
+        .await;
+
+    let long_msgs = vec![("user".to_string(), "stream long ttl 165 h9".to_string())];
+    let (reply_long, _) = chat_with_tools_streaming(
+        AiProvider::OpenRouter,
+        "openai/gpt-4o-mini",
+        "sk-or-ttl",
+        &long_msgs,
+        "sys",
+        60,
+        |_| {},
+    )
+    .await
+    .expect("streaming with ttl=60 succeeds");
+    assert_eq!(reply_long, "LongCache");
+    assert_eq!(
+        get_ai_cache_ttl_minutes(),
+        5,
+        "streaming call with ttl=60 must not clobber global default TTL"
+    );
+    let long_key = calculate_hash(&(
+        AiProvider::OpenRouter as u8,
+        "openai/gpt-4o-mini",
+        &long_msgs,
+        "sys",
+    ));
+    assert_eq!(
+        get_ai_cache().read().unwrap().get(&long_key).map(|e| e.ttl),
+        Some(Duration::from_secs(3600))
+    );
+
+    clear_ai_cache();
 }

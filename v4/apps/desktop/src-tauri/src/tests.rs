@@ -991,6 +991,14 @@ fn ai_daily_limit_effective_is_positive() {
 }
 
 #[test]
+fn check_ai_daily_limit_for_skips_local_provider() {
+    let (used_before, _) = macmon_core::rate_limit::daily_usage(AI_DAILY_BUCKET);
+    assert!(check_ai_daily_limit_for(macmon_core::ai::AiProvider::Ollama).is_ok());
+    let (used_after, _) = macmon_core::rate_limit::daily_usage(AI_DAILY_BUCKET);
+    assert_eq!(used_after, used_before);
+}
+
+#[test]
 fn apply_ai_rules_accepts_valid_payload() {
     let payload = r#"{"schema_version":1,"rules":[{"id":"desktop-cov","name":"Desktop Cov","enabled":true,"kind":"process_port","process_contains":null,"country_code":null,"destination_ip":null,"destination_cidr":null,"destination_port":18081,"protocol":"any","process_memory_mb_gt":null,"mitre_technique_id":"T1571"}]}"#;
     assert_eq!(apply_ai_rules(payload.to_string()), Ok(1));

@@ -255,9 +255,18 @@ pub(crate) fn ai_daily_limit_effective() -> u32 {
 }
 
 /// Shared bucket name for the daily AI budget. Every remote AI command
-/// spends one token from this bucket. Local-only providers (Ollama) should
-/// configure `ai_daily_limit = Some(0)` to disable the cap.
+/// spends one token from this bucket. Local-only providers (Ollama) bypass
+/// the daily cap so they never consume the remote budget (#165 H9).
 pub(crate) const AI_DAILY_BUCKET: &str = "ai_daily";
+
+pub(crate) fn check_ai_daily_limit_for(
+    provider: macmon_core::ai::AiProvider,
+) -> Result<(), String> {
+    if !provider.requires_api_key() {
+        return Ok(());
+    }
+    macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())
+}
 
 /// IPC: Return `(used_today, configured_limit)` for the shared AI budget.
 /// The UI can render "X / Y calls today" without mutating the counter.
@@ -276,7 +285,6 @@ pub(crate) async fn validate_api_key(provider: String, key: String) -> Result<bo
         "validate_api_key",
         &macmon_core::rate_limit::profiles::AI,
     )?;
-    macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let trimmed_key = key.trim().to_string();
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
     if trimmed_key.is_empty() && !ai_provider.requires_api_key() {
@@ -285,6 +293,7 @@ pub(crate) async fn validate_api_key(provider: String, key: String) -> Result<bo
     if trimmed_key.is_empty() {
         return Err("error_api_key_empty".to_string());
     }
+    check_ai_daily_limit_for(ai_provider)?;
     match macmon_core::ai::validate_api_key(ai_provider, "", &trimmed_key).await {
         Ok(()) => Ok(true),
         Err(e) => Err(e.to_string()),
@@ -304,8 +313,8 @@ pub(crate) async fn analyze_processes(
         "analyze_processes",
         &macmon_core::rate_limit::profiles::AI,
     )?;
-    macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
+    check_ai_daily_limit_for(ai_provider)?;
     let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
 
     let privacy_mode = macmon_core::settings::read_settings()
@@ -368,8 +377,8 @@ pub(crate) async fn analyze_context(
         "analyze_context",
         &macmon_core::rate_limit::profiles::AI,
     )?;
-    macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
+    check_ai_daily_limit_for(ai_provider)?;
     let api_key = resolve_api_key_with(&provider, || get_api_key_with_fallback(&app, &provider))?;
     // Fail-closed backend redaction (#302): every frontend caller (process
     // modal, network map, automatic smart-health checks) funnels through
@@ -460,9 +469,9 @@ pub(crate) async fn ai_chat(
     locale: Option<String>,
 ) -> Result<macmon_core::ai::ChatResponse, String> {
     macmon_core::rate_limit::check_rate_limit("ai_chat", &macmon_core::rate_limit::profiles::AI)?;
-    macmon_core::rate_limit::check_daily_limit(AI_DAILY_BUCKET, ai_daily_limit_effective())?;
     macmon_core::ai::check_prompt_injection(&message).map_err(|e| e.to_string())?;
     let ai_provider = macmon_core::ai::AiProvider::from_str(&provider)?;
+    check_ai_daily_limit_for(ai_provider)?;
 
     // Ollama doesn't need an API key
     let api_key = if ai_provider.requires_api_key() {

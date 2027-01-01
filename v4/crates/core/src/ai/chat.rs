@@ -5,10 +5,14 @@ use super::provider::{
 use super::redaction::{redact_hostname_or_ip, redact_process_name, sanitize_observed_label};
 use super::sse::{read_sse_stream_anthropic, read_sse_stream_openai};
 use super::tools::{parse_tool_call, RawToolCall};
-use super::validation::{insert_cache_entry, is_cache_entry_expired, validate_chat_request};
-use super::{calculate_hash, get_ai_cache, set_ai_cache_ttl_minutes};
+use super::validation::{
+    insert_cache_entry, insert_cache_entry_with_ttl, lookup_cache_entry_with_ttl,
+    validate_chat_request,
+};
+use super::{calculate_hash, get_ai_cache};
 use serde_json::json;
 use std::error::Error;
+use std::time::{Duration, Instant};
 
 /// Builds a system prompt injected with live OS state for tool-calling.
 ///
@@ -202,11 +206,11 @@ pub async fn chat_with_tools(
 
     let cache_key = calculate_hash(&(provider as u8, model, messages, system_prompt));
     if let Ok(cache) = get_ai_cache().read() {
-        if let Some(cached_response) = cache.get(&cache_key) {
-            if !is_cache_entry_expired(cached_response) {
-                let tool_call = parse_tool_call(&cached_response.value);
-                return Ok((cached_response.value.clone(), tool_call));
-            }
+        if let Some(cached_value) =
+            lookup_cache_entry_with_ttl(&cache, cache_key, None, Instant::now())
+        {
+            let tool_call = parse_tool_call(&cached_value);
+            return Ok((cached_value, tool_call));
         }
     }
 
@@ -339,17 +343,19 @@ pub async fn chat_with_tools_streaming<F>(
 where
     F: Fn(&str) + Send + Sync,
 {
-    set_ai_cache_ttl_minutes(cache_ttl_minutes.min(60));
+    let cache_ttl = Duration::from_secs(cache_ttl_minutes.min(60).saturating_mul(60));
     validate_chat_request(messages, system_prompt)?;
 
-    // Check cache first — if hit, return immediately (no streaming)
+    // Check cache first — if hit, return immediately (no streaming).
+    // Passing `cache_ttl` explicitly avoids mutating the global default
+    // TTL across concurrent callers (#165 H9).
     let cache_key = calculate_hash(&(provider as u8, model, messages, system_prompt));
     if let Ok(cache) = get_ai_cache().read() {
-        if let Some(cached_response) = cache.get(&cache_key) {
-            if !is_cache_entry_expired(cached_response) {
-                let tool_call = parse_tool_call(&cached_response.value);
-                return Ok((cached_response.value.clone(), tool_call));
-            }
+        if let Some(cached_value) =
+            lookup_cache_entry_with_ttl(&cache, cache_key, Some(cache_ttl), Instant::now())
+        {
+            let tool_call = parse_tool_call(&cached_value);
+            return Ok((cached_value, tool_call));
         }
     }
 
@@ -440,7 +446,7 @@ where
     tracing::debug!("[ai-stream] complete, total_len={}", full_text.len());
 
     if let Ok(mut cache) = get_ai_cache().write() {
-        insert_cache_entry(&mut cache, cache_key, full_text.clone());
+        insert_cache_entry_with_ttl(&mut cache, cache_key, full_text.clone(), cache_ttl);
     }
 
     let tool_call = parse_tool_call(&full_text);
