@@ -691,7 +691,7 @@ pub fn macos_running_browsers(processes: &[CachedProcessInfo]) -> Vec<BrowserKin
 }
 
 /// Maximum bytes retained per osascript stream while continuing to drain to EOF.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const OSASCRIPT_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Reads a pipe to EOF so the child never deadlocks on a full pipe buffer,
