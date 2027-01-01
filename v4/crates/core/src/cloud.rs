@@ -37,6 +37,25 @@ fn cloud_api_base() -> String {
     }
 }
 const VALIDATION_TIMEOUT_SECS: u64 = 10;
+const VALIDATION_MAX_ATTEMPTS: usize = 2;
+const VALIDATION_RETRY_BASE_MS: u64 = 500;
+/// Upper bound honored for a server-supplied `Retry-After` header (seconds),
+/// matching the AI retry policy.
+const MAX_RETRY_AFTER_SECS: u64 = 5;
+
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+}
+
+fn retry_after_delay(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|secs| Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)))
+}
 
 /// Cloud subscription tier determined from the API key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,35 +188,47 @@ pub fn validate_key_format(key: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// One bounded retry for cloud requests (#165 H2), mirroring the AI
+/// Bounded retry for cloud HTTP requests (#165 H2), mirroring the AI
 /// layer's policy: transient transport errors (timeout/connect) and
-/// retryable statuses (5xx, 429, 408) get a second attempt after 500ms.
+/// retryable statuses (5xx, 429, 408) are retried up to `max_attempts`
+/// total tries with exponential backoff (or bounded `Retry-After` on 429).
+/// Auth/client errors (400/401/403/404) are never retried.
 /// The final response (even an error status) is returned to the caller,
 /// which keeps its existing status/error mapping.
-async fn send_cloud_with_retry<F>(build_request: F) -> Result<reqwest::Response, reqwest::Error>
+async fn send_cloud_with_retry<F>(
+    max_attempts: usize,
+    base_backoff_ms: u64,
+    build_request: F,
+) -> Result<reqwest::Response, reqwest::Error>
 where
     F: Fn() -> reqwest::RequestBuilder,
 {
-    const MAX_ATTEMPTS: u32 = 2;
-    for attempt in 1..=MAX_ATTEMPTS {
-        match build_request().send().await {
+    let max_attempts = max_attempts.max(1);
+    let mut backoff_ms = base_backoff_ms;
+    for attempt in 1..=max_attempts {
+        let retry_delay = match build_request().send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let retryable = status.is_server_error()
-                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                    || status == reqwest::StatusCode::REQUEST_TIMEOUT;
-                if !retryable || attempt == MAX_ATTEMPTS {
+                if !is_retryable_status(status) || attempt == max_attempts {
                     return Ok(resp);
+                }
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    retry_after_delay(resp.headers())
+                } else {
+                    None
                 }
             }
             Err(e) => {
+                let e = e.without_url();
                 let retryable = e.is_timeout() || e.is_connect();
-                if !retryable || attempt == MAX_ATTEMPTS {
+                if !retryable || attempt == max_attempts {
                     return Err(e);
                 }
+                None
             }
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        tokio::time::sleep(retry_delay.unwrap_or_else(|| Duration::from_millis(backoff_ms))).await;
+        backoff_ms = backoff_ms.saturating_mul(2);
     }
     unreachable!("retry loop always returns on its last attempt")
 }
@@ -220,25 +251,26 @@ pub async fn validate_cloud_key(key: &str) -> CloudValidation {
     };
 
     let url = format!("{}/account", cloud_api_base());
-    let response = match send_cloud_with_retry(|| {
-        client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", key.trim()))
-            .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
-    })
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            if e.is_timeout() {
-                return CloudValidation::failed("request timed out");
+    let response =
+        match send_cloud_with_retry(VALIDATION_MAX_ATTEMPTS, VALIDATION_RETRY_BASE_MS, || {
+            client
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", key.trim()))
+                .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
+        })
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                if e.is_timeout() {
+                    return CloudValidation::failed("request timed out");
+                }
+                if e.is_connect() {
+                    return CloudValidation::failed("could not connect to CrabNebula API");
+                }
+                return CloudValidation::failed(format!("network error: {e}"));
             }
-            if e.is_connect() {
-                return CloudValidation::failed("could not connect to CrabNebula API");
-            }
-            return CloudValidation::failed(format!("network error: {e}"));
-        }
-    };
+        };
 
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -402,53 +434,42 @@ pub async fn sync_payload_to_cloud(
         "sha256": sha256,
     });
 
-    // Bounded retry (#241): network failures and 5xx responses are retried
-    // up to SYNC_MAX_ATTEMPTS total tries with exponential backoff. Auth
-    // failures (401/403) and other 4xx are terminal and never retried.
-    let mut last_error: Option<String> = None;
-    for attempt in 1..=SYNC_MAX_ATTEMPTS {
-        if attempt > 1 {
-            let backoff_ms = SYNC_RETRY_BASE_MS << (attempt - 2);
-            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-        }
-        let response = match client
+    // Bounded retry (#165 H2, #241): transient transport failures and
+    // 5xx/429/408 responses are retried up to SYNC_MAX_ATTEMPTS total tries
+    // with exponential backoff (or bounded Retry-After on 429). Auth failures
+    // (401/403) and other 4xx (400/404) are terminal and never retried.
+    let response = match send_cloud_with_retry(SYNC_MAX_ATTEMPTS, SYNC_RETRY_BASE_MS, || {
+        client
             .post(&url)
             .header("Authorization", format!("Bearer {key}"))
             .header("User-Agent", concat!("OmniMon/", env!("CARGO_PKG_VERSION")))
             .json(&body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                last_error = Some(if e.is_timeout() {
-                    "request timed out".to_string()
-                } else if e.is_connect() {
-                    "could not connect to CrabNebula API".to_string()
-                } else {
-                    format!("network error: {e}")
-                });
-                continue;
-            }
-        };
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(if e.is_timeout() {
+                "request timed out".to_string()
+            } else if e.is_connect() {
+                "could not connect to CrabNebula API".to_string()
+            } else {
+                format!("network error: {e}")
+            });
+        }
+    };
 
-        let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err("invalid or expired API key".to_string());
-        }
-        if status.is_server_error() && attempt < SYNC_MAX_ATTEMPTS {
-            last_error = Some(format!("API returned status {status}"));
-            continue;
-        }
-        if !status.is_success() {
-            return Err(format!("API returned status {status}"));
-        }
-        return Ok(CloudSyncResult {
-            uploaded_bytes,
-            sha256,
-        });
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err("invalid or expired API key".to_string());
     }
-    Err(last_error.unwrap_or_else(|| "cloud sync failed".to_string()))
+    if !status.is_success() {
+        return Err(format!("API returned status {status}"));
+    }
+    Ok(CloudSyncResult {
+        uploaded_bytes,
+        sha256,
+    })
 }
 
 /// Sync using the key stored via [`save_cloud_key`]. Without a stored key this
@@ -1017,8 +1038,8 @@ mod tests {
     /// Minimal per-connection HTTP server for retry tests: responds with
     /// the given status sequence (one status per request) and closes the
     /// connection so reqwest opens a fresh one per attempt.
-    async fn spawn_status_sequence_server(
-        statuses: Vec<u16>,
+    async fn spawn_status_sequence_server_with_body(
+        responses: Vec<(u16, &'static str, &'static str)>,
     ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1028,26 +1049,133 @@ mod tests {
         let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let hits_loop = hits.clone();
         tokio::spawn(async move {
-            let mut seq = statuses.into_iter();
+            let mut seq = responses.into_iter();
             while let Ok((mut socket, _)) = listener.accept().await {
-                let status = seq.next().unwrap_or(200);
+                let (status, extra_headers, body) = seq.next().unwrap_or((200, "", "{}"));
                 hits_loop.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 8192];
                     let _ = socket.read(&mut buf).await;
                     let reason = match status {
                         200 => "OK",
+                        400 => "Bad Request",
+                        401 => "Unauthorized",
+                        408 => "Request Timeout",
+                        429 => "Too Many Requests",
                         500 => "Internal Server Error",
                         _ => "Status",
                     };
                     let resp = format!(
-                        "HTTP/1.1 {status} {reason}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{extra_headers}connection: close\r\n\r\n{body}",
+                        body.len()
                     );
                     let _ = socket.write_all(resp.as_bytes()).await;
                 });
             }
         });
         (format!("http://{addr}"), hits)
+    }
+
+    async fn spawn_status_sequence_server(
+        statuses: Vec<u16>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        spawn_status_sequence_server_with_body(
+            statuses.into_iter().map(|s| (s, "", "{}")).collect(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_cloud_key_retries_429_then_succeeds() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, hits) = spawn_status_sequence_server_with_body(vec![
+            (429, "retry-after: 0\r\n", "{}"),
+            (200, "", r#"{"plan":"premium","organization":"Acme"}"#),
+        ])
+        .await;
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &base);
+        let result = validate_cloud_key("cn_live_retry_429").await;
+        assert!(result.valid, "429 must be retried: {result:?}");
+        assert_eq!(result.tier, CloudTier::Premium);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn validate_cloud_key_does_not_retry_401() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, hits) = spawn_status_sequence_server(vec![401, 200]).await;
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &base);
+        let result = validate_cloud_key("cn_live_bad_401").await;
+        assert!(!result.valid);
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "401 must never be retried"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn sync_retries_429_then_succeeds() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, hits) = spawn_status_sequence_server_with_body(vec![
+            (429, "retry-after: 0\r\n", "{}"),
+            (200, "", "{}"),
+        ])
+        .await;
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &base);
+        let result = sync_payload_to_cloud(
+            "cn_live_retry_429",
+            &serde_json::json!({"kind": "telemetry_snapshot"}),
+        )
+        .await;
+        assert!(result.is_ok(), "429 must be retried on sync: {result:?}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn sync_retries_408_then_succeeds() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, hits) = spawn_status_sequence_server(vec![408, 200]).await;
+        let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &base);
+        let result = sync_payload_to_cloud(
+            "cn_live_retry_408",
+            &serde_json::json!({"kind": "telemetry_snapshot"}),
+        )
+        .await;
+        assert!(result.is_ok(), "408 must be retried on sync: {result:?}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn sync_does_not_retry_401_or_400() {
+        let _guard = CN_API_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for (status, expected_msg) in [
+            (401, "invalid or expired API key"),
+            (400, "API returned status 400"),
+        ] {
+            let (base, hits) = spawn_status_sequence_server(vec![status, 200]).await;
+            let _env = EnvGuard::set("OMNIMON_CN_API_BASE", &base);
+            let err = sync_payload_to_cloud(
+                "cn_live_no_retry",
+                &serde_json::json!({"kind": "telemetry_snapshot"}),
+            )
+            .await
+            .expect_err("client error must fail immediately");
+            assert!(
+                err.contains(expected_msg),
+                "status {status}: unexpected error {err}"
+            );
+            assert_eq!(
+                hits.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "status {status} must never be retried"
+            );
+        }
     }
 
     #[tokio::test]

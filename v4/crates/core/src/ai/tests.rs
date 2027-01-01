@@ -1856,13 +1856,40 @@ async fn validate_api_key_retries_transient_server_error() {
         .expect(1)
         .create_async()
         .await;
-    std::env::set_var(
+    let _env = EnvGuard::set(
         "OMNIMON_GEMINI_API_URL",
-        format!("{}/v1/chat/completions", server.url()),
+        &format!("{}/v1/chat/completions", server.url()),
     );
     let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
-    std::env::remove_var("OMNIMON_GEMINI_API_URL");
     assert!(result.is_ok(), "transient 500 must be retried: {result:?}");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn validate_api_key_retries_429_then_succeeds() {
+    let _ai_test_guard = AI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut server = mockito::Server::new_async().await;
+    let _limited = server
+        .mock("POST", "/v1/chat/completions")
+        .with_status(429)
+        .with_header("Retry-After", "0")
+        .with_body("rate limited")
+        .expect(1)
+        .create_async()
+        .await;
+    let _ok = server
+        .mock("POST", "/v1/chat/completions")
+        .with_status(200)
+        .with_body(r#"{"candidates":[]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let _env = EnvGuard::set(
+        "OMNIMON_GEMINI_API_URL",
+        &format!("{}/v1/chat/completions", server.url()),
+    );
+    let result = validate_api_key(AiProvider::Gemini, "gemini-2.0-flash", "sk-test").await;
+    assert!(result.is_ok(), "transient 429 must be retried: {result:?}");
 }
 
 #[tokio::test]
@@ -1873,6 +1900,7 @@ async fn validate_api_key_rejects_unauthorized_from_mock() {
     let _m = server
         .mock("POST", "/v1/chat/completions")
         .with_status(401)
+        .expect(1)
         .create_async()
         .await;
     let _env = EnvGuard::set(
