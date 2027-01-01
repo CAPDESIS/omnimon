@@ -18,8 +18,55 @@
 //!   `{user}.{service}`) already default to the keyring 3 naming.
 
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 use keyring_core::api::CredentialStoreApi;
+
+/// Wall-clock deadline for a single OS keyring operation so a locked keychain
+/// prompt can never freeze the caller indefinitely (#165 H12).
+pub const KEYRING_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum retries after a transient (non-timeout) OS keyring error (#165 H12).
+pub const KEYRING_MAX_RETRIES: usize = 1;
+/// Short backoff between keyring retry attempts.
+const KEYRING_RETRY_BACKOFF: Duration = Duration::from_millis(150);
+
+/// Marker error for keyring operations that exceeded [`KEYRING_TIMEOUT`].
+#[derive(Debug)]
+struct KeyringTimeoutError {
+    op: &'static str,
+    timeout: Duration,
+}
+
+impl std::fmt::Display for KeyringTimeoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "OS keyring {op} timed out after {ms}ms",
+            op = self.op,
+            ms = self.timeout.as_millis()
+        )
+    }
+}
+
+impl std::error::Error for KeyringTimeoutError {}
+
+/// Marker error for a keyring worker thread that exited/panicked without sending a result.
+#[derive(Debug)]
+struct KeyringWorkerError {
+    op: &'static str,
+}
+
+impl std::fmt::Display for KeyringWorkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "OS keyring {op} worker panicked or exited without a result",
+            op = self.op
+        )
+    }
+}
+
+impl std::error::Error for KeyringWorkerError {}
 
 static STORE_INIT: Once = Once::new();
 
@@ -85,8 +132,276 @@ pub fn keyring_entry(
     keyring_core::Entry::new(service, user)
 }
 
+fn is_retryable_keyring_error(err: &keyring_core::Error) -> bool {
+    match err {
+        keyring_core::Error::PlatformFailure(inner) => {
+            inner.downcast_ref::<KeyringWorkerError>().is_none()
+        }
+        keyring_core::Error::NoStorageAccess(inner) => {
+            inner.downcast_ref::<KeyringTimeoutError>().is_none()
+        }
+        _ => false,
+    }
+}
+
+fn run_with_timeout<T, F>(
+    op: &'static str,
+    timeout: Duration,
+    f: F,
+) -> Result<T, keyring_core::Error>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, keyring_core::Error> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let spawn_res = std::thread::Builder::new()
+        .name(format!("keyring-{op}"))
+        .spawn(move || {
+            let _ = tx.send(f());
+        });
+    if let Err(e) = spawn_res {
+        return Err(keyring_core::Error::PlatformFailure(Box::new(e)));
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            tracing::warn!(
+                op,
+                timeout_ms = timeout.as_millis() as u64,
+                "OS keyring operation timed out"
+            );
+            Err(keyring_core::Error::NoStorageAccess(Box::new(
+                KeyringTimeoutError { op, timeout },
+            )))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            tracing::warn!(op, "OS keyring worker exited without sending a result");
+            Err(keyring_core::Error::PlatformFailure(Box::new(
+                KeyringWorkerError { op },
+            )))
+        }
+    }
+}
+
+pub(crate) fn run_with_timeout_and_retry<T, F>(
+    op: &'static str,
+    timeout: Duration,
+    max_retries: usize,
+    backoff: Duration,
+    f: F,
+) -> Result<T, keyring_core::Error>
+where
+    T: Send + 'static,
+    F: Fn() -> Result<T, keyring_core::Error> + Send + Sync + 'static,
+{
+    let f = Arc::new(f);
+    let mut attempt = 0usize;
+    loop {
+        let f = Arc::clone(&f);
+        match run_with_timeout(op, timeout, move || f()) {
+            Ok(val) => return Ok(val),
+            Err(err) if attempt < max_retries && is_retryable_keyring_error(&err) => {
+                tracing::warn!(
+                    op,
+                    attempt = attempt + 1,
+                    error = %err,
+                    "transient OS keyring failure; retrying"
+                );
+                attempt += 1;
+                if !backoff.is_zero() {
+                    std::thread::sleep(backoff);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Read a password from the OS keyring with [`KEYRING_TIMEOUT`] and up to
+/// [`KEYRING_MAX_RETRIES`] retry on transient failures (#165 H12).
+pub fn get_password(service: &str, user: &str) -> Result<String, keyring_core::Error> {
+    let service = service.to_string();
+    let user = user.to_string();
+    run_with_timeout_and_retry(
+        "get",
+        KEYRING_TIMEOUT,
+        KEYRING_MAX_RETRIES,
+        KEYRING_RETRY_BACKOFF,
+        move || {
+            let entry = keyring_entry(&service, &user)?;
+            entry.get_password()
+        },
+    )
+}
+
+/// Persist a password in the OS keyring with [`KEYRING_TIMEOUT`] and up to
+/// [`KEYRING_MAX_RETRIES`] retry on transient failures (#165 H12).
+pub fn set_password(service: &str, user: &str, password: &str) -> Result<(), keyring_core::Error> {
+    let service = service.to_string();
+    let user = user.to_string();
+    let password = password.to_string();
+    run_with_timeout_and_retry(
+        "set",
+        KEYRING_TIMEOUT,
+        KEYRING_MAX_RETRIES,
+        KEYRING_RETRY_BACKOFF,
+        move || {
+            let entry = keyring_entry(&service, &user)?;
+            entry.set_password(&password)
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use super::run_with_timeout_and_retry;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn timeout_retry_returns_ok_on_first_attempt() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let res = run_with_timeout_and_retry(
+            "get",
+            Duration::from_millis(500),
+            1,
+            Duration::ZERO,
+            move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                Ok("ok".to_string())
+            },
+        );
+        assert_eq!(res.expect("should succeed"), "ok");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn timeout_retry_retries_transient_platform_failure_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let res = run_with_timeout_and_retry(
+            "get",
+            Duration::from_millis(500),
+            1,
+            Duration::ZERO,
+            move || {
+                let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Err(keyring_core::Error::PlatformFailure("transient".into()))
+                } else {
+                    Ok("recovered".to_string())
+                }
+            },
+        );
+        assert_eq!(res.expect("should recover on retry"), "recovered");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn timeout_retry_stops_after_max_retries_on_no_storage_access() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let res: Result<(), _> = run_with_timeout_and_retry(
+            "set",
+            Duration::from_millis(500),
+            1,
+            Duration::ZERO,
+            move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                Err(keyring_core::Error::NoStorageAccess("locked".into()))
+            },
+        );
+        assert!(matches!(res, Err(keyring_core::Error::NoStorageAccess(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn timeout_retry_does_not_retry_no_entry() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let res: Result<String, _> = run_with_timeout_and_retry(
+            "get",
+            Duration::from_millis(500),
+            1,
+            Duration::ZERO,
+            move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                Err(keyring_core::Error::NoEntry)
+            },
+        );
+        assert!(matches!(res, Err(keyring_core::Error::NoEntry)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn timeout_retry_does_not_retry_invalid_error() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let res: Result<(), _> = run_with_timeout_and_retry(
+            "set",
+            Duration::from_millis(500),
+            1,
+            Duration::ZERO,
+            move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                Err(keyring_core::Error::Invalid("service".into(), "bad".into()))
+            },
+        );
+        assert!(matches!(res, Err(keyring_core::Error::Invalid(_, _))));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn timeout_retry_times_out_promptly_without_retrying() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let started = Instant::now();
+        let res: Result<String, _> = run_with_timeout_and_retry(
+            "get",
+            Duration::from_millis(80),
+            1,
+            Duration::ZERO,
+            move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(400));
+                Ok("late".to_string())
+            },
+        );
+        let elapsed = started.elapsed();
+        let err = res.expect_err("must time out");
+        assert!(matches!(err, keyring_core::Error::NoStorageAccess(_)));
+        assert!(
+            err.to_string().contains("timed out"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "timeout took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn timeout_retry_does_not_retry_worker_panic() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let res: Result<String, _> = run_with_timeout_and_retry(
+            "get",
+            Duration::from_millis(500),
+            1,
+            Duration::ZERO,
+            move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                panic!("simulated worker panic");
+            },
+        );
+        let err = res.expect_err("panic must surface as PlatformFailure");
+        assert!(matches!(err, keyring_core::Error::PlatformFailure(_)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     #[cfg(target_os = "linux")]
     mod linux {
         use super::super::{linux_store, LINUX_KEYUTILS_PREFIX};

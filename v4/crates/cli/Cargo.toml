@@ -13,7 +13,7 @@ keyring-core = "1"
 mimalloc = { version = "0.1", default-features = false }
 base64 = "0.22"
 zeroize = "1"
-rand = "0.8"
+rand = "0.10"
 tracing = "0.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]

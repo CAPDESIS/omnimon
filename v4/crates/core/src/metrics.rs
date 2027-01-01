@@ -119,13 +119,15 @@ pub fn top_processes_by_memory(limit: usize) -> Vec<ProcessMemoryEntry> {
     }
 
     // Fallback: watcher not started (CLI cold-start, tests)
-    let mut system = System::new_all();
+    let Ok(mut system) = System::new_all() else {
+        return Vec::new();
+    };
     system.refresh_all();
 
     let mut entries: Vec<ProcessMemoryEntry> = processes_without_threads(&system)
         .map(|(pid, process)| ProcessMemoryEntry {
             pid: pid.as_u32(),
-            name: process.name().to_string(),
+            name: process.name().to_string_lossy().into_owned(),
             memory_bytes: process.memory(),
             exe_path: process.exe().map(|e| e.display().to_string()),
         })
@@ -143,12 +145,14 @@ pub async fn top_processes_by_memory_async(limit: usize) -> Vec<ProcessMemoryEnt
 }
 
 pub fn snapshot_process_telemetry() -> Vec<ProcessTelemetry> {
-    let mut system = System::new_all();
+    let Ok(mut system) = System::new_all() else {
+        return Vec::new();
+    };
     system.refresh_all();
 
     processes_without_threads(&system)
         .map(|(pid, process)| {
-            let process_name = process.name().to_string();
+            let process_name = process.name().to_string_lossy().into_owned();
             let disk = process.disk_usage();
             let exe_path = process.exe().map(|p| p.display().to_string());
             let exec_name = process
@@ -337,7 +341,13 @@ pub fn free_system_memory() -> SystemMemory {
         };
     }
 
-    let mut system = System::new_all();
+    let Ok(mut system) = System::new_all() else {
+        return SystemMemory {
+            total_memory_bytes: 0,
+            free_memory_bytes: 0,
+            used_memory_bytes: 0,
+        };
+    };
     system.refresh_memory();
 
     let total_memory_bytes = system.total_memory();

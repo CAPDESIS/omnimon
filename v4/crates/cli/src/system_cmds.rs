@@ -393,8 +393,8 @@ pub(super) fn handle_security_scan(cve_db: &Option<String>) -> Result<(), i32> {
                     } else {
                         // Generate fresh key
                         let mut k = [0u8; 32];
-                        use rand::RngCore;
-                        rand::thread_rng().fill_bytes(&mut k);
+                        use rand::Rng;
+                        rand::rng().fill_bytes(&mut k);
                         use base64::Engine as _;
                         let encoded = base64::engine::general_purpose::STANDARD.encode(k);
                         save_key_with(
@@ -407,8 +407,8 @@ pub(super) fn handle_security_scan(cve_db: &Option<String>) -> Result<(), i32> {
                 Err(_) => {
                     // First run: generate and store
                     let mut k = [0u8; 32];
-                    use rand::RngCore;
-                    rand::thread_rng().fill_bytes(&mut k);
+                    use rand::Rng;
+                    rand::rng().fill_bytes(&mut k);
                     use base64::Engine;
                     let encoded = base64::engine::general_purpose::STANDARD.encode(k);
                     save_key_with(
