@@ -1,4 +1,4 @@
-use crate::credential_store::keyring_entry;
+use crate::credential_store;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -189,8 +189,7 @@ impl std::str::FromStr for AiProvider {
 
 /// Persists an API key for the given provider in the OS keyring.
 pub fn save_api_key(provider: AiProvider, key: &str) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let entry = keyring_entry(provider.keyring_service(), KEYRING_USER)?;
-    entry.set_password(key)?;
+    credential_store::set_password(provider.keyring_service(), KEYRING_USER, key)?;
     Ok(())
 }
 
@@ -234,8 +233,10 @@ pub async fn save_api_key_with_ping(
 
 /// Retrieves the stored API key for the given provider from the OS keyring.
 pub fn get_api_key(provider: AiProvider) -> Result<String, Box<dyn Error + Send + Sync>> {
-    let entry = keyring_entry(provider.keyring_service(), KEYRING_USER)?;
-    Ok(entry.get_password()?)
+    Ok(credential_store::get_password(
+        provider.keyring_service(),
+        KEYRING_USER,
+    )?)
 }
 
 /// Presence classification for a provider API key (#150): distinguishes
@@ -264,10 +265,10 @@ pub fn api_key_status(provider: AiProvider) -> ApiKeyStatus {
     if !provider.requires_api_key() {
         return ApiKeyStatus::Present;
     }
-    match keyring_entry(provider.keyring_service(), KEYRING_USER) {
-        Ok(entry) => classify_api_key_result(&entry.get_password()),
-        Err(_) => ApiKeyStatus::Unavailable,
-    }
+    classify_api_key_result(&credential_store::get_password(
+        provider.keyring_service(),
+        KEYRING_USER,
+    ))
 }
 
 // ---------------------------------------------------------------------------
