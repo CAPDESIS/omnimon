@@ -33,6 +33,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub(crate) const COMMAND_TIMEOUT_SECS: u64 = 10;
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn terminate_and_join(
+    mut child: std::process::Child,
+    stdout_handle: Option<std::thread::JoinHandle<Vec<u8>>>,
+    stderr_handle: Option<std::thread::JoinHandle<Vec<u8>>>,
+) {
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+}
+
 /// Wait for a child process with a timeout. Kills and reaps the process if it
 /// exceeds the deadline so hung subprocesses never leak.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -63,27 +79,13 @@ pub(crate) fn wait_with_timeout(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(h) = stdout_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
+                    terminate_and_join(child, stdout_handle, stderr_handle);
                     return Err(format!("command timed out after {}ms", timeout.as_millis()));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(h) = stdout_handle {
-                    let _ = h.join();
-                }
-                if let Some(h) = stderr_handle {
-                    let _ = h.join();
-                }
+                terminate_and_join(child, stdout_handle, stderr_handle);
                 return Err(format!("process error: {e}"));
             }
         }
