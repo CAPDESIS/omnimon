@@ -51,10 +51,10 @@ static AI_CACHE_TTL_SECS: AtomicU64 = AtomicU64::new(DEFAULT_AI_CACHE_TTL_SECS);
 struct CacheEntry {
     value: String,
     inserted_at: Instant,
-    /// TTL captured at insertion time. A later call to
-    /// [`set_ai_cache_ttl_minutes`] (e.g. one streaming chat with its own
-    /// budget) must not retroactively expire entries stored under a
-    /// different TTL (#165 H9).
+    /// TTL captured at insertion time (either explicitly by the caller or
+    /// from the default set via [`set_ai_cache_ttl_minutes`]). A later
+    /// call with a different TTL must not retroactively expire entries
+    /// stored under their own TTL (#165 H9).
     ttl: Duration,
 }
 
@@ -70,6 +70,10 @@ fn calculate_hash<T: Hash>(t: &T) -> u64 {
 
 pub fn set_ai_cache_ttl_minutes(minutes: u64) {
     AI_CACHE_TTL_SECS.store(minutes.saturating_mul(60), Ordering::Relaxed);
+}
+
+pub fn get_ai_cache_ttl_minutes() -> u64 {
+    AI_CACHE_TTL_SECS.load(Ordering::Relaxed) / 60
 }
 
 pub fn clear_ai_cache() {

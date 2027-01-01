@@ -210,11 +210,20 @@ impl DailyBucket {
         let current = self.counter().on_day(today);
         self.day_index = current.day_index;
         self.count = current.count;
-        self.limit = effective_limit;
-        if self.count < self.limit {
+        if effective_limit == 0 {
+            return true;
+        }
+        if self.count < effective_limit {
             self.count += 1;
+            self.limit = effective_limit;
             true
         } else {
+            // Do not clobber an established positive limit when a caller
+            // with a tighter cap is rejected (#165 H9); only initialize it
+            // if the bucket was hydrated via `daily_usage` with limit 0.
+            if self.limit == 0 {
+                self.limit = effective_limit;
+            }
             false
         }
     }
@@ -345,9 +354,9 @@ fn check_daily_limit_at(
         }
         Ok(())
     } else {
-        let (used, limit) = bucket.snapshot();
+        let (used, _stored_limit) = bucket.snapshot();
         Err(format!(
-            "Daily AI call limit reached ({used}/{limit}). Raise ai_daily_limit in settings or wait until UTC midnight to continue."
+            "Daily AI call limit reached ({used}/{effective_limit}). Raise ai_daily_limit in settings or wait until UTC midnight to continue."
         ))
     }
 }
@@ -631,6 +640,49 @@ mod tests {
         let (used, limit) = bucket.snapshot();
         assert_eq!(used, 1);
         assert_eq!(limit, 2);
+    }
+
+    #[test]
+    fn daily_limit_rejection_does_not_clobber_existing_positive_limit() {
+        let _burst_guard = BURST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = daily_test_path("no_clobber");
+        assert!(check_daily_limit_at(&path, "daily_no_clobber", 200).is_ok());
+        assert!(check_daily_limit_at(&path, "daily_no_clobber", 200).is_ok());
+        let err = check_daily_limit_at(&path, "daily_no_clobber", 2).unwrap_err();
+        assert!(err.contains("2/2"), "expected caller cap in error: {err}");
+        // Stored bucket limit must remain 200, not silently shrink to 2.
+        assert_eq!(daily_usage_at(&path, "daily_no_clobber"), (2, 200));
+        // Zero limit (unlimited / Ollama) must leave both count and limit untouched.
+        assert!(check_daily_limit_at(&path, "daily_no_clobber", 0).is_ok());
+        assert_eq!(daily_usage_at(&path, "daily_no_clobber"), (2, 200));
+    }
+
+    #[test]
+    fn daily_bucket_try_acquire_zero_preserves_count_and_limit() {
+        let mut bucket = DailyBucket::new(200);
+        assert!(bucket.try_acquire_on(200, 100));
+        assert!(bucket.try_acquire_on(0, 100));
+        assert_eq!(bucket.count, 1);
+        assert_eq!(bucket.limit, 200);
+    }
+
+    #[test]
+    fn daily_limit_hydrates_limit_when_bucket_was_only_read_via_usage() {
+        let _burst_guard = BURST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = daily_test_path("hydrate_limit");
+        let day_index = DailyBucket::current_day_index();
+        let seeded = BTreeMap::from([(
+            "daily_hydrate_limit".to_string(),
+            StoredDailyCount {
+                day_index,
+                count: 3,
+            },
+        )]);
+        save_daily_counts(&path, &seeded).expect("seed counts");
+        assert_eq!(daily_usage_at(&path, "daily_hydrate_limit"), (3, 0));
+        let err = check_daily_limit_at(&path, "daily_hydrate_limit", 3).unwrap_err();
+        assert!(err.contains("3/3"), "got: {err}");
+        assert_eq!(daily_usage_at(&path, "daily_hydrate_limit"), (3, 3));
     }
 
     #[test]
