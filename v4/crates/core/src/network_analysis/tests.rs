@@ -97,19 +97,58 @@ Address:  93.184.216.34\n";
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn wait_with_timeout_kills_slow_child() {
-    let child = std::process::Command::new("sleep")
-        .arg("5")
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sleep");
+        c.arg("30");
+        c
+    };
+    let child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("spawn sleep");
+        .expect("spawn slow child");
+    let pid = child.id();
+
     let start = Instant::now();
-    let res = wait_with_timeout(child, Duration::from_millis(100));
-    assert!(res.is_err());
-    assert!(start.elapsed() < Duration::from_secs(2));
+    let res = wait_with_timeout(child, Duration::from_millis(150));
+    let elapsed = start.elapsed();
+
+    let err = res.expect_err("slow child must time out");
+    assert!(
+        err.contains("timed out"),
+        "expected timeout error, got: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "timeout must return promptly, took {elapsed:?}"
+    );
+
+    // On Unix, kill(pid, 0) returns 0 for both live and unreaped zombie
+    // processes; ESRCH proves the child was terminated AND reaped.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        // SAFETY: signal 0 performs existence check only and never delivers a signal.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        assert_eq!(
+            rc, -1,
+            "timed-out child pid {pid} must not be alive or a zombie"
+        );
+        assert_eq!(
+            errno,
+            Some(libc::ESRCH),
+            "expected ESRCH for reaped child pid {pid}, got errno {errno:?}"
+        );
+    }
+    #[cfg(target_os = "windows")]
+    let _ = pid;
 }
 
 #[test]

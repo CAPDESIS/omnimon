@@ -4,7 +4,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
 pub(super) const MAX_PROMPT_INPUT_CHARS: usize = 20_000;
@@ -162,26 +162,62 @@ pub(super) fn validate_chat_request(
     Ok(())
 }
 
-pub(super) fn is_cache_entry_expired(entry: &CacheEntry) -> bool {
+pub(super) fn is_cache_entry_expired_at(entry: &CacheEntry, now: Instant) -> bool {
     // Per-entry TTL (#165 H9): the entry lives for the TTL captured at
-    // insertion. The global setting only decides the TTL for new entries.
-    entry.ttl.is_zero() || entry.inserted_at.elapsed() > entry.ttl
+    // insertion. The global setting only decides the default TTL for
+    // callers that do not supply an explicit per-request TTL.
+    entry.ttl.is_zero() || now.saturating_duration_since(entry.inserted_at) >= entry.ttl
 }
 
-pub(super) fn insert_cache_entry(cache: &mut HashMap<u64, CacheEntry>, key: u64, value: String) {
-    let ttl = current_ai_cache_ttl();
+pub(super) fn is_cache_entry_expired(entry: &CacheEntry) -> bool {
+    is_cache_entry_expired_at(entry, Instant::now())
+}
+
+pub(super) fn lookup_cache_entry_with_ttl(
+    cache: &HashMap<u64, CacheEntry>,
+    key: u64,
+    caller_ttl: Option<Duration>,
+    now: Instant,
+) -> Option<String> {
+    if caller_ttl.is_some_and(|ttl| ttl.is_zero()) {
+        return None;
+    }
+    let entry = cache.get(&key)?;
+    if is_cache_entry_expired_at(entry, now) {
+        return None;
+    }
+    if let Some(max_ttl) = caller_ttl {
+        if now.saturating_duration_since(entry.inserted_at) >= max_ttl {
+            return None;
+        }
+    }
+    Some(entry.value.clone())
+}
+
+pub(super) fn insert_cache_entry_with_ttl(
+    cache: &mut HashMap<u64, CacheEntry>,
+    key: u64,
+    value: String,
+    ttl: Duration,
+) {
     if ttl.is_zero() {
         return;
     }
-    cache.retain(|_, entry| !is_cache_entry_expired(entry));
-
-    if cache.len() >= AI_CACHE_MAX_ENTRIES {
-        if let Some(oldest_key) = cache
-            .iter()
-            .min_by_key(|(_, entry)| entry.inserted_at)
-            .map(|(cache_key, _)| *cache_key)
-        {
-            cache.remove(&oldest_key);
+    let now = Instant::now();
+    // Only scan for expired entries when at capacity (#165 H9), keeping
+    // common-case inserts O(1) while still reclaiming expired entries
+    // before evicting any live one. Do not evict an unrelated entry when
+    // overwriting an existing key.
+    if cache.len() >= AI_CACHE_MAX_ENTRIES && !cache.contains_key(&key) {
+        cache.retain(|_, entry| !is_cache_entry_expired_at(entry, now));
+        if cache.len() >= AI_CACHE_MAX_ENTRIES {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.inserted_at)
+                .map(|(cache_key, _)| *cache_key)
+            {
+                cache.remove(&oldest_key);
+            }
         }
     }
 
@@ -189,10 +225,14 @@ pub(super) fn insert_cache_entry(cache: &mut HashMap<u64, CacheEntry>, key: u64,
         key,
         CacheEntry {
             value,
-            inserted_at: Instant::now(),
+            inserted_at: now,
             ttl,
         },
     );
+}
+
+pub(super) fn insert_cache_entry(cache: &mut HashMap<u64, CacheEntry>, key: u64, value: String) {
+    insert_cache_entry_with_ttl(cache, key, value, current_ai_cache_ttl());
 }
 
 pub(super) fn validate_tool_call(call: RawToolCall) -> Result<RawToolCall, String> {
